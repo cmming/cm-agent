@@ -67,7 +67,11 @@ public final class LocalProjectService {
         try {
             var binding=bindings.conversation(principal.tenantId(),principal.principalId(),conversationId).orElse(null);
             if(binding==null||!binding.projectId().equals(projectId))throw access.reject(principal,conversationId,"PROJECT_RESOURCE_NOT_FOUND",404,"项目会话不存在或不可访问");
-            return conversations.findByTenantAndAgentAndId(principal.tenantId(),binding.agentId(),conversationId)
+            var found = binding.agentId() == null
+                    ? conversations.findProjectConversation(principal.tenantId(), principal.principalId(),
+                            ChatSourceKind.LOCAL_PROJECT, projectId, conversationId)
+                    : conversations.findByTenantAndAgentAndId(principal.tenantId(),binding.agentId(),conversationId);
+            return found
                     .orElseThrow(()->access.reject(principal,conversationId,"PROJECT_RESOURCE_NOT_FOUND",404,"项目会话不存在或不可访问"));
         }catch(LocalProjectAccessException failure){throw failure;}
         catch(RuntimeException failure){throw access.infrastructure(principal,conversationId,"PROJECT_CONVERSATION_GET",failure);}
@@ -148,6 +152,53 @@ public final class LocalProjectService {
     }
 
     /**
+     * 创建原生项目会话；请求编号只用于幂等，不授予项目工具或改变旧 Agent 会话。
+     * @param principal 已认证主体
+     * @param projectId 已登记项目
+     * @param requestId 同一次创建请求的幂等标识
+     * @return 项目来源和绑定均已原子保存的会话
+     */
+    public Conversation createProjectChat(PrincipalRef principal, UUID projectId, UUID requestId) {
+        Objects.requireNonNull(requestId, "请求编号不能为空");
+        var scope = access.scope(principal, projectId, "project:read");
+        access.authorize(principal, "agent:run", projectId);
+        UUID conversationId = UUID.nameUUIDFromBytes(("cm-agent/project-chat/v1/" + principal.tenantId()
+                + "/" + principal.principalId() + "/" + projectId + "/" + requestId)
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        try {
+            // 固定目录仍由已有管理及授权权限安装，目录已准备的租户无需重复登记。
+            // 安装事务先结束再锁项目，避免多个实例持有不同项目行时竞争同一租户目录。
+            if (scope.project().state() == LocalProject.State.ACTIVE
+                    && !toolCatalog.hasProjectReadTool(principal.tenantId())) {
+                toolCatalog.install(principal);
+            }
+            return transactions.execute(status -> {
+                var project = projects.lock(principal.tenantId(), principal.principalId(), projectId)
+                        .orElseThrow(VersionConflict::new);
+                if (project.state() != LocalProject.State.ACTIVE || !project.rootBindingId().equals(scope.project().rootBindingId())
+                        || !project.rootIdentity().equals(scope.project().rootIdentity()) || !nodeId.equals(project.nodeId()))
+                    throw new VersionConflict();
+                var existing = conversations.findProjectConversation(principal.tenantId(), principal.principalId(),
+                        com.cmagent.core.domain.ChatSourceKind.LOCAL_PROJECT, projectId, conversationId);
+                if (existing.isPresent()) return existing.get();
+                Instant now = clock.instant();
+                var conversation = new Conversation(conversationId, principal.tenantId(), null, Conversation.DEFAULT_TITLE,
+                        principal.principalId(), now, now, com.cmagent.core.domain.ChatSourceKind.LOCAL_PROJECT, projectId);
+                // 来源头与根绑定必须在同一事务落库，避免项目会话被旧读取路径当作普通会话。
+                conversations.saveWithWorkspaceProtocol(principal.tenantId(), conversation, LocalProjectBinding.PROTOCOL);
+                if (!bindings.insertConversation(new LocalProjectBinding(principal.tenantId(), principal.principalId(),
+                        projectId, null, conversationId, null, project.rootBindingId(), project.rootIdentity(),
+                        project.nodeId(), project.version(), now))) throw new IllegalStateException("项目会话绑定冲突");
+                audit(principal, projectId, "PROJECT_CONVERSATION_CREATE");
+                return conversation;
+            });
+        } catch (VersionConflict failure) {
+            throw access.reject(principal, projectId, "PROJECT_BINDING_CONFLICT", 409, "项目来源已变化，请刷新后重试");
+        } catch (LocalProjectAccessException failure) { throw failure; }
+        catch (RuntimeException failure) { throw access.infrastructure(principal, projectId, "PROJECT_CONVERSATION_CREATE", failure); }
+    }
+
+    /**
      * 创建固定项目会话。携带请求编号的聊天入口只验证已有工具授权；同一请求重试返回原会话。
      * @param principal 认证主体
      * @param projectId 已登记并通过归属校验的项目
@@ -156,6 +207,24 @@ public final class LocalProjectService {
      * @return 原会话或新会话元数据
      */
     public Conversation createConversation(PrincipalRef principal, UUID projectId, UUID agentId, UUID requestId) {
+        return createAgentConversation(principal, projectId, agentId, requestId, false);
+    }
+
+    /**
+     * 创建普通 Chat 的项目会话，保留原项目和目录；初始 Agent 不会因此获授项目工具。
+     *
+     * @param principal 当前认证主体
+     * @param projectId 已登记的服务端项目
+     * @param agentId 初始 Agent
+     * @param requestId 幂等编号
+     * @return 与原项目原子绑定的新会话
+     */
+    public Conversation createSelectedAgentConversation(PrincipalRef principal, UUID projectId, UUID agentId, UUID requestId) {
+        return createAgentConversation(principal, projectId, agentId, java.util.Objects.requireNonNull(requestId), true);
+    }
+
+    private Conversation createAgentConversation(PrincipalRef principal, UUID projectId, UUID agentId, UUID requestId,
+            boolean selectedAgent) {
         var scope = access.scope(principal, projectId, "project:read");
         access.authorize(principal, "agent:read", projectId);
         access.authorize(principal, "agent:run", projectId);
@@ -176,7 +245,7 @@ public final class LocalProjectService {
                 if (requestId != null) {
                     var existing = conversations.findByTenantAndAgentAndId(principal.tenantId(), agentId, conversationId);
                     if (existing.isPresent()) return requireOriginalConversation(principal, project, existing.get());
-                    if (!agent.enabled() || !toolCatalog.hasReadGrant(principal.tenantId(), agentId,
+                    if (!agent.enabled() || !selectedAgent && !toolCatalog.hasReadGrant(principal.tenantId(), agentId,
                             toolGrants.listByTenantAndAgent(principal.tenantId(), agentId))) throw new AgentNotReady();
                 } else {
                     ensureProjectTools(principal, projectId, agentId, true);
@@ -194,7 +263,9 @@ public final class LocalProjectService {
         } catch (VersionConflict failure) {
             throw access.reject(principal, projectId, "PROJECT_BINDING_CONFLICT", 409, "项目会话来源已变化，请刷新后重试");
         } catch (AgentNotReady failure) {
-            throw access.reject(principal, projectId, "PROJECT_AGENT_NOT_READY", 409, "所选 Agent 未启用或尚未准备项目工具，请选择已配置的 Agent");
+            throw access.reject(principal, projectId, "PROJECT_AGENT_NOT_READY", 409, selectedAgent
+                    ? "所选 Agent 未启用，请选择已启用的 Agent"
+                    : "所选 Agent 未启用或尚未准备项目工具，请选择已配置的 Agent");
         } catch (LocalProjectAccessException failure) { throw failure; }
         catch (RuntimeException failure) { throw access.infrastructure(principal, projectId, "PROJECT_CONVERSATION_CREATE", failure); }
     }
@@ -228,7 +299,7 @@ public final class LocalProjectService {
     private Conversation requireOriginalConversation(PrincipalRef principal, LocalProject project, Conversation existing) {
         var source = bindings.conversation(principal.tenantId(), principal.principalId(), existing.id()).orElseThrow(VersionConflict::new);
         if (!principal.principalId().equals(existing.createdBy()) || !project.id().equals(source.projectId())
-                || !existing.agentId().equals(source.agentId()) || !project.rootBindingId().equals(source.rootBindingId())
+                || !java.util.Objects.equals(existing.agentId(), source.agentId()) || !project.rootBindingId().equals(source.rootBindingId())
                 || !project.rootIdentity().equals(source.rootIdentity()) || !nodeId.equals(source.nodeId()) || source.runId() != null
                 || conversations.workspaceProtocol(principal.tenantId(), existing.agentId(), existing.id()) != LocalProjectBinding.PROTOCOL)
             throw new VersionConflict();

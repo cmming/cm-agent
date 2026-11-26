@@ -45,6 +45,11 @@ import java.util.function.Consumer;
 @Service
 /** 编排 Agent 单轮运行，连接运行时、工具治理、持久化和输出脱敏边界。 */
 public class RunExecutionService {
+    /** 原生项目模型与工具授权快照，只由可信运行来源触发。 */
+    private ProjectRuntimeModelService projectModels;
+    @Autowired void configureProjectModels(ProjectRuntimeModelService models) {
+        this.projectModels = models;
+    }
     /** 项目专用来源/工具快照，不覆盖旧参考资料合同。 */
     private LocalProjectRunService projectRuns;
     @Autowired void configureProjectRuns(org.springframework.beans.factory.ObjectProvider<LocalProjectRunService> provider) { projectRuns = provider.getIfAvailable(); }
@@ -66,6 +71,12 @@ public class RunExecutionService {
             org.springframework.beans.factory.ObjectProvider<ClientProjectRunRecoveryService> provider) {
         clientProjectRecovery = provider.getIfAvailable();
     }
+    /** 运行和审批恢复读取首发时固定的执行侧，过期设备授权不能退回项目目录。 */
+    private com.cmagent.core.repository.RunRepository executionScopes;
+
+    @Autowired void configureExecutionScopes(com.cmagent.core.repository.RunRepository repository) {
+        executionScopes = repository;
+    }
     /**
      * 在调用方事务内核对设备项目 Run 仍归当前代次所有；普通 Run 不受影响。
      *
@@ -83,6 +94,7 @@ public class RunExecutionService {
                 : new PrincipalRef(run.tenantId(), run.principalId(), run.principalId(), java.util.Set.of());
         if (projectRuns != null) projectRuns.cleanup(owner, run);
         if (clientProjectRuns != null) clientProjectRuns.cleanup(owner, run);
+        if (projectModels != null) projectModels.cleanup(run);
     }
     /** 所有会话、审批恢复与停止共享本实例的句柄和短锁，不提供跨实例命令路由。 */
     private final RunControlRegistry controls = new RunControlRegistry();
@@ -417,11 +429,11 @@ public class RunExecutionService {
             RuntimeApprovalDecisions decisions, Consumer<AgentTextDelta> deltaConsumer,
             Consumer<AgentProgressEvent> progressConsumer,
             java.util.function.Function<java.util.function.Supplier<AgentRuntimeResult>, AgentRuntimeResult> finalizer) {
-        if (!principal.tenantId().equals(run.tenantId()) || !agentId.equals(run.agentId())
+        if (!principal.tenantId().equals(run.tenantId()) || !Objects.equals(agentId, run.agentId())
                 || !principal.principalId().equals(run.principalId())) {
             throw new IllegalArgumentException("运行不属于当前可信主体或 Agent");
         }
-        return executePrepared(principal, resolve(principal, agentId), run, input, conversationId,
+        return executePrepared(principal, agentId == null ? resolveProject(principal, run) : resolve(principal, agentId), run, input, conversationId,
                 projectAuthorizationMode, decisions, null, deltaConsumer, progressConsumer, finalizer);
     }
 
@@ -437,6 +449,7 @@ public class RunExecutionService {
         var localAuthorization = localClients == null ? null
                 : localClients.active(principal, runningRun.id()).orElse(null);
         if (localAuthorization != null) {
+            if (context.agent() == null) throw new IllegalArgumentException("项目运行不能同时使用本机设备授权");
             // 本机设备与项目/旧参考资料能力互斥；虚拟工具只在本轮权威授权仍有效时注入。
             var tools = new ArrayList<>(context.authorizedTools());
             tools.addAll(localClients.tools(localAuthorization));
@@ -446,17 +459,40 @@ public class RunExecutionService {
         AgentRuntimeResult runtimeEnvelope;
         boolean[] clientCommands = {false};
         try {
-            var project = projectRuns == null ? null : projectAuthorizationMode == null
+            var scope = executionScopes == null ? null : executionScopes
+                    .conversationExecutionScope(runningRun.tenantId(), runningRun.id()).orElse(null);
+            boolean paired = scope == com.cmagent.core.domain.ConversationExecutionScope.PAIRED_DEVICE;
+            if (scope != null && paired != (localAuthorization != null)) {
+                throw new RunControlException(com.cmagent.api.ApiErrorCode.RUN_CONTROL_UNAVAILABLE,
+                        "本轮执行设备授权不可用，请重新选择后发送新消息");
+            }
+            var project = paired || projectRuns == null ? null : projectAuthorizationMode == null
                     ? projectRuns.prepare(principal, runningRun, conversationId, context.authorizedTools(),
                             approvalDecisions != null)
                     : projectRuns.prepare(principal, runningRun, conversationId, context.authorizedTools(),
                             projectAuthorizationMode, approvalDecisions != null);
-            if (project == null && clientProjectRuns != null) {
+            if (project == null && !paired && clientProjectRuns != null) {
                 project = clientProjectRuns.prepare(principal, runningRun, conversationId,
                         context.authorizedTools(), projectAuthorizationMode,
                         approvalDecisions != null);
             }
+            if (scope == com.cmagent.core.domain.ConversationExecutionScope.AGENT && project == null) {
+                int protocol = executionScopes.workspaceProtocol(runningRun.tenantId(), runningRun.agentId(), runningRun.id());
+                if (protocol == com.cmagent.core.domain.LocalProjectBinding.PROTOCOL
+                        || protocol == com.cmagent.core.domain.ClientProjectBinding.PROTOCOL) {
+                    // 已固定的项目运行不能因项目组件或快照暂不可用而退回普通资料链路。
+                    throw new RunControlException(com.cmagent.api.ApiErrorCode.PROJECT_BINDING_CONFLICT,
+                            "原项目运行范围不可用，请核对项目配置");
+                }
+            }
             final com.cmagent.core.domain.ProjectRuntimeContext projectContext = project;
+            String credentialFingerprint = null;
+            if (context.agent() == null) {
+                if (projectContext == null || projectModels == null) throw new IllegalStateException("项目运行上下文未装配");
+                var prepared = projectModels.prepare(principal, runningRun, projectContext, approvalDecisions != null);
+                context = new ResolvedRunContext(null, prepared.model(), context.authorizedTools(), prepared.profile());
+                credentialFingerprint = prepared.credentialFingerprint();
+            }
             clientCommands[0] = projectContext != null && projectContext.binding() == null;
             boolean workspaceAttempted = projectContext == null && localAuthorization == null && workspaceContexts != null;
             AgentRuntimeResult workspaceResult = null;
@@ -464,15 +500,18 @@ public class RunExecutionService {
             try {
                 var workspace = !workspaceAttempted ? null : workspaceContexts.prepare(principal, runningRun, approvalDecisions != null);
                 // 将完整运行上下文交给 Runtime；Runtime 内部可能继续发起受治理的工具调用。
-                var skills = projectContext != null ? null : approvalDecisions == null
+                var skills = projectContext != null && scope == null ? null : approvalDecisions == null
                         ? skillRuntimeService.prepare(principal, runningRun, selection)
                         : skillRuntimeService.restore(principal, runningRun);
                 if (skills != null) skillRuntimeService.verifyRequiredDependencies(skills, context.authorizedTools());
-                // 项目只开放固定目录内的显式授权工具；旧Run不会因安装项目目录而得到本机能力。
-                var runtimeTools = context.authorizedTools().stream().filter(tool -> projectContext == null
-                        ? !LocalProjectToolCatalog.managed(principal.tenantId(), tool.id())
-                            && !ClientProjectToolCatalog.managed(principal.tenantId(), tool.id())
-                        : projectContext.protectedToolIds().contains(tool.id())).toList();
+                // 项目专用工具只允许原项目的固定集合。显式按轮选择后，另外保留 Agent 既有业务工具。
+                // 选择配对设备时没有项目上下文，项目及设备专用目录工具不会混入设备授权工具。
+                var runtimeTools = context.authorizedTools().stream().filter(tool -> {
+                    if (projectContext != null && projectContext.protectedToolIds().contains(tool.id())) return true;
+                    return (projectContext == null || scope != null)
+                            && !LocalProjectToolCatalog.managed(principal.tenantId(), tool.id())
+                            && !ClientProjectToolCatalog.managed(principal.tenantId(), tool.id());
+                }).toList();
                 AgentRunRequest runtimeRequest = new AgentRunRequest(
                         runningRun.id(), principal.tenantId(), context.agent(), context.modelConfig(), principal,
                         runtimeInput, runtimeTools, conversationId, skills == null ? List.of() : skills.versions(),
@@ -486,10 +525,13 @@ public class RunExecutionService {
                                     @Override public void beforeSend(boolean automatic) {
                                         projectRuns.authorizeModelDisclosure(principal, runningRun, projectContext, automatic);
                                     }
-                                }
+                                }, context.profile(), credentialFingerprint
                 );
                 Consumer<AgentTextDelta> safeDelta = delta -> {
-                    String text = redactor.redact(delta.delta());
+                    // 流式分片可能仅包含换行或缩进空格，必须通过 redactStreamDelta 保留，
+                    // 否则 Markdown 代码块/标题/表格在接收阶段会缺失换行与缩进，直到终态整段重绘才恢复。
+                    String text = redactor.redactStreamDelta(delta.delta());
+                    if (text.isEmpty()) return;
                     var execution = controls.find(runningRun.id());
                     if (execution != null) {
                         if (execution.cancellation().isRequested()) return;
@@ -531,6 +573,7 @@ public class RunExecutionService {
                 }
                 if (projectContext != null && (primaryWorkspaceFailure != null || workspaceResult == null
                         || workspaceResult.run().status() != com.cmagent.core.domain.RunStatus.WAITING_APPROVAL)) {
+                    if (runningRun.agentId() == null && projectModels != null) projectModels.cleanup(runningRun);
                     if (projectContext.binding() != null) {
                         projectRuns.cleanup(principal, runningRun, projectContext.authorizationMode());
                     } else {
@@ -539,6 +582,15 @@ public class RunExecutionService {
                 }
             }
             runtimeEnvelope = workspaceResult;
+        } catch (RunControlException expectedFailure) {
+            // 模型选择缺失或恢复时变化属于可操作冲突；失败须关闭原 Run，不能降级为新模型继续执行。
+            if (runningRun.agentId() == null) {
+                try { cleanupEphemeralAuthorization(principal, runningRun); }
+                catch (RuntimeException cleanup) { cleanup.addSuppressed(expectedFailure); throw cleanup; }
+            }
+            try { persistenceService.completeFailure(principal, runningRun); }
+            catch (RuntimeException closure) { closure.addSuppressed(expectedFailure); throw closure; }
+            throw expectedFailure;
         } catch (LocalProjectAccessException projectFailure) {
             // 项目服务已记录同号脱敏诊断，只完成Run失败状态，不重复打印或改写错误编号。
             try { persistenceService.completeFailure(principal, runningRun); }
@@ -581,7 +633,8 @@ public class RunExecutionService {
             // 普通 Runtime 异常先记录可关联诊断，再依次尝试完成失败状态和失败审计。
             diagnosticLogger.error(new ErrorDiagnosticLogger.DiagnosticContext(
                     runningRun.id().toString(), "AGENT_RUNTIME", "RUNTIME_EXECUTION_FAILED",
-                    principal.tenantId().toString(), principal.principalId(), context.agent().id().toString(),
+                    principal.tenantId().toString(), principal.principalId(),
+                    context.agent() == null ? "-" : context.agent().id().toString(),
                     runningRun.id().toString(), "-", "-", "AGENT"
             ), runtimeFailure);
             try {
@@ -634,7 +687,7 @@ public class RunExecutionService {
                                     barrierRun.id().toString(), "CLIENT_PROJECT_COMMAND_BARRIER",
                                     "CLIENT_PROJECT_COMMAND_BARRIER_FAILED",
                                     principal.tenantId().toString(), principal.principalId(),
-                                    barrierContext.agent().id().toString(),
+                                    barrierContext.agent() == null ? "-" : barrierContext.agent().id().toString(),
                                     barrierRun.id().toString(), "-", "-", "RUN"),
                                     completionFailure);
                             try {
@@ -682,7 +735,7 @@ public class RunExecutionService {
             runtimeResult = new AgentRunResult(runningRun.id(), com.cmagent.core.domain.RunStatus.CANCELLED,
                     partial, runtimeResult.toolCalls(), runningRun.startedAt(), java.time.Instant.now(), "");
             runtimeEnvelope = new AgentRuntimeResult(runtimeResult, partial.isBlank() ? null
-                    : new AgentMessageSnapshot(runningRun.id().toString(), context.agent().name(),
+                    : new AgentMessageSnapshot(runningRun.id().toString(), context.profile().name(),
                             List.of(MessageContentBlock.text(partial))));
         }
         if (runtimeResult.status() == com.cmagent.core.domain.RunStatus.WAITING_APPROVAL) {
@@ -724,6 +777,21 @@ public class RunExecutionService {
         // 仅替换本次运行定义，不回写数据库，也不改变嵌入式适配器显式指定模型名称的合同。
         return new ResolvedRunContext(agent.withModelName(modelConfig.modelName()), modelConfig,
                 authorizedTools(principal, agent));
+    }
+
+    /** 项目工具只取服务端登记的固定 ID；定义和调用权限仍由项目目录与治理网关复核。 */
+    private ResolvedRunContext resolveProject(PrincipalRef principal, RunRecord run) {
+        if (run.agentId() != null || run.sourceKind() == com.cmagent.core.domain.ChatSourceKind.AGENT
+                || run.projectId() == null) {
+            throw new IllegalArgumentException("运行缺少可信项目来源");
+        }
+        var ids = run.sourceKind() == com.cmagent.core.domain.ChatSourceKind.LOCAL_PROJECT
+                ? java.util.Arrays.stream(LocalProjectToolCatalog.Kind.values()).map(item -> LocalProjectToolCatalog.id(principal.tenantId(), item)).toList()
+                : java.util.Arrays.stream(ClientProjectToolCatalog.Kind.values()).map(item -> ClientProjectToolCatalog.id(principal.tenantId(), item)).toList();
+        var tools = ids.stream().map(id -> toolRepository.findByTenantAndId(principal.tenantId(), id))
+                .flatMap(java.util.Optional::stream).filter(ToolDefinition::enabled).toList();
+        // 项目模型仅在项目及模型行锁保护的快照事务内选择，失败由运行边界负责收口。
+        return new ResolvedRunContext(null, null, tools, null);
     }
 
     /**
@@ -786,11 +854,21 @@ public class RunExecutionService {
         return redacted.substring(0, EXECUTION_TRACE_PAYLOAD_MAX_CHARACTERS) + "\n…（内容超过展示上限，已截断）";
     }
 
+    /**
+     * @param agent 普通及历史会话的 Agent 定义，原生项目为空
+     * @param modelConfig 本轮模型配置，项目快照准备完成前为空
+     * @param authorizedTools 按来源预筛选的工具定义
+     * @param profile 可信运行参数，项目快照准备完成前为空
+     */
     private record ResolvedRunContext(
             AgentDefinition agent,
             ModelConfig modelConfig,
-            List<ToolDefinition> authorizedTools
+            List<ToolDefinition> authorizedTools,
+            com.cmagent.core.domain.RuntimeExecutionProfile profile
     ) {
+        private ResolvedRunContext(AgentDefinition agent, ModelConfig modelConfig, List<ToolDefinition> authorizedTools) {
+            this(agent, modelConfig, authorizedTools, com.cmagent.core.domain.RuntimeExecutionProfile.fromAgent(agent));
+        }
         private ResolvedRunContext {
             authorizedTools = List.copyOf(authorizedTools);
         }
@@ -857,7 +935,8 @@ public class RunExecutionService {
                 : result.toolCalls().stream().map(this::redactToolCall).toList();
         return new AgentRunResult(
                 completedRun.id(), completedRun.status(), redactor.redact(completedRun.output()), toolCalls,
-                completedRun.startedAt(), completedRun.finishedAt(), redactor.redact(completedRun.errorMessage())
+                completedRun.startedAt(), completedRun.finishedAt(), redactor.redact(completedRun.errorMessage()),
+                completedRun.promptTokens(), completedRun.completionTokens(), completedRun.totalTokens()
         );
     }
 

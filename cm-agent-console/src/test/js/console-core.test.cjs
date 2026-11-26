@@ -955,7 +955,9 @@ function approvalFlowHarness({stream, refresh} = {}) {
         }}
     };
     const outcome = app.slice(app.indexOf("function showChatRunOutcome("), app.indexOf("function createChatRunFailure("));
-    vm.runInNewContext(`${outcome}\n${app.slice(begin, end)}; globalThis.actions = {submitApprovalDecision, refreshApprovalFromCard};`, context);
+    context.consoleVersion = "v2";
+    const {chatContextSource} = require("./chat-context-fixture.cjs");
+    vm.runInNewContext(`${chatContextSource(app)}\n${outcome}\n${app.slice(begin, end)}; globalThis.actions = {submitApprovalDecision, refreshApprovalFromCard};`, context);
     return {approval, state, requests, phases, actions: context.actions,
         queryCount: () => queries, changeSession: () => { session += 1; }};
 }
@@ -1124,7 +1126,9 @@ function historyFlowHarness(request, ux = false) {
     };
     const loading = app.slice(app.indexOf("async function loadChatMessages("), app.indexOf("function renderChatApprovals("));
     const history = app.slice(app.indexOf("async function refreshApprovalState("), app.indexOf("function streamEventError("));
-    vm.runInNewContext(`${loading}\n${history}\nglobalThis.actions = {loadChatMessages, refreshApprovalState, resetApprovalHistory, loadApprovalHistory, renderApprovalHistory, createApprovalHistoryGroup};`, context);
+    context.consoleVersion = "v2";
+    const {chatContextSource} = require("./chat-context-fixture.cjs");
+    vm.runInNewContext(`${chatContextSource(app)}\n${loading}\n${history}\nglobalThis.actions = {loadChatMessages, refreshApprovalState, resetApprovalHistory, loadApprovalHistory, renderApprovalHistory, createApprovalHistoryGroup};`, context);
     return {state, requests, ids, node, actions: context.actions, changeSession: () => { session += 1; }};
 }
 

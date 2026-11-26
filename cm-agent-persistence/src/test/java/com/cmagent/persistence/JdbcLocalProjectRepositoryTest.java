@@ -114,6 +114,118 @@ class JdbcLocalProjectRepositoryTest {
         assertThat(conversations.listVisible(tenant, agent, "another", new ConversationPageRequest(10, null, null))).isEmpty();
         assertThat(runs.listVisible(tenant, agent, "another", new RunPageRequest(10, null, null))).isEmpty();
 
+        // 原生项目来源没有 Agent，仍须匹配同一项目、所有者和不可变绑定。
+        var nativeConversation = new Conversation(UUID.randomUUID(), tenant, null, "原生项目", "Owner", now, now,
+                ChatSourceKind.LOCAL_PROJECT, project.id());
+        conversations.saveWithWorkspaceProtocol(tenant, nativeConversation, 4);
+        var nativeConversationBinding = new LocalProjectBinding(tenant, "Owner", project.id(), null,
+                nativeConversation.id(), null, root.id(), root.identity(), root.nodeId(), project.version(), now);
+        assertThat(bindings.insertConversation(nativeConversationBinding)).isTrue();
+        assertThat(conversations.findProjectConversation(tenant, "Owner", ChatSourceKind.LOCAL_PROJECT,
+                project.id(), nativeConversation.id())).get().extracting(Conversation::projectId).isEqualTo(project.id());
+        assertThat(conversations.findProjectConversation(tenant, "owner", ChatSourceKind.LOCAL_PROJECT,
+                project.id(), nativeConversation.id())).isEmpty();
+        var nativeRun = new RunRecord(UUID.randomUUID(), tenant, null, "Owner", RunKind.NORMAL, RunStatus.RUNNING,
+                "输入", "", "", now, null, ChatSourceKind.LOCAL_PROJECT, project.id());
+        runs.saveWithWorkspaceProtocol(tenant, nativeRun, 4);
+        var nativeRunBinding = new LocalProjectBinding(tenant, "Owner", project.id(), null,
+                nativeConversation.id(), nativeRun.id(), root.id(), root.identity(), root.nodeId(), project.version(), now);
+        assertThat(bindings.insertRun(nativeRunBinding)).isTrue();
+        assertThat(runs.findProjectRun(tenant, "Owner", ChatSourceKind.LOCAL_PROJECT, project.id(), nativeRun.id()))
+                .get().extracting(RunRecord::projectId).isEqualTo(project.id());
+        assertThat(runs.findProjectRun(tenant, "Owner", ChatSourceKind.LOCAL_PROJECT, UUID.randomUUID(), nativeRun.id()))
+                .isEmpty();
+        assertThat(conversations.workspaceProtocol(tenant, null, nativeConversation.id())).isEqualTo(4);
+        assertThat(conversations.hasLocalProjectSource(tenant, null, nativeConversation.id())).isTrue();
+        assertThat(conversations.hasClientProjectSource(tenant, null, nativeConversation.id())).isFalse();
+        assertThat(conversations.hasLocalProjectSource(UUID.randomUUID(), null, nativeConversation.id())).isFalse();
+        assertThat(conversations.hasLocalProjectSource(tenant, agent, nativeConversation.id())).isFalse();
+        assertThat(conversations.hasLocalProjectSource(tenant, null, conversation.id())).isFalse();
+        assertThat(conversations.hasLocalProjectSource(tenant, agent, conversation.id())).isTrue();
+        assertThatThrownBy(() -> conversations.workspaceProtocol(tenant, null, conversation.id()))
+                .isInstanceOf(java.util.NoSuchElementException.class);
+        assertThat(runs.workspaceProtocol(tenant, null, nativeRun.id())).isEqualTo(4);
+        assertThat(runs.hasLocalProjectSource(tenant, null, nativeRun.id())).isTrue();
+        assertThat(runs.hasClientProjectSource(tenant, null, nativeRun.id())).isFalse();
+        assertThat(runs.hasLocalProjectSource(UUID.randomUUID(), null, nativeRun.id())).isFalse();
+        assertThat(runs.hasLocalProjectSource(tenant, agent, nativeRun.id())).isFalse();
+        assertThat(runs.hasLocalProjectSource(tenant, null, run.id())).isFalse();
+        assertThat(runs.hasLocalProjectSource(tenant, agent, run.id())).isTrue();
+        assertThatThrownBy(() -> runs.workspaceProtocol(tenant, null, run.id()))
+                .isInstanceOf(java.util.NoSuchElementException.class);
+
+        var selectedRun = RunRecord.create(UUID.randomUUID(), tenant, agent, "Owner", "切换 Agent 的下一轮", now);
+        var selectedBinding = new LocalProjectBinding(tenant, "Owner", project.id(), agent,
+                nativeConversation.id(), selectedRun.id(), root.id(), root.identity(), root.nodeId(),
+                project.version(), now);
+        tx.executeWithoutResult(status -> {
+            runs.save(tenant, selectedRun);
+            assertThat(bindings.insertSelectedAgentRun(selectedBinding)).isFalse();
+            runs.fixConversationExecutionScope(tenant, selectedRun.id(), ConversationExecutionScope.PAIRED_DEVICE);
+            assertThat(bindings.insertRun(selectedBinding)).isFalse();
+            assertThat(bindings.insertSelectedAgentRun(selectedBinding)).isTrue();
+            messages.append(tenant, new ConversationMessageDraft(UUID.randomUUID(), tenant, nativeConversation.id(),
+                    MessageRole.USER, "合成主体", List.of(MessageContentBlock.text("切换 Agent 的下一轮")),
+                    selectedRun.id(), now));
+        });
+        // 两个数据库对既有会话和 Run 时间列的精度不同，此处验证不受精度影响的持久身份与归属。
+        assertThat(conversations.findByRun(tenant, selectedRun.id())).get().satisfies(restored -> {
+            assertThat(restored.id()).isEqualTo(nativeConversation.id());
+            assertThat(restored.projectId()).isEqualTo(project.id());
+            assertThat(restored.agentId()).isNull();
+            assertThat(restored.createdBy()).isEqualTo("Owner");
+        });
+        assertThat(bindings.conversation(tenant, "Owner", nativeConversation.id())).contains(nativeConversationBinding);
+        assertThat(bindings.run(tenant, "Owner", selectedRun.id())).contains(selectedBinding);
+        assertThat(runs.findByTenantAndId(tenant, selectedRun.id())).get().satisfies(restored -> {
+            assertThat(restored.agentId()).isEqualTo(agent);
+            assertThat(restored.principalId()).isEqualTo("Owner");
+            assertThat(restored.status()).isEqualTo(RunStatus.RUNNING);
+        });
+        assertThat(runs.workspaceProtocol(tenant, agent, selectedRun.id())).isEqualTo(LocalProjectBinding.PROTOCOL);
+        assertThat(runs.conversationExecutionScope(tenant, selectedRun.id())).contains(ConversationExecutionScope.PAIRED_DEVICE);
+        assertThat(runs.conversationExecutionScope(UUID.randomUUID(), selectedRun.id())).isEmpty();
+        assertThat(runs.conversationExecutionScope(tenant, nativeRun.id())).isEmpty();
+        assertThatThrownBy(() -> runs.fixConversationExecutionScope(tenant, selectedRun.id(), ConversationExecutionScope.AGENT))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(bindings.findInterruptedRuns(root.nodeId(), 100)).contains(selectedBinding);
+        var independent = new Conversation(UUID.randomUUID(), tenant, agent, "独立会话", "Owner", now, now);
+        conversations.save(tenant, independent);
+        assertThat(conversations.listStandalone(tenant, "Owner", new ConversationPageRequest(10, null, null)))
+                .extracting(Conversation::id).contains(independent.id())
+                .doesNotContain(conversation.id(), nativeConversation.id(), derived.id());
+        jdbc.sql("UPDATE runs SET status='CANCELLED', finished_at=:now WHERE tenant_id=:tenant AND id=:id")
+                .param("now", Timestamp.from(now)).param("tenant", tenant.toString())
+                .param("id", selectedRun.id().toString()).update();
+
+        // 缺失绑定时来源头仍阻止退回普通资源，不能把此见证当成项目访问授权。
+        var deviceConversation = new Conversation(UUID.randomUUID(), tenant, null, "设备项目", "Owner", now, now,
+                ChatSourceKind.CLIENT_PROJECT, UUID.randomUUID());
+        conversations.saveWithWorkspaceProtocol(tenant, deviceConversation, 5);
+        var deviceRun = new RunRecord(UUID.randomUUID(), tenant, null, "Owner", RunKind.NORMAL, RunStatus.RUNNING,
+                "输入", "", "", now, null, ChatSourceKind.CLIENT_PROJECT, deviceConversation.projectId());
+        runs.saveWithWorkspaceProtocol(tenant, deviceRun, 5);
+        assertThat(conversations.workspaceProtocol(tenant, null, deviceConversation.id())).isEqualTo(5);
+        assertThat(conversations.hasClientProjectSource(tenant, null, deviceConversation.id())).isTrue();
+        assertThat(conversations.hasLocalProjectSource(tenant, null, deviceConversation.id())).isFalse();
+        assertThat(runs.workspaceProtocol(tenant, null, deviceRun.id())).isEqualTo(5);
+        assertThat(runs.hasClientProjectSource(tenant, null, deviceRun.id())).isTrue();
+        assertThat(runs.hasLocalProjectSource(tenant, null, deviceRun.id())).isFalse();
+        assertThat(conversations.findProjectConversation(tenant, "Owner", ChatSourceKind.CLIENT_PROJECT,
+                deviceConversation.projectId(), deviceConversation.id())).isEmpty();
+        assertThat(runs.findProjectRun(tenant, "Owner", ChatSourceKind.CLIENT_PROJECT,
+                deviceRun.projectId(), deviceRun.id())).isEmpty();
+
+        var nativeOperation = new LocalProjectOperation(UUID.randomUUID(), tenant, "Owner", project.id(), null,
+                nativeConversation.id(), nativeRun.id(), LocalProjectOperation.Kind.COMMAND, "b".repeat(64),
+                encrypted("合成命令清单"), LocalProjectOperation.State.PROPOSED, 1, now, now);
+        assertThat(operations.insertOperation(nativeOperation)).isTrue();
+        assertThat(operations.operation(tenant, "Owner", nativeOperation.id())).contains(nativeOperation);
+        var waiting = runs.waitForApproval(tenant, nativeRun.id());
+        assertThat(runs.resumeWaitingApproval(waiting)).isTrue();
+        assertThat(runs.complete(tenant, nativeRun.id(), RunStatus.SUCCEEDED, "完成", "", now).sourceKind())
+                .isEqualTo(ChatSourceKind.LOCAL_PROJECT);
+
         var operation = new LocalProjectOperation(UUID.randomUUID(), tenant, "Owner", project.id(), agent,
                 conversation.id(), run.id(), LocalProjectOperation.Kind.COMMAND, "b".repeat(64), encrypted("合成命令清单"),
                 LocalProjectOperation.State.PROPOSED, 1, now, now);

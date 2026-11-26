@@ -45,16 +45,20 @@ public final class LocalProjectTools {
 
     boolean handles(ToolInvocationRequest request) { return LocalProjectToolCatalog.managed(request.tenantId(),request.toolId()); }
 
-    /** 必须在通用ToolAuthorizationPolicy允许之后调用；所有载荷都带protected标志，不能退化为普通摘要存储。 */
+    /** 必须在网关核验授权后调用；所有载荷都带protected标志，不能退化为普通摘要存储。 */
     ToolInvocationResult invoke(ToolInvocationRequest request,ToolDefinition tool) {
         try {
             state.requireHeld();
-            var run=runs.findByTenantAndAgentAndId(request.tenantId(),request.agentId(),request.runId()).orElse(null);
+            // 选了配对客户端的轮次只保留项目可见性，任何项目工具都不能为它打开服务端目录。
+            if (runs.conversationExecutionScope(request.principal().tenantId(), request.runId())
+                    .filter(value -> value == com.cmagent.core.domain.ConversationExecutionScope.PAIRED_DEVICE).isPresent())
+                return ToolInvocationResult.deniedProtected("本轮使用配对设备，请在新一轮选择项目目录后使用项目工具");
+            var scope=access.run(request.principal(),request.runId(),"project:read");
+            var run=findRun(request.principal(),request.agentId(),request.runId(),scope.binding()).orElse(null);
             if(run==null||!run.principalId().equals(request.principal().principalId())
                     ||run.status()!=RunStatus.RUNNING&&run.status()!=RunStatus.WAITING_APPROVAL
                     ||!catalog.valid(tool)||!runtime.allows(request.principal(),run,tool.id()))
                 return ToolInvocationResult.deniedProtected("当前运行没有该固定项目工具的有效授权");
-            var scope=access.run(request.principal(),run.id(),"project:read");
             Map<String,Object> input=parse(request.inputJson());
             var kind=LocalProjectToolCatalog.kind(request.tenantId(),tool.id()).orElseThrow();
             Object result=switch(kind) {
@@ -133,7 +137,7 @@ public final class LocalProjectTools {
         UUID id=id(input,"operationId");long version=integer(input,"version",-1);String digest=string(input,"digest",null);
         var original=operations.operation(binding.tenantId(),binding.ownerId(),id).orElse(null);
         if(original==null||original.kind()!=kind||!original.projectId().equals(binding.projectId())||!original.runId().equals(binding.runId())
-                ||!original.agentId().equals(binding.agentId())||!original.conversationId().equals(binding.conversationId())
+                ||!Objects.equals(original.agentId(),binding.agentId())||!original.conversationId().equals(binding.conversationId())
                 ||original.state()!=LocalProjectOperation.State.PROPOSED||original.version()!=version||!original.digest().equals(digest))
             throw access.reject(request.principal(),id,"PROJECT_PROPOSAL_CHANGED",409,"原提案版本、摘要或状态已变化，请重新核对");
         OperationAuthorizationMode mode=runtime.authorizationMode(request.principal(),runOf(request));
@@ -171,8 +175,18 @@ public final class LocalProjectTools {
     }
 
     private RunRecord runOf(ToolInvocationRequest request){
-        return runs.findByTenantAndAgentAndId(request.tenantId(),request.agentId(),request.runId())
+        var scope=access.run(request.principal(),request.runId(),"project:read");
+        return findRun(request.principal(),request.agentId(),request.runId(),scope.binding())
                 .orElseThrow(()->new IllegalStateException("当前项目运行不存在"));
+    }
+
+    private Optional<RunRecord> findRun(PrincipalRef principal, UUID agentId, UUID runId, LocalProjectBinding binding) {
+        // 来源须由认证主体和持久绑定确定；模型传入的工具参数不能选取其他项目。
+        if (!Objects.equals(agentId, binding.agentId())) return Optional.empty();
+        return agentId == null
+                ? runs.findProjectRun(principal.tenantId(), principal.principalId(), ChatSourceKind.LOCAL_PROJECT,
+                        binding.projectId(), runId)
+                : runs.findByTenantAndAgentAndId(principal.tenantId(), agentId, runId);
     }
 
     /** 原owner专用差异响应；先脱敏再交付，不向通用工具摘要复制正文。 */
@@ -211,7 +225,7 @@ public final class LocalProjectTools {
         var binding=scope.binding();
         var operation=operations.operation(binding.tenantId(),binding.ownerId(),id).filter(value->value.kind()==kind
                 &&value.tenantId().equals(binding.tenantId())&&value.ownerId().equals(binding.ownerId())
-                &&value.projectId().equals(binding.projectId())&&value.agentId().equals(binding.agentId())
+                &&value.projectId().equals(binding.projectId())&&Objects.equals(value.agentId(),binding.agentId())
                 &&value.conversationId().equals(binding.conversationId())&&value.runId().equals(binding.runId()))
                 .orElseThrow(()->access.reject(principal,id,"PROJECT_OPERATION_NOT_FOUND",404,"项目操作不存在或不可访问"));
         // 保留期按创建时间固定，不能因尚未轮到分批GC便允许旧正文预览或延长执行资格。
@@ -222,7 +236,7 @@ public final class LocalProjectTools {
     private LocalProjectAccessService.Scope scope(PrincipalRef principal,UUID projectId,UUID runId) {
         state.requireHeld();var scope=access.run(principal,runId,"project:read");
         if(!scope.project().id().equals(projectId))throw access.reject(principal,runId,"PROJECT_RESOURCE_NOT_FOUND",404,"项目运行不存在或不可访问");
-        var run=runs.findByTenantAndAgentAndId(principal.tenantId(),scope.binding().agentId(),runId).orElseThrow();
+        var run=findRun(principal,scope.binding().agentId(),runId,scope.binding()).orElseThrow();
         runtime.verifyResource(principal,run);
         return scope;
     }

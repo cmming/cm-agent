@@ -21,4 +21,17 @@ public interface ModelCredentialProvider {
      * @throws ModelCredentialUnavailableException 凭据缺失、无法解密或主密钥不匹配时抛出
      */
     ModelCredential resolve(UUID tenantId, UUID modelConfigId);
+
+    /**
+     * 解析原生项目快照指定的凭据版本。未实现版本核验的供应方必须拒绝冻结凭据请求。
+     *
+     * @param tenantId 可信租户标识
+     * @param modelConfigId 已绑定的模型配置标识
+     * @param expectedFingerprint 冻结密文的 SHA-256 摘要，普通运行为空
+     * @return 通过版本核验的本轮凭据
+     */
+    default ModelCredential resolve(UUID tenantId, UUID modelConfigId, String expectedFingerprint) {
+        if (expectedFingerprint != null) throw new ModelCredentialUnavailableException();
+        return resolve(tenantId, modelConfigId);
+    }
 }

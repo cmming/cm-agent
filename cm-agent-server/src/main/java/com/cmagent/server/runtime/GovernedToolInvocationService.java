@@ -4,6 +4,7 @@ import com.cmagent.core.domain.ToolDefinition;
 import com.cmagent.core.domain.ToolGrant;
 import com.cmagent.core.repository.ToolDefinitionRepository;
 import com.cmagent.core.repository.ToolGrantRepository;
+import com.cmagent.core.repository.ProjectRunAuthorizationRepository;
 import com.cmagent.core.runtime.ToolInvocationGateway;
 import com.cmagent.core.runtime.ToolInvocationRequest;
 import com.cmagent.core.runtime.ToolInvocationResult;
@@ -22,6 +23,12 @@ import java.util.Objects;
 @Service
 /** 面向 AgentScope 的工具调用网关，确保每次调用都重新经过治理链路。 */
 public class GovernedToolInvocationService implements ToolInvocationGateway {
+    /** 项目来源必须从持久化授权记录重查；仓储缺失时项目工具一律拒绝。 */
+    private org.springframework.beans.factory.ObjectProvider<ProjectRunAuthorizationRepository> projectAuthorizations;
+    @org.springframework.beans.factory.annotation.Autowired
+    void configureProjectAuthorizations(org.springframework.beans.factory.ObjectProvider<ProjectRunAuthorizationRepository> provider) {
+        projectAuthorizations = provider;
+    }
     /** 可选本机客户端能力；关闭时不注册服务也不会进入远程工具分支。 */
     private LocalClientOperationService localClientOperations;
     @org.springframework.beans.factory.annotation.Autowired
@@ -88,6 +95,10 @@ public class GovernedToolInvocationService implements ToolInvocationGateway {
         Objects.requireNonNull(request, "request 不能为空");
         var localKind = LocalClientToolCatalog.find(request.tenantId(), request.toolId());
         if (localKind.isPresent()) {
+            if (request.agentId() == null) {
+                appendAudit(request, "TOOL_CALL_DENIED", "DENIED", "项目运行不能调用本机客户端通用工具");
+                return ToolInvocationResult.deniedProtected("当前项目运行不能调用该工具");
+            }
             if (localClientOperations == null) {
                 appendAudit(request, "TOOL_CALL_DENIED", "DENIED", "本机客户端功能未启用");
                 return ToolInvocationResult.deniedProtected("本机客户端功能未启用");
@@ -107,16 +118,29 @@ public class GovernedToolInvocationService implements ToolInvocationGateway {
             return ToolInvocationResult.failed(TOOL_UNAVAILABLE);
         }
 
-        List<ToolGrant> grants = grantRepository.listByTenantAndAgent(request.tenantId(), request.agentId());
-        AuthorizationDecision decision = policy.check(request.principal(), request.agentId(), tool, grants);
-        if (!decision.allowed()) {
-            auditAppender.accessDenied(
-                    request.principal(), RESOURCE_TYPE, request.toolId().toString(), "tool:invoke", decision.reason()
-            );
-            return ToolInvocationResult.denied(decision.reason());
+        if (request.agentId() == null) {
+            // 模型只能提供工具标识，不能证明运行归属或授权；仅信任服务端持久化快照。
+            boolean managed = LocalProjectToolCatalog.managed(request.tenantId(), request.toolId())
+                    || ClientProjectToolCatalog.managed(request.tenantId(), request.toolId());
+            var authorizations = projectAuthorizations == null ? null : projectAuthorizations.getIfAvailable();
+            if (!managed || authorizations == null || !authorizations.isToolAllowed(request.tenantId(),
+                    request.principal().principalId(), request.runId(), request.toolId())) {
+                auditAppender.accessDenied(request.principal(), RESOURCE_TYPE, request.toolId().toString(),
+                        "project:invoke", "项目运行工具授权不存在或已失效");
+                return ToolInvocationResult.deniedProtected("项目运行工具授权不存在或已失效");
+            }
+        } else {
+            List<ToolGrant> grants = grantRepository.listByTenantAndAgent(request.tenantId(), request.agentId());
+            AuthorizationDecision decision = policy.check(request.principal(), request.agentId(), tool, grants);
+            if (!decision.allowed()) {
+                auditAppender.accessDenied(request.principal(), RESOURCE_TYPE, request.toolId().toString(),
+                        "tool:invoke", decision.reason());
+                return ToolInvocationResult.denied(decision.reason());
+            }
         }
 
-        // 项目工具仍先经过相同的租户/定义/grant策略；专用入口额外核对固定Run和真实HIGH决定。
+        // 旧 Agent 运行先经过 grant 策略，项目运行先核对服务端冻结快照。
+        // 专用入口继续核对固定 Run、项目来源和真实 HIGH 决定。
         // 不能注册普通ToolRegistry执行器，否则独立调试或MCP可能绕过项目Run上下文。
         if (LocalProjectToolCatalog.managed(request.tenantId(), request.toolId())) {
             var projects = projectTools == null ? null : projectTools.getIfAvailable();
@@ -183,7 +207,7 @@ public class GovernedToolInvocationService implements ToolInvocationGateway {
     private ErrorDiagnosticLogger.DiagnosticContext diagnosticContext(ToolInvocationRequest request) {
         return new ErrorDiagnosticLogger.DiagnosticContext(
                 request.toolCallId(), "GOVERNED_TOOL", TOOL_EXECUTION_FAILED,
-                request.tenantId().toString(), request.principal().principalId(), request.agentId().toString(),
+                request.tenantId().toString(), request.principal().principalId(), request.agentId() == null ? null : request.agentId().toString(),
                 request.runId().toString(), request.toolId().toString(), request.toolCallId(), "AGENT"
         );
     }

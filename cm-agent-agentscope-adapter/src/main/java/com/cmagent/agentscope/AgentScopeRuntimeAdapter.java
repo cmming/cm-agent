@@ -178,7 +178,7 @@ public class AgentScopeRuntimeAdapter implements AgentRuntime {
     /** 旧实例模式冲突在模型及工具执行前拒绝，Run 协议仍使用 status/errorMessage/runId。 */
     private AgentRunResult modeConflict(AgentRunRequest request, Instant startedAt) {
         log.warn("运行执行模式冲突。errorId={}, operation=run-agent, errorCode=RUNTIME_MODE_CONFLICT, resourceType=run, resourceId={}, tenantId={}, agentId={}, principalId={}, runId={}",
-                request.runId(), request.runId(), request.tenantId(), request.agent().id(), request.principal().principalId(), request.runId());
+                request.runId(), request.runId(), request.tenantId(), request.agentId(), request.principal().principalId(), request.runId());
         return new AgentRunResult(request.runId(), RunStatus.DENIED, "", List.of(), startedAt, clock.instant(),
                 "执行模式已切换，请排空旧实例并重启服务");
     }
@@ -214,8 +214,7 @@ public class AgentScopeRuntimeAdapter implements AgentRuntime {
         Objects.requireNonNull(outputDeltaConsumer, "outputDeltaConsumer 不能为空");
         Instant startedAt = clock.instant();
         try {
-            ModelCredential credential = credentialProvider.resolve(
-                    request.tenantId(), request.modelConfig().id());
+            ModelCredential credential = resolveCredential(request);
             AgentScopeExecutionResult execution =
                     executor.execute(toRunSpec(request), credential, toolGateway, outputDeltaConsumer);
             return new AgentRunResult(
@@ -225,7 +224,10 @@ public class AgentScopeRuntimeAdapter implements AgentRuntime {
                     execution.toolCalls(),
                     startedAt,
                     execution.status() == RunStatus.WAITING_APPROVAL ? null : clock.instant(),
-                    execution.errorMessage());
+                    execution.errorMessage(),
+                    execution.promptTokens(),
+                    execution.completionTokens(),
+                    execution.totalTokens());
         } catch (com.cmagent.core.runtime.RuntimeExecutionModeConflictException exception) {
             return modeConflict(request, startedAt);
         } catch (ModelCredentialUnavailableException exception) {
@@ -287,14 +289,13 @@ public class AgentScopeRuntimeAdapter implements AgentRuntime {
         Objects.requireNonNull(progressConsumer, "progressConsumer 不能为空");
         Instant startedAt = clock.instant();
         try {
-            ModelCredential credential = credentialProvider.resolve(
-                    request.tenantId(), request.modelConfig().id());
+            ModelCredential credential = resolveCredential(request);
             AgentScopeExecutionResult execution = executor.executeStructured(
                     toRunSpec(request), credential, toolGateway, outputDeltaConsumer, progressConsumer);
             AgentRunResult run = new AgentRunResult(
                     request.runId(), execution.status(), execution.output(), execution.toolCalls(),
                     startedAt, execution.status() == RunStatus.WAITING_APPROVAL ? null : clock.instant(),
-                    execution.errorMessage());
+                    execution.errorMessage(), execution.promptTokens(), execution.completionTokens(), execution.totalTokens());
             return new AgentRuntimeResult(run, execution.assistantMessage(), execution.pendingApproval());
         } catch (com.cmagent.core.runtime.RuntimeExecutionModeConflictException exception) {
             return new AgentRuntimeResult(modeConflict(request, startedAt), null);
@@ -306,6 +307,13 @@ public class AgentScopeRuntimeAdapter implements AgentRuntime {
                     request.runId(), RunStatus.FAILED, "", List.of(), startedAt, clock.instant(),
                     "模型凭据不可用"), null);
         }
+    }
+
+    /** 普通调用沿用原凭据接口，项目调用要求供应方核验冻结的密文摘要。 */
+    private ModelCredential resolveCredential(AgentRunRequest request) {
+        return request.credentialFingerprint() == null
+                ? credentialProvider.resolve(request.tenantId(), request.modelConfig().id())
+                : credentialProvider.resolve(request.tenantId(), request.modelConfig().id(), request.credentialFingerprint());
     }
 
     @Override
@@ -322,16 +330,21 @@ public class AgentScopeRuntimeAdapter implements AgentRuntime {
         Instant startedAt = clock.instant();
         ModelCredential credential;
         try {
-            credential = credentialProvider.resolve(request.tenantId(), request.modelConfig().id());
+            credential = resolveCredential(request);
         } catch (com.cmagent.core.runtime.RuntimeExecutionModeConflictException failure) {
             return new AgentRuntimeResult(modeConflict(request, startedAt), null);
+        } catch (com.cmagent.core.runtime.ModelCredentialUnavailableException failure) {
+            if (request.credentialFingerprint() == null) throw failure;
+            // 项目恢复不能切换到轮换后的凭据，服务端以原 Run 的受控失败终态收口。
+            return new AgentRuntimeResult(new AgentRunResult(request.runId(), RunStatus.FAILED,
+                    "", List.of(), startedAt, clock.instant(), "项目模型凭据不可用，请检查配置后发起新一轮会话"), null);
         }
         AgentScopeExecutionResult execution = executor.resumeStructured(
                 toRunSpec(request), credential, toolGateway, decisions, outputDeltaConsumer, progressConsumer);
         AgentRunResult run = new AgentRunResult(
                 request.runId(), execution.status(), execution.output(), execution.toolCalls(),
                 startedAt, execution.status() == RunStatus.WAITING_APPROVAL ? null : clock.instant(),
-                execution.errorMessage());
+                execution.errorMessage(), execution.promptTokens(), execution.completionTokens(), execution.totalTokens());
         return new AgentRuntimeResult(run, execution.assistantMessage(), execution.pendingApproval());
     }
 }

@@ -83,10 +83,10 @@ public final class JdbcClientProjectFencedTaskWriter {
             if (current == null || !permits(task, current)
                     || expectedEpoch != null && expectedEpoch.longValue() != current.epoch()) return false;
             long matching = jdbc.sql("SELECT COUNT(*) FROM client_project_runs WHERE tenant_id=:tenant"
-                    + " AND run_id=:run AND project_id=:project AND agent_id=:agent"
+                    + " AND run_id=:run AND project_id=:project AND (agent_id=:agent OR (:native=1 AND agent_id IS NULL))"
                     + " AND conversation_id=:conversation AND device_id=:device AND " + sourceOwner)
                     .param("tenant", task.tenantId().toString()).param("run", task.runId().toString())
-                    .param("project", task.projectId().toString()).param("agent", task.agentId().toString())
+                    .param("project", task.projectId().toString()).param("agent", task.agentId() == null ? null : task.agentId().toString()).param("native", task.agentId() == null ? 1 : 0)
                     .param("conversation", task.conversationId().toString()).param("device", task.deviceId().toString())
                     .param("owner", task.ownerId()).query(Long.class).single();
             if (matching != 1 || !insertRow(task)) return false;

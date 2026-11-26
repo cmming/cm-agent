@@ -4,6 +4,10 @@ import com.cmagent.api.PrincipalRef;
 import com.cmagent.core.domain.ClientProject;
 import com.cmagent.core.domain.ClientProjectBinding;
 import com.cmagent.core.domain.Conversation;
+import com.cmagent.core.domain.ChatSourceKind;
+import com.cmagent.core.domain.RunKind;
+import com.cmagent.core.domain.RunRecord;
+import com.cmagent.core.domain.RunStatus;
 import com.cmagent.core.repository.AgentDefinitionRepository;
 import com.cmagent.core.repository.ClientProjectBindingRepository;
 import com.cmagent.core.repository.ClientProjectRepository;
@@ -25,6 +29,47 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class ClientProjectRunServiceTest {
+    @Test void 原生设备项目按主体和项目恢复历史且拒绝项目不一致() {
+        UUID tenant = UUID.randomUUID(), projectId = UUID.randomUUID(), conversationId = UUID.randomUUID(), runId = UUID.randomUUID();
+        Instant now = Instant.parse("2026-11-10T00:00:00Z");
+        var principal = new PrincipalRef(tenant, "owner", "测试", Set.of("project:read"));
+        var conversations = mock(ConversationRepository.class);
+        var bindings = mock(ClientProjectBindingRepository.class);
+        var projects = mock(ClientProjectRepository.class);
+        var runs = mock(RunRepository.class);
+        var project = new ClientProject(projectId, tenant, "owner", UUID.randomUUID(), UUID.randomUUID(),
+                "a".repeat(64), "项目", ClientProject.State.ARCHIVED, 1, now, now);
+        var conversation = new Conversation(conversationId, tenant, null, "会话", "owner", now, now,
+                ChatSourceKind.CLIENT_PROJECT, projectId);
+        var run = new RunRecord(runId, tenant, null, "owner", RunKind.NORMAL, RunStatus.RUNNING,
+                "输入", "", "", now, null, ChatSourceKind.CLIENT_PROJECT, projectId);
+        var source = new ClientProjectBinding(tenant, "owner", projectId, null, conversationId, null,
+                project.deviceId(), project.clientRootId(), project.rootIdentity(), 1, now);
+        var runSource = new ClientProjectBinding(tenant, "owner", projectId, null, conversationId, runId,
+                project.deviceId(), project.clientRootId(), project.rootIdentity(), 1, now);
+        when(conversations.workspaceProtocol(tenant, null, conversationId)).thenReturn(5);
+        when(conversations.findProjectConversation(tenant, "owner", ChatSourceKind.CLIENT_PROJECT, projectId, conversationId))
+                .thenReturn(Optional.of(conversation));
+        when(runs.workspaceProtocol(tenant, null, runId)).thenReturn(5);
+        when(bindings.conversation(tenant, "owner", conversationId)).thenReturn(Optional.of(source));
+        when(bindings.run(tenant, "owner", runId)).thenReturn(Optional.of(runSource));
+        when(projects.find(tenant, "owner", projectId)).thenReturn(Optional.of(project));
+        var service = new ClientProjectRunService(runs, projects, bindings, mock(AgentDefinitionRepository.class),
+                conversations, mock(ToolGrantRepository.class), mock(ClientProjectToolCatalog.class),
+                new DefaultPermissionEvaluator(), mock(AuditAppender.class), mock(TransactionTemplate.class),
+                java.time.Clock.fixed(now, java.time.ZoneOffset.UTC), mock(ClientProjectReadSnapshots.class));
+
+        service.verifyConversation(principal, conversation);
+        service.verifyResource(principal, run);
+        var wrongProject = new Conversation(conversationId, tenant, null, "会话", "owner", now, now,
+                ChatSourceKind.CLIENT_PROJECT, UUID.randomUUID());
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.verifyConversation(principal, wrongProject))
+                .isInstanceOf(LocalProjectAccessException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.verifyResource(
+                new PrincipalRef(tenant, "other", "其他", Set.of("project:read")), run))
+                .isInstanceOf(LocalProjectAccessException.class);
+    }
+
     @Test void 终态和归档历史只依赖长期来源且跨主体仍拒绝() {
         UUID tenant = UUID.randomUUID(), projectId = UUID.randomUUID(), agent = UUID.randomUUID();
         Instant now = Instant.parse("2026-11-10T00:00:00Z");

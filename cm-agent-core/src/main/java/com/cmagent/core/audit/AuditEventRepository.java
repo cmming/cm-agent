@@ -67,4 +67,31 @@ public interface AuditEventRepository {
         }
         return listByTenant(tenantId, pageRequest.limit());
     }
+
+    /**
+     * 表示当前仓储实现是否支持按状态、事件类型、主体、关键字与时间范围筛选审计事件。
+     *
+     * @return 支持条件筛选时返回 {@code true}
+     */
+    default boolean supportsFiltering() {
+        return false;
+    }
+
+    /**
+     * 在租户隔离边界内结合筛选条件与复合游标分页读取审计事件。
+     *
+     * <p>筛选条件必须作用在游标截断与 {@code LIMIT} 之前，避免先分页再过滤导致空页或漏项；
+     * 未实现筛选的旧仓储在收到非空筛选条件时显式拒绝。</p>
+     *
+     * @param tenantId 当前可信租户标识
+     * @param pageRequest 复合游标位置与页容量
+     * @param filter 可选筛选条件；为空或无条件时等价于无筛选查询
+     * @return 符合条件的当前页审计事件
+     */
+    default List<AuditEvent> listByTenant(UUID tenantId, AuditPageRequest pageRequest, AuditQueryFilter filter) {
+        if (filter == null || filter.isEmpty()) {
+            return listByTenant(tenantId, pageRequest);
+        }
+        throw new UnsupportedOperationException("当前审计仓储不支持条件筛选");
+    }
 }

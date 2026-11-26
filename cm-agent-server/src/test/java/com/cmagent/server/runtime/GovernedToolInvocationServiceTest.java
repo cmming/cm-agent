@@ -73,6 +73,23 @@ class GovernedToolInvocationServiceTest {
     private ToolDefinition tool;
     private ToolGrant grant;
 
+    @Test
+    void deniesNativeProjectToolWhenPersistedAuthorizationIsUnavailable() {
+        UUID projectToolId = LocalProjectToolCatalog.id(TENANT_ID, LocalProjectToolCatalog.Kind.READ);
+        ToolDefinition projectTool = new ToolDefinition(projectToolId, TENANT_ID, "project_read_file", "读取文件",
+                ToolType.LOCAL, "{}", ToolRiskLevel.LOW, true, "", "principal", "principal");
+        when(toolRepository.findByTenantAndId(TENANT_ID, projectToolId)).thenReturn(Optional.of(projectTool));
+
+        ToolInvocationResult result = service.invoke(new ToolInvocationRequest(TENANT_ID, null, principal,
+                RUN_ID, TOOL_CALL_ID, projectToolId, "project_read_file", "{}"));
+
+        assertThat(result.authorized()).isFalse();
+        assertThat(result.errorMessage()).isEqualTo("项目运行工具授权不存在或已失效");
+        verify(auditAppender).accessDenied(principal, "TOOL", projectToolId.toString(), "project:invoke",
+                "项目运行工具授权不存在或已失效");
+        verifyNoInteractions(grantRepository, policy, executionService);
+    }
+
     @BeforeEach
     /**
      * 准备每个测试用例共享的前置数据。

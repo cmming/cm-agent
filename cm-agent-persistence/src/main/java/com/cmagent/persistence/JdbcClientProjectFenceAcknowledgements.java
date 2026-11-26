@@ -119,7 +119,7 @@ public final class JdbcClientProjectFenceAcknowledgements {
             return jdbc.sql("SELECT o.run_id,b.client_root_id,b.root_identity,o.epoch,o.phase"
                             + " FROM client_project_run_ownership o"
                             + " JOIN client_project_runs b ON b.tenant_id=o.tenant_id AND b.run_id=o.run_id"
-                            + " JOIN runs r ON r.tenant_id=o.tenant_id AND r.id=o.run_id AND r.agent_id=b.agent_id"
+                            + " JOIN runs r ON r.tenant_id=o.tenant_id AND r.id=o.run_id AND (r.agent_id=b.agent_id OR (r.agent_id IS NULL AND b.agent_id IS NULL AND r.source_kind='CLIENT_PROJECT' AND r.project_id=b.project_id))"
                             + " WHERE o.tenant_id=:tenant AND b.device_id=:device AND o.owner_id=:owner"
                             + " AND b.owner_id=:owner AND o.phase IN ('EXECUTING','RECOVERING')"
                             + " AND o.expires_at>:now AND r.workspace_protocol=5 AND r.run_kind='NORMAL'"

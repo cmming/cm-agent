@@ -45,12 +45,12 @@ public final class JdbcClientProjectBindingRepository implements ClientProjectBi
             if (!projectAvailable(binding, false)) return false;
             String creator = JdbcOwnerPredicate.equal(jdbc, "created_by", ":owner");
             int protocol = jdbc.sql("SELECT workspace_protocol FROM conversations WHERE tenant_id=:tenant"
-                    + " AND id=:id AND agent_id=:agent AND " + creator + " FOR UPDATE")
+                    + " AND id=:id AND ((agent_id=:agent) OR (:native=1 AND agent_id IS NULL AND source_kind='CLIENT_PROJECT' AND project_id=:project)) AND " + creator + " FOR UPDATE")
                     .param("tenant", binding.tenantId().toString())
                     .param("id", binding.conversationId().toString())
-                    .param("agent", binding.agentId().toString()).param("owner", binding.ownerId())
+                    .param("agent", binding.agentId() == null ? null : binding.agentId().toString()).param("project", binding.projectId().toString()).param("native", binding.agentId() == null ? 1 : 0).param("owner", binding.ownerId())
                     .query(Integer.class).optional().orElse(-1);
-            if (protocol != 0) return false;
+            if (protocol != (binding.agentId() == null ? 5 : 0)) return false;
             insert("client_project_conversations", binding, false);
             jdbc.sql("UPDATE conversations SET workspace_protocol=5 WHERE tenant_id=:tenant AND id=:id")
                     .param("tenant", binding.tenantId().toString())
@@ -60,19 +60,30 @@ public final class JdbcClientProjectBindingRepository implements ClientProjectBi
     }
 
     @Override public boolean insertRun(ClientProjectBinding binding) {
+        return insertRun(binding, false);
+    }
+
+    /** 保留原设备和目录的判定，仅允许可信首发入口使用实际 Run 的 Agent。 */
+    @Override public boolean insertSelectedAgentRun(ClientProjectBinding binding) {
+        if (binding.agentId() == null) throw new IllegalArgumentException("本轮必须选择 Agent");
+        return insertRun(binding, true);
+    }
+
+    private boolean insertRun(ClientProjectBinding binding, boolean selectedAgent) {
         if (binding.runId() == null) throw new IllegalArgumentException("运行绑定必须带运行标识");
         return Boolean.TRUE.equals(transaction.execute(status -> {
             if (!projectAvailable(binding, true)) return false;
             String principal = JdbcOwnerPredicate.equal(jdbc, "principal_id", ":owner");
             int protocol = jdbc.sql("SELECT workspace_protocol FROM runs WHERE tenant_id=:tenant"
-                    + " AND id=:id AND agent_id=:agent AND run_kind='NORMAL' AND " + principal
+                    + " AND id=:id AND ((agent_id=:agent) OR (:native=1 AND agent_id IS NULL AND source_kind='CLIENT_PROJECT' AND project_id=:project)) AND run_kind='NORMAL' AND " + principal
+                    + (selectedAgent ? " AND conversation_execution_scope = 'AGENT'" : "")
                     + " FOR UPDATE").param("tenant", binding.tenantId().toString())
-                    .param("id", binding.runId().toString()).param("agent", binding.agentId().toString())
+                    .param("id", binding.runId().toString()).param("agent", binding.agentId() == null ? null : binding.agentId().toString()).param("project", binding.projectId().toString()).param("native", binding.agentId() == null ? 1 : 0)
                     .param("owner", binding.ownerId()).query(Integer.class).optional().orElse(-1);
             if (protocol != 0 && protocol != ClientProjectBinding.PROTOCOL) return false;
             var source = conversation(binding.tenantId(), binding.ownerId(), binding.conversationId())
                     .orElse(null);
-            if (!sameOrigin(source, binding)) return false;
+            if (!sameOrigin(source, binding, selectedAgent)) return false;
             insert("client_project_runs", binding, true);
             jdbc.sql("UPDATE runs SET workspace_protocol=5 WHERE tenant_id=:tenant AND id=:id")
                     .param("tenant", binding.tenantId().toString())
@@ -87,7 +98,7 @@ public final class JdbcClientProjectBindingRepository implements ClientProjectBi
         String creator = JdbcOwnerPredicate.equal(jdbc, "c.created_by", ":owner");
         var query = jdbc.sql("SELECT c.* FROM client_project_conversations p"
                 + " JOIN conversations c ON c.tenant_id=p.tenant_id AND c.id=p.conversation_id"
-                + " AND c.agent_id=p.agent_id WHERE p.tenant_id=:tenant AND p.project_id=:project"
+                + " AND (c.agent_id=p.agent_id OR (c.agent_id IS NULL AND p.agent_id IS NULL AND c.project_id=p.project_id AND c.source_kind='CLIENT_PROJECT')) WHERE p.tenant_id=:tenant AND p.project_id=:project"
                 + " AND " + projectOwner + " AND " + creator + " AND c.workspace_protocol=5"
                 + (page.beforeUpdatedAt() == null ? "" : " AND (c.updated_at<:before OR (c.updated_at=:before AND c.id<:beforeId))")
                 + " ORDER BY c.updated_at DESC,c.id DESC LIMIT :limit")
@@ -99,9 +110,10 @@ public final class JdbcClientProjectBindingRepository implements ClientProjectBi
         }
         return query.query((row, index) -> new Conversation(
                 UUID.fromString(row.getString("id")), UUID.fromString(row.getString("tenant_id")),
-                UUID.fromString(row.getString("agent_id")), row.getString("title"),
+                uuidOrNull(row.getString("agent_id")), row.getString("title"),
                 row.getString("created_by"), row.getTimestamp("created_at").toInstant(),
-                row.getTimestamp("updated_at").toInstant())).list();
+                row.getTimestamp("updated_at").toInstant(), com.cmagent.core.domain.ChatSourceKind.valueOf(row.getString("source_kind")),
+                uuidOrNull(row.getString("project_id")))).list();
     }
 
     private Optional<ClientProjectBinding> find(String table, String column, UUID tenant,
@@ -112,18 +124,26 @@ public final class JdbcClientProjectBindingRepository implements ClientProjectBi
                 .query((row, index) -> map(row, run)).optional();
     }
 
+    /**
+     * 新会话绑定必须命中登记时的版本；运行沿用会话固定版本，纯展示名更新不改变目录身份。
+     * 租户、精确主体、活动项目和设备以及固定根身份仍逐项匹配，不能由调用方的项目 ID 单独授权。
+     */
     private boolean projectAvailable(ClientProjectBinding binding, boolean run) {
-        return jdbc.sql("SELECT COUNT(*) FROM client_projects p WHERE p.tenant_id=:tenant"
+        var query = jdbc.sql("SELECT COUNT(*) FROM client_projects p WHERE p.tenant_id=:tenant"
                 + " AND p.id=:project AND p.state='ACTIVE' AND p.device_id=:device"
                 + " AND p.client_root_id=:root AND p.root_identity=:identity"
-                + " AND p.version=:version AND " + JdbcOwnerPredicate.equal(jdbc, "p.owner_id", ":owner"))
+                + (run ? "" : " AND p.version=:version")
+                + " AND " + JdbcOwnerPredicate.equal(jdbc, "p.owner_id", ":owner")
+                + " AND EXISTS (SELECT 1 FROM local_client_devices d WHERE d.tenant_id=p.tenant_id"
+                + " AND d.id=p.device_id AND d.state='ACTIVE' AND "
+                + JdbcOwnerPredicate.equal(jdbc, "d.owner_id", ":owner") + ")")
                 .param("tenant", binding.tenantId().toString())
                 .param("project", binding.projectId().toString())
                 .param("device", binding.deviceId().toString())
                 .param("root", binding.clientRootId().toString())
-                .param("identity", binding.rootIdentity())
-                .param("version", binding.projectVersion()).param("owner", binding.ownerId())
-                .query(Long.class).single() == 1;
+                .param("identity", binding.rootIdentity()).param("owner", binding.ownerId());
+        if (!run) query = query.param("version", binding.projectVersion());
+        return query.query(Long.class).single() == 1;
     }
 
     private void insert(String table, ClientProjectBinding value, boolean run) {
@@ -133,7 +153,7 @@ public final class JdbcClientProjectBindingRepository implements ClientProjectBi
                 + ":conversation," + (run ? ":run," : "")
                 + ":device,:root,:identity,:version,:created)")
                 .param("tenant", value.tenantId().toString()).param("owner", value.ownerId())
-                .param("project", value.projectId().toString()).param("agent", value.agentId().toString())
+                .param("project", value.projectId().toString()).param("agent", value.agentId() == null ? null : value.agentId().toString())
                 .param("conversation", value.conversationId().toString())
                 .param("device", value.deviceId().toString())
                 .param("root", value.clientRootId().toString())
@@ -150,19 +170,21 @@ public final class JdbcClientProjectBindingRepository implements ClientProjectBi
                         : binding.conversationId().toString()).query(Integer.class).single();
     }
 
-    private static boolean sameOrigin(ClientProjectBinding source, ClientProjectBinding binding) {
+    private static boolean sameOrigin(ClientProjectBinding source, ClientProjectBinding binding, boolean selectedAgent) {
         return source != null && source.projectId().equals(binding.projectId())
-                && source.agentId().equals(binding.agentId())
+                && (selectedAgent || Objects.equals(source.agentId(), binding.agentId()))
                 && source.deviceId().equals(binding.deviceId())
                 && source.clientRootId().equals(binding.clientRootId())
                 && source.rootIdentity().equals(binding.rootIdentity())
                 && source.projectVersion() == binding.projectVersion();
     }
 
+    private static UUID uuidOrNull(String value) { return value == null ? null : UUID.fromString(value); }
+
     private static ClientProjectBinding map(ResultSet row, boolean run) throws SQLException {
         return new ClientProjectBinding(UUID.fromString(row.getString("tenant_id")),
                 row.getString("owner_id"), UUID.fromString(row.getString("project_id")),
-                UUID.fromString(row.getString("agent_id")),
+                uuidOrNull(row.getString("agent_id")),
                 UUID.fromString(row.getString("conversation_id")),
                 run ? UUID.fromString(row.getString("run_id")) : null,
                 UUID.fromString(row.getString("device_id")),

@@ -40,7 +40,7 @@ public final class JdbcClientProjectOperationRepository
                 .param("tenant", operation.tenantId().toString())
                 .param("owner", operation.ownerId())
                 .param("project", operation.projectId().toString())
-                .param("agent", operation.agentId().toString())
+                .param("agent", operation.agentId() == null ? null : operation.agentId().toString())
                 .param("conversation", operation.conversationId().toString())
                 .param("run", operation.runId().toString())
                 .param("undo", operation.undoOf() == null ? null : operation.undoOf().toString())
@@ -105,7 +105,7 @@ public final class JdbcClientProjectOperationRepository
                         UUID.fromString(row.getString("tenant_id")),
                         row.getString("owner_id"),
                         UUID.fromString(row.getString("project_id")),
-                        UUID.fromString(row.getString("agent_id")),
+                        (row.getString("agent_id") == null ? null : UUID.fromString(row.getString("agent_id"))),
                         UUID.fromString(row.getString("conversation_id")),
                         UUID.fromString(row.getString("run_id")),
                         row.getString("undo_of") == null ? null

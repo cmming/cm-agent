@@ -30,6 +30,7 @@ import io.agentscope.core.event.AgentEvent;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.event.AgentResultEvent;
 import io.agentscope.core.event.ConfirmResult;
+import io.agentscope.core.event.ModelCallEndEvent;
 import io.agentscope.core.event.RequireUserConfirmEvent;
 import io.agentscope.core.event.ThinkingBlockDeltaEvent;
 import io.agentscope.core.event.ThinkingBlockEndEvent;
@@ -47,6 +48,7 @@ import io.agentscope.core.message.UserMessage;
 import io.agentscope.core.message.ToolCallState;
 import io.agentscope.core.message.ToolUseBlock;
 import io.agentscope.core.message.ToolResultState;
+import io.agentscope.core.model.ChatUsage;
 import io.agentscope.core.model.ExecutionConfig;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.model.ModelException;
@@ -384,7 +386,7 @@ final class AgentScopeReActExecutor implements AgentScopeExecutor {
                     spec.request(), toolkit, runGate, skillGateway);
 
             Model model = modelFactory.create(
-                    spec.request().modelConfig(), spec.request().agent(), credential, spec.runId());
+                    spec.request().modelConfig(), spec.request().executionProfile(), credential, spec.runId());
             String systemPrompt = systemPrompt(spec.request(), skillSession.directoryPrompt());
             ProjectDisclosureModel disclosure = spec.request().projectModelDisclosure() == null ? null
                     : new ProjectDisclosureModel(model, spec.request(), stateStore, objectMapper, systemPrompt);
@@ -404,7 +406,7 @@ final class AgentScopeReActExecutor implements AgentScopeExecutor {
                     .userId(spec.tenantId() + ":" + spec.principalId())
                     .sessionId(spec.runId().toString())
                     .put("tenantId", spec.tenantId().toString())
-                    .put("agentId", spec.agentId().toString())
+                    .put("agentId", spec.agentId() == null ? "" : spec.agentId().toString())
                     .put("principalId", spec.principalId())
                     .put("runId", spec.runId().toString())
                     .build();
@@ -416,11 +418,11 @@ final class AgentScopeReActExecutor implements AgentScopeExecutor {
                         .orElseThrow(() -> new IllegalArgumentException("审批检查点不存在或已过期"));
             }
             agent = lifecycle.create(ReActAgent.builder()
-                    .name(spec.request().agent().name())
+                    .name(spec.request().executionProfile().name())
                     .sysPrompt(systemPrompt)
                     .model(disclosure == null ? model : disclosure)
                     .toolkit(toolkit)
-                    .maxIters(spec.request().agent().maxIterations())
+                    .maxIters(spec.request().executionProfile().maxIterations())
                     .modelExecutionConfig(modelConfig)
                     .toolExecutionConfig(toolConfig)
                     .permissionContext(permissionContext(
@@ -436,6 +438,10 @@ final class AgentScopeReActExecutor implements AgentScopeExecutor {
             AtomicReference<Msg> finalMessage = new AtomicReference<>();
             AtomicReference<RequireUserConfirmEvent> approvalEvent = new AtomicReference<>();
             Map<String, ThinkingProgress> thinkingByBlock = new HashMap<>();
+            // 一次 ReAct 运行可能触发多轮模型调用；通过事件流累计全部 ModelCallEndEvent 的 Token 用量，
+            // 若框架或测试未发送 ModelCallEndEvent，则在结果收敛时回退读取最终 Msg 上的 ChatUsage。
+            long[] usageAccumulator = new long[3];
+            boolean[] sawModelCallUsage = {false};
             // 局部别名使事件回调只捕获已经完成构造的 Agent 和上下文，避免引用后续会变化的生命周期变量。
             ReActAgent activeAgent = agent;
             RuntimeContext activeContext = context;
@@ -447,6 +453,16 @@ final class AgentScopeReActExecutor implements AgentScopeExecutor {
                     .takeUntilOther(reactor.core.publisher.Mono.fromFuture(cancellation.signal(), true))
                     .doOnNext(event -> {
                         if (cancellation.isRequested()) throw new com.cmagent.core.runtime.RunCancellation.StoppedException();
+                        if (event instanceof ModelCallEndEvent modelCallEnd && modelCallEnd.getUsage() != null) {
+                            ChatUsage usage = modelCallEnd.getUsage();
+                            long input = Math.max(0L, usage.getInputTokens());
+                            long output = Math.max(0L, usage.getOutputTokens());
+                            long total = usage.getTotalTokens() > 0 ? usage.getTotalTokens() : input + output;
+                            usageAccumulator[0] += input;
+                            usageAccumulator[1] += output;
+                            usageAccumulator[2] += total;
+                            sawModelCallUsage[0] = true;
+                        }
                         if (event instanceof RequireUserConfirmEvent required) {
                             approvalEvent.set(required);
                         }
@@ -542,6 +558,12 @@ final class AgentScopeReActExecutor implements AgentScopeExecutor {
                     spec.request().projectContext() != null,
                     spec.request().projectContext() == null ? Set.of() : spec.request().projectContext().protectedToolIds(),
                     disclosure);
+            if (sawModelCallUsage[0]) {
+                completed = completed.withUsage(
+                        clampTokenCount(usageAccumulator[0]),
+                        clampTokenCount(usageAccumulator[1]),
+                        clampTokenCount(usageAccumulator[2]));
+            }
             if (disclosure != null && disclosure.hasPendingProposal() && completed.status() != RunStatus.WAITING_APPROVAL) {
                 log.warn("项目片段发送未进入等待审批。errorId={}, operation=PROJECT_MODEL_DISCLOSURE, errorCode=FORBIDDEN, tenantId={}, principalId={}, resourceType=RUN, resourceId={}",
                         spec.runId(), spec.tenantId(), spec.principalId(), spec.runId());
@@ -739,7 +761,7 @@ final class AgentScopeReActExecutor implements AgentScopeExecutor {
      * 本轮实际暴露的 {@code project_*} 工具，同时不能泄露项目根路径或扩大工具集合。</p>
      */
     private static String systemPrompt(AgentRunRequest request, String skillDirectoryPrompt) {
-        String prompt = request.agent().systemPrompt();
+        String prompt = request.executionProfile().systemPrompt();
         if (skillDirectoryPrompt != null && !skillDirectoryPrompt.isBlank()) {
             prompt += "\n\n" + skillDirectoryPrompt;
         }
@@ -901,11 +923,24 @@ final class AgentScopeReActExecutor implements AgentScopeExecutor {
             ObjectMapper objectMapper, boolean protectedProject, Set<UUID> protectedToolIds,
             ProjectDisclosureModel disclosure
     ) {
+        Integer promptTokens = null;
+        Integer completionTokens = null;
+        Integer totalTokens = null;
+        if (result != null && result.getChatUsage() != null) {
+            ChatUsage usage = result.getChatUsage();
+            long input = Math.max(0L, usage.getInputTokens());
+            long output = Math.max(0L, usage.getOutputTokens());
+            long total = usage.getTotalTokens() > 0 ? usage.getTotalTokens() : input + output;
+            promptTokens = clampTokenCount(input);
+            completionTokens = clampTokenCount(output);
+            totalTokens = clampTokenCount(total);
+        }
         ToolCallRecord denied = findDenied(records);
         if (denied != null) {
             String output = result == null ? "" : result.getTextContent();
             return new AgentScopeExecutionResult(
-                    RunStatus.DENIED, output, records, denied.errorMessage(), safeMessage(result, records, protectedProject));
+                    RunStatus.DENIED, output, records, denied.errorMessage(), safeMessage(result, records, protectedProject))
+                    .withUsage(promptTokens, completionTokens, totalTokens);
         }
         if (result == null) {
             return AgentScopeExecutionResult.failed(FAILURE_MESSAGE, records);
@@ -917,10 +952,16 @@ final class AgentScopeReActExecutor implements AgentScopeExecutor {
                     .toList()
                     : approvalEvent.getToolCalls();
             return AgentScopeExecutionResult.waiting(
-                    pendingApproval(result.getId(), asking, tools, objectMapper, protectedToolIds, disclosure), records);
+                    pendingApproval(result.getId(), asking, tools, objectMapper, protectedToolIds, disclosure), records)
+                    .withUsage(promptTokens, completionTokens, totalTokens);
         }
         return AgentScopeExecutionResult.succeeded(
-                result.getTextContent(), records, safeMessage(result, records, protectedProject));
+                result.getTextContent(), records, safeMessage(result, records, protectedProject))
+                .withUsage(promptTokens, completionTokens, totalTokens);
+    }
+
+    private static int clampTokenCount(long value) {
+        return (int) Math.min(Integer.MAX_VALUE, Math.max(0L, value));
     }
 
     /** 构造在线 DEFAULT 或无会话 DONT_ASK 模式下的第一版固定规则。 */

@@ -46,7 +46,7 @@ public final class JdbcClientProjectCommandRepository
                 """).param("id", command.id().toString())
                 .param("tenant", command.tenantId().toString()).param("owner", command.ownerId())
                 .param("project", command.projectId().toString())
-                .param("agent", command.agentId().toString())
+                .param("agent", command.agentId() == null ? null : command.agentId().toString())
                 .param("conversation", command.conversationId().toString())
                 .param("run", command.runId().toString())
                 .param("planDigest", command.planDigest())
@@ -159,7 +159,7 @@ public final class JdbcClientProjectCommandRepository
         return new ClientProjectCommand(UUID.fromString(row.getString("id")),
                 UUID.fromString(row.getString("tenant_id")), row.getString("owner_id"),
                 UUID.fromString(row.getString("project_id")),
-                UUID.fromString(row.getString("agent_id")),
+                (row.getString("agent_id") == null ? null : UUID.fromString(row.getString("agent_id"))),
                 UUID.fromString(row.getString("conversation_id")),
                 UUID.fromString(row.getString("run_id")), row.getString("plan_digest"),
                 row.getString("display_digest"), row.getBoolean("display_exact"),

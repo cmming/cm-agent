@@ -108,10 +108,25 @@ public class AgentScopeRuntimeConfiguration {
         modes.activate(mode.configValue());
         // Run 编排先登记 RUNNING，再进入凭据解析；在途记录因此阻塞切换。旧实例在数据集模式改变后
         // 不得用缓存继续调用模型/工具，失败在凭据读取前返回受控拒绝。读取故障继续抛出，不假装匹配。
-        ModelCredentialProvider guardedProvider = (tenant, model) -> {
-            if (!mode.configValue().equals(modes.currentMode()))
-                throw new com.cmagent.core.runtime.RuntimeExecutionModeConflictException();
-            return provider.resolve(tenant, model);
+        ModelCredentialProvider guardedProvider = new ModelCredentialProvider() {
+            @Override
+            public com.cmagent.core.runtime.ModelCredential resolve(java.util.UUID tenant, java.util.UUID model) {
+                verifyMode();
+                return provider.resolve(tenant, model);
+            }
+
+            @Override
+            public com.cmagent.core.runtime.ModelCredential resolve(java.util.UUID tenant, java.util.UUID model,
+                    String expectedFingerprint) {
+                verifyMode();
+                return provider.resolve(tenant, model, expectedFingerprint);
+            }
+
+            private void verifyMode() {
+                if (!mode.configValue().equals(modes.currentMode())) {
+                    throw new com.cmagent.core.runtime.RuntimeExecutionModeConflictException();
+                }
+            }
         };
         return AgentScopeRuntimeAdapter.create(
                 guardedProvider, gateway, options, Clock.systemUTC(), stateStore, skillGateway, mode);

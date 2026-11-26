@@ -31,14 +31,15 @@ function dom() {
     return {getElementById(id) { if (!nodes.has(id)) nodes.set(id, new Element("div")); return nodes.get(id); }, createElement: tag => new Element(tag)};
 }
 function all(element) { return [element, ...element.children.flatMap(all)]; }
-async function setup({preview = {view: reference, changes: [{kind: "REPLACE", path: "README.md", before: "OLD_PRIVATE", after: "<script>NEW_PRIVATE</script>"}]}, previewRead = null, decisionFailure = false, command = false, recover = false, operationState = "SUCCEEDED", resolveFailure = false, archived = false, activeStatus = null, authorizationMode = "ASK_ON_RISK", scheduler = globalThis, cancelFailure = false, runRead = null, runLookupFailure = false, pendingApproval = true, newConversation = false, showConversation = () => {}} = {}) {
+async function setup({preview = {view: reference, changes: [{kind: "REPLACE", path: "README.md", before: "OLD_PRIVATE", after: "<script>NEW_PRIVATE</script>"}]}, previewRead = null, decisionFailure = false, command = false, recover = false, operationState = "SUCCEEDED", resolveFailure = false, archived = false, activeStatus = null, authorizationMode = "ASK_ON_RISK", scheduler = globalThis, cancelFailure = false, runRead = null, runLookupFailure = false, pendingApproval = true, newConversation = false, projectChat = false, showConversation = () => {}} = {}) {
     const document = dom(), calls = [], conversation = {id: "conversation", agentId: "agent", title: "开发会话"};
+    if (projectChat) document.body = {dataset: {consoleVersion: "v3"}};
     const labels = {"": "高风险前确认", ASK_ON_RISK: "高风险前确认", ASK_ON_EFFECT: "副作用前确认", FULL_ACCESS: "自动执行已授权操作"};
     Object.defineProperty(document.getElementById("projectAuthorizationMode"), "selectedOptions", {get() { return [{textContent: labels[this.value]}]; }});
     const approval = {approvalId: "approval", runId: "run", version: 2, status: "PENDING", canDecide: true,
         items: [{itemId: "item", toolName: command ? "project_run_command" : "project_apply_changes", inputSummary: summary}]};
     let live = true, runStatus = activeStatus;
-    const page = development.create({document, host: scheduler, isCurrent: () => live, showConversation, request: async (url, options) => {
+    const page = development.create({document, host: scheduler, randomId: () => "project-request", isCurrent: () => live, showConversation, request: async (url, options) => {
         calls.push([url, options]);
         if (url.endsWith("/conversations/conversation/active-run")) { if (runLookupFailure) throw new Error("活动状态查询失败"); return runStatus ? {id: "active-run", status: runStatus} : null; }
         if (url.endsWith("/runs/active-run/authorization-mode")) return {mode: authorizationMode};
@@ -425,4 +426,18 @@ test("聊天页重新进入项目时自动打开最近会话", async () => {
     assert.equal(document.getElementById("projectChatTitle").textContent, "最近会话");
     assert.ok(calls.some(([url]) => url.includes("/conversations/latest/messages?")));
     page.dispose();
+});
+
+
+test("V3 项目创建和消息使用项目路径且不请求 Agent", async () => {
+    const flow = await setup({projectChat: true, newConversation: true, pendingApproval: false});
+    await flow.document.getElementById("projectNewConversation").click();
+    const created = flow.calls.find(([url, options]) => url === "/api/projects/project/chat/conversations" && options?.method === "POST");
+    assert.deepEqual(JSON.parse(created[1].body), {requestId: "project-request"});
+    flow.document.getElementById("projectChatInput").value = "核对文件";
+    flow.document.getElementById("projectAuthorizationMode").value = "ASK_ON_EFFECT";
+    await flow.document.getElementById("projectChatForm").events.submit({preventDefault() {}});
+    assert.ok(flow.calls.some(([url, options]) => url === "/api/projects/project/chat/conversations/conversation/messages" && options?.method === "POST"));
+    assert.equal(flow.calls.some(([url]) => url.startsWith("/api/agents")), false);
+    flow.stop();
 });

@@ -63,6 +63,10 @@
         conversations: [],
         selectedConversationId: "",
         conversationAgentId: "",
+        unifiedNavigation: null,
+        chatProject: null,
+        chatSource: null,
+        chatCreateIntent: null,
         pendingApprovals: new Map(),
         approvalSubmissions: new Set(),
         approvalFeedback: new Map(),
@@ -75,11 +79,17 @@
         activeChatRun: null,
         chatCancelPending: false,
         chatRunStatuses: {},
+        chatMessages: [],
         auditEvents: [],
         auditCursor: "",
         localClientDevices: [],
         selectedLocalClientDeviceId: "",
-        localClientRevokeArmed: ""
+        localClientRevokeArmed: "",
+        agentsLoadError: "",
+        modelConfigsLoadError: "",
+        toolsLoadError: "",
+        localExamplesLoadError: "",
+        runsLoadError: ""
     };
     const toolPublicationLock = core.createToolPublicationLock();
     const approvalDrafts = core.createApprovalDraftStore();
@@ -99,13 +109,13 @@
     const localExampleInstallRevision = core.createKeyedLoadRevisionGate();
     const sessionEpoch = core.createSessionEpochGate();
     const workspaceChoice = core.createWorkspaceSelectionState({api: {request: (...args) => api.request(...args)}, getEpoch: () => sessionEpoch.capture(),
-        isContextCurrent: context => state.selectedAgentId === context.agent && (state.selectedConversationId || "") === context.conversation, onChange: renderWorkspaceChoice});
+        isContextCurrent: context => chatWorkspaceAgent() === context.agent && (state.selectedConversationId || "") === context.conversation, onChange: renderWorkspaceChoice});
     let nativeWorkspaceSource = "server", readyNativeImport = null, unknownNativeBinding = null;
     const nativeWorkspaceImport = core.createNativeWorkspaceImportState({
         api: {request: (...args) => api.request(...args)}, host: window, getEpoch: () => sessionEpoch.capture(),
         getDirectoryInput: () => $("chatNativeDirectoryInput"), getContext: () => {
             const choice = workspaceChoice.value();
-            return {agent: state.selectedAgentId || "", conversation: state.selectedConversationId || "", bindingVersion: choice.view?.version,
+            return {agent: chatWorkspaceAgent(), conversation: state.selectedConversationId || "", bindingVersion: choice.view?.version,
                 editable: !!choice.view?.editable && !state.chatBusy && !state.chatLoading};
         }, onChange: renderNativeWorkspaceImport
     });
@@ -139,7 +149,8 @@
     });
     const chatUx = createChatUxController({
         document, window,
-        getKey: () => `${state.selectedAgentId}/${state.selectedConversationId}`,
+        getKey: () => unifiedChat() ? state.selectedConversationId || `draft:${state.chatProject?.source || "ordinary"}:${state.chatProject?.id || ""}`
+            : `${state.selectedAgentId}/${state.selectedConversationId}`,
         getEpoch: () => sessionEpoch.capture()
     });
 
@@ -188,16 +199,18 @@
         setStatus($("loginStatus"), "正在验证身份…", "neutral");
         try {
             await withSubmitState($("loginBtn"), async () => {
+                // 登录提交本身返回 401 代表凭据校验失败，不应触发全局注销导致登录按钮与提示卡死。
                 const result = await api.request("/api/auth/login", {
                     method: "POST",
-                    body: JSON.stringify({username, password})
+                    body: JSON.stringify({username, password}),
+                    skipUnauthorizedHandler: true
                 });
                 if (!sessionEpoch.isCurrent(loginSession)) return;
                 const accessToken = result?.accessToken || "";
                 if (!accessToken) throw new Error("登录响应未包含访问令牌。");
                 // 多页面版本以 HttpOnly Cookie 为跨文档会话主链路；内存令牌只兼容会隔离跨文档 Cookie 的嵌入式浏览器。
                 state.token = accessToken;
-                state.currentUser = await api.request("/api/auth/me");
+                state.currentUser = await api.request("/api/auth/me", {skipUnauthorizedHandler: true});
                 if (!sessionEpoch.isCurrent(loginSession)) return;
                 sessionEpoch.invalidate();
                 workspaceChoice.reset(); nativeWorkspaceImport.reset();
@@ -212,9 +225,11 @@
             });
         } catch (error) {
             if (!sessionEpoch.isCurrent(loginSession)) return;
+            const hadToken = Boolean(state.token);
             state.token = "";
             state.currentUser = null;
-            clearServerSession();
+            if (hadToken) clearServerSession();
+            if ($("loginPassword")) $("loginPassword").value = "";
             setStatus($("loginStatus"), error.message, "error");
         }
     }
@@ -232,11 +247,19 @@
     }
 
     async function loadMultiPage(targetPath, options = {}) {
-        const pageId = pageIdForPath(targetPath);
+        // 保留跨页 URL 的查询参数与锚点，拉取 HTML 仍只使用白名单校验后的纯 pathname。
+        const rawTarget = String(targetPath || "");
+        const hashIndex = rawTarget.indexOf("#");
+        const beforeHash = hashIndex >= 0 ? rawTarget.slice(0, hashIndex) : rawTarget;
+        const hash = hashIndex >= 0 ? rawTarget.slice(hashIndex) : "";
+        const queryIndex = beforeHash.indexOf("?");
+        const pathname = queryIndex >= 0 ? beforeHash.slice(0, queryIndex) : beforeHash;
+        const search = queryIndex >= 0 ? beforeHash.slice(queryIndex) : "";
+        const pageId = pageIdForPath(pathname);
         if (!pageId) throw new Error("目标控制台页面不受支持。");
 
         const revision = ++pageNavigationRevision;
-        const response = await window.fetch(targetPath, {
+        const response = await window.fetch(pathname, {
             headers: {Accept: "text/html"},
             credentials: "same-origin"
         });
@@ -277,12 +300,19 @@
 
         if (options.updateHistory !== false) {
             const method = options.replaceHistory ? "replaceState" : "pushState";
-            window.history[method]({consolePage: pageId}, "", targetPath);
+            window.history[method]({consolePage: pageId}, "", `${pathname}${search}${hash}`);
         }
-        window.scrollTo({top: 0, left: 0});
+        const anchorTarget = hash.length > 1 && typeof document.getElementById === "function"
+            ? document.getElementById(hash.slice(1))
+            : null;
+        if (anchorTarget && typeof anchorTarget.scrollIntoView === "function") {
+            anchorTarget.scrollIntoView({block: "start"});
+        } else {
+            window.scrollTo({top: 0, left: 0});
+        }
         bindPageControls();
         toggleHttpConfigFields();
-        await initializeMultiPage();
+        await initializeMultiPage(options.workspaceTarget);
         return true;
     }
 
@@ -294,6 +324,8 @@
         state.projectsPage?.dispose();
         state.clientProjectsPage?.dispose();
         state.projectChatPage?.dispose();
+        state.unifiedNavigation?.dispose();
+        state.unifiedNavigation = null;
         state.skillsPage = null;
         state.sandboxPage = null;
         state.projectsPage = null;
@@ -352,6 +384,9 @@
         state.conversations = [];
         state.selectedConversationId = "";
         state.conversationAgentId = "";
+        state.chatProject = null;
+        state.chatSource = null;
+        state.chatCreateIntent = null;
         state.pendingApprovals.clear();
         state.approvalSubmissions.clear();
         state.approvalFeedback.clear();
@@ -370,7 +405,23 @@
             state.selectedRunId = "";
             state.auditEvents = [];
             state.auditCursor = "";
+            state.agentsLoadError = "";
+            state.modelConfigsLoadError = "";
+            state.toolsLoadError = "";
+            state.localExamplesLoadError = "";
+            state.runsLoadError = "";
             await clearServerSession();
+            if (currentPage === "login" && !redirectTarget) {
+                // 已停留在登录页时直接复位表单状态，避免不必要的页面整页重定向。
+                const loginButton = $("loginBtn");
+                if (loginButton) {
+                    submitStateGuard.invalidate(loginButton);
+                    loginButton.disabled = false;
+                    loginButton.textContent = consoleVersion === "v3" ? "进入工作区" : "登录控制台";
+                }
+                setStatus($("loginStatus"), message, "neutral");
+                return;
+            }
             window.location.replace(redirectTarget || loginPath());
             return;
         }
@@ -380,6 +431,11 @@
         state.selectedRunId = "";
         state.auditEvents = [];
         state.auditCursor = "";
+        state.agentsLoadError = "";
+        state.modelConfigsLoadError = "";
+        state.toolsLoadError = "";
+        state.localExamplesLoadError = "";
+        state.runsLoadError = "";
         state.localClientDevices = [];
         state.selectedLocalClientDeviceId = "";
         state.localClientRevokeArmed = "";
@@ -463,13 +519,17 @@
         }
     }
 
-    async function loadInitialData(session = sessionEpoch.capture()) {
+    async function loadInitialData(session = sessionEpoch.capture(), workspaceTarget) {
         setStatus($("globalStatus"), "正在加载当前租户资源…");
         try {
             if (isMultiPage) {
-                await loadCurrentPage(session);
+                const partialWarning = await loadCurrentPage(session, workspaceTarget);
                 if (!sessionEpoch.isCurrent(session)) return;
-                setStatus($("globalStatus"));
+                if (partialWarning) {
+                    setStatus($("globalStatus"), partialWarning, "error");
+                } else {
+                    setStatus($("globalStatus"));
+                }
                 return;
             }
             await Promise.all([loadAgents(session), loadTools(undefined, session), loadLocalExamples(undefined, false, session)]);
@@ -485,28 +545,128 @@
         }
     }
 
-    async function loadCurrentPage(session) {
+    /** 汇总多接口并行加载时的局部失败，避免单一非关键接口 5xx 阻断整页可用内容。 */
+    function formatPartialLoadFailures(failures) {
+        const items = failures.filter(([, message]) => Boolean(message));
+        if (!items.length) return "";
+        const summary = items.map(([label, message]) => `${label}（${message}）`).join("；");
+        return `部分数据加载失败：${summary}。其余已加载内容可继续使用。`;
+    }
+
+    async function loadCurrentPage(session, workspaceTarget) {
+        if (currentPage !== "chatPage" && hasWorkspaceSidebar()) {
+            void initializeWorkspaceSidebar({openConversation: false});
+        }
         switch (currentPage) {
-            case "overviewPage":
-                await Promise.all([loadAgents(session), loadTools(undefined, session), loadModelConfigs(undefined, session)]);
-                if (sessionEpoch.isCurrent(session) && state.selectedAgentId) {
-                    await loadRuns({append: false});
+            case "overviewPage": {
+                state.agentsLoadError = "";
+                state.toolsLoadError = "";
+                state.modelConfigsLoadError = "";
+                state.runsLoadError = "";
+                const [agentsResult, toolsResult, modelsResult] = await Promise.allSettled([
+                    loadAgents(session),
+                    loadTools(undefined, session),
+                    loadModelConfigs(undefined, session)
+                ]);
+                if (!sessionEpoch.isCurrent(session)) return "";
+                if (agentsResult.status === "rejected") {
+                    state.agents = [];
+                    state.agentsLoadError = agentsResult.reason?.message || "加载失败";
                 }
-                break;
-            case "agentsPage":
-                await Promise.all([loadTools(undefined, session), loadModelConfigs(undefined, session)]);
-                if (sessionEpoch.isCurrent(session)) await loadAgents(session);
-                break;
+                if (toolsResult.status === "rejected") {
+                    state.tools = [];
+                    state.toolsLoadError = toolsResult.reason?.message || "加载失败";
+                }
+                if (modelsResult.status === "rejected") {
+                    state.modelConfigs = [];
+                    state.modelConfigsLoadError = modelsResult.reason?.message || "加载失败";
+                }
+                if (state.selectedAgentId) {
+                    try {
+                        await loadRuns({append: false});
+                    } catch (error) {
+                        if (!sessionEpoch.isCurrent(session)) return "";
+                        state.runs = [];
+                        state.runsLoadError = error.message || "加载失败";
+                    }
+                }
+                if (!sessionEpoch.isCurrent(session)) return "";
+                updateOverview();
+                return formatPartialLoadFailures([
+                    ["Agent 列表", state.agentsLoadError],
+                    ["工具列表", state.toolsLoadError],
+                    ["模型配置", state.modelConfigsLoadError],
+                    ["运行记录", state.runsLoadError]
+                ]);
+            }
+            case "agentsPage": {
+                state.agentsLoadError = "";
+                state.toolsLoadError = "";
+                state.modelConfigsLoadError = "";
+                // 工具或模型目录局部失败时仍继续加载 Agent 列表，避免管理页被非核心依赖 5xx 卡死在“正在加载”。
+                const [toolsResult, modelsResult] = await Promise.allSettled([
+                    loadTools(undefined, session),
+                    loadModelConfigs(undefined, session)
+                ]);
+                if (!sessionEpoch.isCurrent(session)) return "";
+                if (toolsResult.status === "rejected") {
+                    state.tools = [];
+                    state.toolsLoadError = toolsResult.reason?.message || "加载失败";
+                }
+                if (modelsResult.status === "rejected") {
+                    state.modelConfigs = [];
+                    state.modelConfigsLoadError = modelsResult.reason?.message || "加载失败";
+                }
+                try {
+                    await loadAgents(session);
+                } catch (error) {
+                    if (!sessionEpoch.isCurrent(session)) return "";
+                    state.agents = [];
+                    state.selectedAgentId = "";
+                    state.selectedAgent = null;
+                    state.agentsLoadError = error.message || "加载失败";
+                    renderAgents();
+                    updateAgentModelOptions();
+                }
+                if (!sessionEpoch.isCurrent(session)) return "";
+                return formatPartialLoadFailures([
+                    ["Agent 列表", state.agentsLoadError],
+                    ["工具目录", state.toolsLoadError],
+                    ["模型配置", state.modelConfigsLoadError]
+                ]);
+            }
             case "modelConfigsPage":
                 await loadModelConfigs(undefined, session);
-                break;
-            case "toolsPage":
-                await Promise.all([
+                return "";
+            case "toolsPage": {
+                state.agentsLoadError = "";
+                state.toolsLoadError = "";
+                state.localExamplesLoadError = "";
+                const [agentsResult, toolsResult] = await Promise.allSettled([
                     loadAgents(session),
                     loadTools(undefined, session),
                     loadLocalExamples(undefined, false, session)
                 ]);
-                break;
+                if (!sessionEpoch.isCurrent(session)) return "";
+                if (agentsResult.status === "rejected") {
+                    state.agents = [];
+                    state.agentsLoadError = agentsResult.reason?.message || "加载失败";
+                    updateAgentOptions();
+                }
+                if (toolsResult.status === "rejected") {
+                    state.tools = [];
+                    state.selectedToolId = "";
+                    state.toolsLoadError = toolsResult.reason?.message || "加载失败";
+                    renderTools();
+                    updateToolOptions();
+                    updateDebugToolOptions();
+                }
+                return formatPartialLoadFailures([
+                    ["工具列表", state.toolsLoadError],
+                    ["内置示例目录", state.localExamplesLoadError],
+                    ["Agent 列表", state.agentsLoadError]
+                ]);
+            }
             case "skillsPage":
                 if (window.CmAgentSkills && !state.skillsPage) {
                     state.skillsPage = window.CmAgentSkills.createSkillPage({
@@ -525,7 +685,7 @@
                     });
                     state.sandboxPage.mount();
                 }
-                break;
+                return "";
             case "projectsPage":
                 if (window.CmAgentLocalProjects && !state.projectsPage) {
                     state.projectsPage = window.CmAgentLocalProjects.createProjectPage({
@@ -539,40 +699,53 @@
                     });
                     await state.clientProjectsPage.mount();
                 }
-                break;
+                return "";
             case "localClientPage":
                 await loadLocalClientDevices(session);
-                break;
+                return "";
             case "chatPage":
-                if ($("projectChatWorkspace") && window.CmAgentLocalProjects && window.CmAgentProjectDevelopment && !state.projectChatPage) {
+                if (!unifiedChat() && $("projectChatWorkspace") && window.CmAgentLocalProjects && window.CmAgentProjectDevelopment && !state.projectChatPage) {
                     state.projectChatPage = window.CmAgentLocalProjects.createChatPage({api, document, host: window,
                         getSessionEpoch: () => sessionEpoch.capture(),
                         layoutHooks: consoleVersion === "v3" ? window.CmAgentV3Chat?.layoutHooks : undefined});
                     void state.projectChatPage.mount();
                 }
                 await loadAgents(session);
-                if (sessionEpoch.isCurrent(session)) await initializeChatPage();
-                break;
-            case "runsPage":
+                if (sessionEpoch.isCurrent(session)) await initializeChatPage(workspaceTarget);
+                return "";
+            case "runsPage": {
                 await loadAgents(session);
-                if (sessionEpoch.isCurrent(session) && state.selectedAgentId) {
+                if (!sessionEpoch.isCurrent(session)) return "";
+                const query = new URLSearchParams(window.location.search);
+                const linkedAgentId = query.get("agentId");
+                const linkedRunId = query.get("runId");
+                if (linkedAgentId && state.agents.some((agent) => agent.id === linkedAgentId)) {
+                    state.selectedAgentId = linkedAgentId;
+                    if ($("runAgentSelect")) $("runAgentSelect").value = linkedAgentId;
+                }
+                if (state.selectedAgentId) {
                     await Promise.all([
                         loadRuns({append: false}),
                         loadConversations(state.selectedAgentId)
                     ]);
+                    if (sessionEpoch.isCurrent(session) && linkedRunId) {
+                        await loadRunDetail(linkedRunId);
+                    }
                 }
-                break;
+                return "";
+            }
             case "auditPage":
                 await loadAudit({append: false});
-                break;
+                return "";
             default:
-                break;
+                return "";
         }
     }
 
     async function loadAgents(session = sessionEpoch.capture()) {
         const agents = await api.request("/api/agents");
         if (!sessionEpoch.isCurrent(session)) return false;
+        state.agentsLoadError = "";
         state.agents = Array.isArray(agents) ? agents : [];
         if (!state.agents.some((agent) => agent.id === state.selectedAgentId)) {
             state.selectedAgentId = state.agents[0]?.id || "";
@@ -623,8 +796,10 @@
         if (!container) return;
         container.replaceChildren();
         if (!state.agents.length) {
-            container.append(emptyState("暂无 Agent，可在右侧创建。"));
-            renderMessage($("agentDetail"), "选择 Agent 查看详情。");
+            container.append(emptyState(state.agentsLoadError
+                ? `Agent 列表加载失败：${state.agentsLoadError}`
+                : "暂无 Agent，可在右侧创建。"));
+            renderMessage($("agentDetail"), state.agentsLoadError ? "Agent 列表加载失败，请稍后刷新重试。" : "选择 Agent 查看详情。", Boolean(state.agentsLoadError));
             return;
         }
         state.agents.forEach((agent) => {
@@ -1040,6 +1215,7 @@
         if (!sessionEpoch.isCurrent(session) || !modelConfigLoadRevision.isCurrent(revision)) {
             return false;
         }
+        state.modelConfigsLoadError = "";
         state.modelConfigs = Array.isArray(modelConfigs) ? modelConfigs : [];
         if (!state.modelConfigs.some((config) => config.id === state.selectedModelConfigId)) {
             state.selectedModelConfigId = state.modelConfigs[0]?.id || "";
@@ -1049,6 +1225,7 @@
             resetModelConfigForm();
         }
         renderModelConfigs();
+        updateAgentModelOptions();
         updateOverview();
         if (state.selectedModelConfigId) {
             await selectModelConfig(state.selectedModelConfigId, undefined, session);
@@ -1130,11 +1307,17 @@
             ["凭据管理", "已加密保存；仅支持轮换，不支持回显"]
         ]);
         const actions = element("div", {className: "tool-actions"});
+        const testButton = element("button", {className: "button ghost", type: "button", text: "测试连接"});
+        testButton.addEventListener("click", () => {
+            if (typeof testSavedModelConfigConnection === "function") {
+                testSavedModelConfigConnection(config, testButton);
+            }
+        });
         const editButton = element("button", {className: "button", type: "button", text: "编辑"});
         editButton.addEventListener("click", () => editModelConfig(config));
         const deleteButton = element("button", {className: "button danger", type: "button", text: "删除"});
         deleteButton.addEventListener("click", () => deleteModelConfig(config, deleteButton));
-        actions.append(editButton, deleteButton);
+        actions.append(testButton, editButton, deleteButton);
         if (isMultiPage && currentPage === "modelConfigsPage") {
             // 标题、状态与操作保持同一阅读及键盘顺序，旧版继续使用原有详情布局。
             titleGroup.append(enabledBadge);
@@ -1160,6 +1343,7 @@
         $("modelConfigApiKeyHelp").textContent = "留空保留当前 API Key；填写新值将轮换密钥，现有密钥不会回显。";
         $("modelConfigEnabled").checked = config.enabled === true;
         setModelCatalogItems([]);
+        setStatus($("modelConnectivityStatus"));
         updateDiscoverModelCatalogButton();
         $("modelConfigFormEyebrow").textContent = "编辑";
         $("modelConfigFormTitle").textContent = "更新模型配置";
@@ -1181,6 +1365,7 @@
         $("modelConfigApiKey").required = true;
         $("modelConfigApiKeyHelp").textContent = "创建时必填。平台仅加密保存，不会在详情、列表或编辑表单中回显。";
         setModelCatalogItems([]);
+        setStatus($("modelConnectivityStatus"));
         updateDiscoverModelCatalogButton();
         $("modelConfigFormEyebrow").textContent = "新建";
         $("modelConfigFormTitle").textContent = "创建模型配置";
@@ -1198,12 +1383,19 @@
 
     function updateDiscoverModelCatalogButton() {
         const button = $("discoverModelNamesBtn");
-        if (!button) return;
-        const hasRequiredConnection = Boolean($("modelConfigProviderType").value && $("modelConfigBaseUrl").value.trim());
-        const hasDraftCredential = Boolean($("modelConfigApiKey").value.trim());
+        const testButton = $("testModelConfigBtn");
+        const hasRequiredConnection = Boolean($("modelConfigProviderType")?.value && $("modelConfigBaseUrl")?.value.trim());
+        const hasDraftCredential = Boolean($("modelConfigApiKey")?.value.trim());
         const canUseSavedCredential = modelCatalogCanUseSavedCredential();
-        button.disabled = !hasRequiredConnection || (!hasDraftCredential && !canUseSavedCredential);
-        button.textContent = canUseSavedCredential && !hasDraftCredential ? "使用已保存凭据获取模型列表" : "获取模型列表";
+        const disabled = !hasRequiredConnection || (!hasDraftCredential && !canUseSavedCredential);
+        if (button) {
+            button.disabled = disabled;
+            button.textContent = canUseSavedCredential && !hasDraftCredential ? "使用已保存凭据获取模型列表" : "获取模型列表";
+        }
+        if (testButton) {
+            testButton.disabled = disabled;
+            testButton.textContent = canUseSavedCredential && !hasDraftCredential ? "使用已保存凭据测试连接" : "测试连接";
+        }
     }
 
     function setModelCatalogItems(items) {
@@ -1321,6 +1513,7 @@
         if (!sessionEpoch.isCurrent(session) || !toolLoadRevision.isCurrent(revision)) {
             return false;
         }
+        state.toolsLoadError = "";
         state.tools = Array.isArray(tools) ? tools : [];
         if (!state.tools.some((tool) => tool.id === state.selectedToolId)) {
             state.selectedToolId = state.tools[0]?.id || "";
@@ -1351,6 +1544,7 @@
             if (!sessionEpoch.isCurrent(session) || !localExampleLoadRevision.isCurrent(revision)) {
                 return false;
             }
+            state.localExamplesLoadError = "";
             state.localExamples = Array.isArray(examples) ? examples : [];
             renderTools();
             return true;
@@ -1358,9 +1552,10 @@
             if (!sessionEpoch.isCurrent(session) || !localExampleLoadRevision.isCurrent(revision)) {
                 return false;
             }
+            state.localExamplesLoadError = error.message || "加载失败";
             state.localExamples = [];
             renderTools();
-            $("localExampleSection").hidden = true;
+            if ($("localExampleSection")) $("localExampleSection").hidden = true;
             setStatus($("globalStatus"), `内置 LOCAL 示例目录加载失败：${error.message}`, "error");
             if (throwOnError) {
                 throw error;
@@ -1461,7 +1656,9 @@
         if (!container) return;
         container.replaceChildren();
         if (!state.tools.length && !state.localExamples.length) {
-            container.append(emptyState("暂无 Tool，可点击注册 Tool 添加。"));
+            container.append(emptyState(state.toolsLoadError
+                ? `工具列表加载失败：${state.toolsLoadError}`
+                : "暂无 Tool，可点击注册 Tool 添加。"));
         }
         state.tools.forEach((tool) => {
             if (state.localExamples.some((example) => example.toolId === tool.id)) return;
@@ -2023,6 +2220,14 @@
     function updateAgentOptions() {
         [$("grantAgentSelect"), $("runAgentSelect"), $("chatAgentSelect")].filter(Boolean).forEach((select) => {
             select.replaceChildren();
+            if (unifiedChat() && select.id === "chatAgentSelect") {
+                const available = state.agents.filter(agent => agent.enabled !== false);
+                select.append(option("", available.length ? "请选择 Agent" : "暂无可用 Agent"),
+                    ...available.map(agent => option(agent.id, agent.name || agent.id)));
+                select.value = state.selectedAgentId;
+                select.disabled = !available.length;
+                return;
+            }
             if (!state.agents.length) {
                 select.append(option("", "暂无 Agent"));
                 select.disabled = true;
@@ -2182,16 +2387,44 @@
     function updateOverview() {
         if (!$("overviewAgentCount")) return;
         updateOverviewOnboarding();
-        $("overviewAgentCount").textContent = String(state.agents.length);
-        $("overviewToolCount").textContent = String(state.tools.length);
+        $("overviewAgentCount").textContent = state.agentsLoadError ? "加载失败" : String(state.agents.length);
+        $("overviewToolCount").textContent = state.toolsLoadError ? "加载失败" : String(state.tools.length);
         const latestRun = state.runs[0];
         const meta = core.statusMeta(latestRun?.status);
-        $("overviewRunStatus").textContent = latestRun ? meta.label : "暂无";
-        $("overviewRunTime").textContent = latestRun ? core.formatDateTime(latestRun.startedAt) : (state.agents.length ? "暂无运行记录" : "尚无 Agent");
+        $("overviewRunStatus").textContent = state.runsLoadError ? "加载失败" : (latestRun ? meta.label : "暂无");
+        $("overviewRunTime").textContent = state.runsLoadError
+            ? "请稍后刷新重试"
+            : (latestRun ? core.formatDateTime(latestRun.startedAt) : (state.agents.length ? "暂无运行记录" : (state.agentsLoadError ? "Agent 列表加载失败" : "尚无 Agent")));
+        if ($("overviewRunMetrics")) {
+            if (state.runsLoadError) {
+                $("overviewRunMetrics").textContent = "加载失败";
+                if ($("overviewTokenSummary")) $("overviewTokenSummary").textContent = "请稍后刷新重试";
+            } else {
+                const summary = typeof core.summarizeRunMetrics === "function" ? core.summarizeRunMetrics(state.runs) : null;
+                if (!summary || !summary.count) {
+                    $("overviewRunMetrics").textContent = "暂无";
+                    if ($("overviewTokenSummary")) $("overviewTokenSummary").textContent = "暂无耗时与 Token 统计";
+                } else {
+                    const avgText = summary.avgDurationMillis !== null && typeof core.formatDuration === "function"
+                        ? ` · 均耗 ${core.formatDuration(summary.avgDurationMillis)}`
+                        : "";
+                    $("overviewRunMetrics").textContent = `${summary.successRateText}${avgText}`;
+                    if ($("overviewTokenSummary")) {
+                        $("overviewTokenSummary").textContent = summary.hasTokenData
+                            ? `近 ${summary.count} 次累计 ${summary.totalTokens.toLocaleString("zh-CN")} Tokens`
+                            : `近 ${summary.count} 次运行（模型未返回 Token 统计）`;
+                    }
+                }
+            }
+        }
         const container = $("overviewRuns");
         container.replaceChildren();
         if (!state.runs.length) {
-            container.append(emptyState(state.agents.length ? "当前 Agent 暂无运行记录。" : "选择或创建 Agent 后查看运行记录。"));
+            container.append(emptyState(state.runsLoadError
+                ? `运行记录加载失败：${state.runsLoadError}`
+                : (state.agentsLoadError
+                    ? `Agent 列表加载失败：${state.agentsLoadError}`
+                    : (state.agents.length ? "当前 Agent 暂无运行记录。" : "选择或创建 Agent 后查看运行记录。"))));
             return;
         }
         state.runs.slice(0, 5).forEach((run) => {
@@ -2201,8 +2434,15 @@
             row.append(statusBadge(run.status));
             row.append(element("span", {text: core.formatDateTime(run.startedAt)}));
             row.addEventListener("click", () => {
+                if (isMultiPage) {
+                    const query = new URLSearchParams();
+                    if (run.agentId) query.set("agentId", run.agentId);
+                    if (run.id) query.set("runId", run.id);
+                    const suffix = query.toString() ? `?${query.toString()}` : "";
+                    loadMultiPage(`${multiPagePaths.runsPage}${suffix}`).catch(reportPageNavigationError);
+                    return;
+                }
                 navigate("runsPage");
-                if (isMultiPage) return;
                 loadRunDetail(run.id);
             });
             container.append(row);
@@ -2348,6 +2588,7 @@
     }
 
     async function ensureConversation(agentId) {
+        if (unifiedChat()) return ensureUnifiedConversation(agentId);
         if (state.conversationAgentId !== agentId) {
             state.selectedConversationId = "";
             await loadConversations(agentId);
@@ -2441,7 +2682,7 @@
         });
     }
 
-    /** 仅在 v2 聊天页面启用；草稿和未确认发送快照只存当前页面内存，不形成重放队列。 */
+    /** V2 和 V3 聊天共享输入、阅读与核对逻辑。草稿和未确认发送快照只在页面内存保留。 */
     function createChatUxController({document, window, getKey, getEpoch}) {
         const drafts = new Map();
         const submissions = new Map();
@@ -2449,7 +2690,9 @@
         let observer = null;
         let latestMessages = [];
         const node = id => document.getElementById(id);
-        const enabled = () => ["v2", "v3"].includes(document.body.dataset.consoleVersion) && !!node("chatConversationSearch");
+        // 交互由中间的消息区与输入区承载。V3 的搜索在独立侧栏，聊天不能依赖旧版搜索框。
+        const enabled = () => ["v2", "v3"].includes(document.body.dataset.consoleVersion)
+            && Boolean(node("chatMessageList") && node("chatInput") && node("chatLatestBtn"));
         const nearBottom = () => {
             const list = node("chatMessageList");
             return !list || list.scrollHeight - list.clientHeight - list.scrollTop <= 48;
@@ -2499,8 +2742,16 @@
         function rememberDraft() {
             if (enabled()) drafts.set(getKey(), node("chatInput").value);
         }
+        function forgetDraft() {
+            if (enabled()) drafts.delete(getKey());
+        }
         function activate() {
             if (!enabled()) return;
+            if (messageKey !== getKey()) {
+                follow = true;
+                latestMessages = [];
+                showLatest();
+            }
             node("chatInput").value = drafts.get(getKey()) || "";
             const status = node("chatFormStatus"), submission = submissions.get(getKey());
             if (status) {
@@ -2602,7 +2853,7 @@
             messageKey = ""; follow = true; composing = compositionCommit = false;
         }
         return {enabled, bind, reset, scroll, captureReading, restoreReading, resizeInput,
-            rememberDraft, activate, beginSubmission, acceptSubmission, failSubmission, reconcile, isUnknown, copyText};
+            rememberDraft, forgetDraft, activate, beginSubmission, acceptSubmission, failSubmission, reconcile, isUnknown, copyText};
     }
 
     function shouldSubmitChatInput(event, composing, disabled, value) {
@@ -2699,7 +2950,7 @@
         const dialog = $("chatWorkspaceDialog");
         if (!dialog) return;
         let draft = null;
-        const sameScope = scope => sessionEpoch.capture() === scope.epoch && state.selectedAgentId === scope.agent
+        const sameScope = scope => sessionEpoch.capture() === scope.epoch && chatWorkspaceAgent() === scope.agent
             && state.selectedConversationId === scope.conversation;
         async function adoptConversation(id, scope, batch, operationCurrent) {
             if (!sameScope(scope) || !operationCurrent()) return false;
@@ -2709,6 +2960,11 @@
             if (!sameScope(scope) || !operationCurrent() || conversation?.id !== id) return false;
             state.selectedConversationId = id;
             state.conversationAgentId = scope.agent;
+            if (unifiedChat()) {
+                state.chatSource = conversation;
+                state.unifiedNavigation?.setCurrent(id, null, state.selectedAgentId);
+                await refreshChatNavigation(scope.agent);
+            }
             state.conversations = [conversation, ...state.conversations.filter(item => item.id !== id)].slice(0, 50);
             renderChatConversations(); dialog.close();
             await loadChatMessages(scope.agent, id);
@@ -2806,7 +3062,7 @@
         $("chatNativeComplete").addEventListener("click", async () => bindReady(await nativeWorkspaceImport.check(true)));
         $("chatNativeRevoke").addEventListener("click", () => nativeWorkspaceImport.revoke());
         $("chatWorkspaceSearch").addEventListener("input", options);
-        $("chatWorkspaceReload").addEventListener("click", () => { nativeWorkspaceImport.refresh(); workspaceChoice.load(state.selectedAgentId, state.selectedConversationId); });
+        $("chatWorkspaceReload").addEventListener("click", () => { nativeWorkspaceImport.refresh(); workspaceChoice.load(chatWorkspaceAgent(), state.selectedConversationId); });
         $("chatNativeCandidates").addEventListener("keydown", event => { if (event.key === "Enter" && event.target?.matches?.('input[type="checkbox"]')) event.preventDefault(); });
         $("chatWorkspaceNew").addEventListener("click", () => createChatConversation().then(() => $("chatWorkspaceChoose").click())
             .catch(error => setStatus($("chatFormStatus"), error.message, "error")));
@@ -2820,9 +3076,13 @@
         });
     }
 
-    async function initializeChatPage() {
+    async function initializeChatPage(workspaceTarget) {
         if (!$("chatPage")) return;
         loadLocalClientDevices().catch(() => {});
+        if (unifiedChat()) {
+            await initializeUnifiedNavigation(workspaceTarget);
+            return;
+        }
         if (!state.selectedAgentId) {
             renderChatConversations();
             renderChatWelcome("暂无可用 Agent，请先创建并启用一个 Agent。");
@@ -2835,6 +3095,204 @@
         } else {
             renderChatWelcome("当前 Agent 还没有会话，发送第一条消息即可开始。");
         }
+    }
+
+    function unifiedChat() {
+        return consoleVersion === "v3" && Boolean($("chatPage") && $("v3UnifiedConversationNavigation"));
+    }
+
+    function hasWorkspaceSidebar() {
+        return consoleVersion === "v3" && Boolean($("v3SidebarDialogs"));
+    }
+
+    function chatWorkspaceAgent() {
+        return (unifiedChat() && state.chatSource?.id === state.selectedConversationId
+            ? state.chatSource.agentId : state.selectedAgentId) || "";
+    }
+
+    function chatUsesWorkspace() {
+        return Boolean($("chatWorkspaceSummary")) && (!unifiedChat() || !state.chatProject);
+    }
+
+    function chatBase(agentId, conversationId) {
+        const id = encodeURIComponent(conversationId);
+        return unifiedChat() ? window.CmAgentV3ConversationNavigation.conversationBase(conversationId)
+            : `/api/agents/${encodeURIComponent(agentId)}/conversations/${id}`;
+    }
+
+    function chatOptions(options, project = state.chatProject) {
+        if (!unifiedChat() || !project) return options;
+        return {...options, headers: {...options?.headers, ...window.CmAgentV3ConversationNavigation.headersFor(project)}};
+    }
+
+    function sameChat(agentId, conversationId) {
+        return state.selectedConversationId === conversationId && (unifiedChat() || state.selectedAgentId === agentId);
+    }
+
+    function approvalPath(approval) {
+        const base = chatBase(approval.agentId, approval.conversationId);
+        return base + (unifiedChat() ? `/runs/${encodeURIComponent(approval.runId)}` : "")
+            + `/approvals/${encodeURIComponent(approval.approvalId)}`;
+    }
+
+    function refreshChatNavigation(agentId) {
+        return unifiedChat() ? state.unifiedNavigation?.refresh(state.chatProject) : loadConversations(agentId);
+    }
+
+    async function initializeUnifiedNavigation(workspaceTarget) {
+        const session = sessionEpoch.capture();
+        if (!state.unifiedNavigation) chooseChatScope(null, "");
+        await initializeWorkspaceSidebar({remember: !workspaceTarget});
+        if (!sessionEpoch.isCurrent(session)) return;
+        if (workspaceTarget) await openFromWorkspaceSidebar(workspaceTarget);
+        else if (!state.selectedConversationId) await openUnifiedDraft(null);
+    }
+
+    async function initializeWorkspaceSidebar(options) {
+        if (state.unifiedNavigation) return;
+        const session = sessionEpoch.capture();
+        const key = `cm-agent.v3.chat:${state.currentUser?.tenantId || ""}:${state.currentUser?.principalId || ""}`;
+        const report = error => {
+            if (!sessionEpoch.isCurrent(session)) return;
+            const status = $("chatFormStatus") || $("v3SidebarStatus");
+            if (status) {
+                status.hidden = false;
+                setStatus(status, error.message, "error");
+            }
+        };
+        state.unifiedNavigation = window.CmAgentV3ConversationNavigation.create({
+            document, host: window, api, isCurrent: () => sessionEpoch.isCurrent(session),
+            localProjects: window.CmAgentLocalProjects, storageKey: key,
+            onSelect: (id, project, agentId) => openFromWorkspaceSidebar({id, project, agentId}),
+            onDraft: project => openFromWorkspaceSidebar({project}),
+            onRename: updated => {
+                if (typeof applyUnifiedConversationRename === "function") applyUnifiedConversationRename(updated);
+            },
+            onDelete: deletedId => {
+                if (typeof handleUnifiedConversationDeleted === "function") handleUnifiedConversationDeleted(deletedId);
+            },
+            onError: report
+        });
+        await state.unifiedNavigation.mount(options).catch(report);
+    }
+
+    async function openFromWorkspaceSidebar({id, project, agentId}) {
+        if (!unifiedChat()) {
+            // 跨页只带本次选择，不修改地址白名单；进入聊天后继续由原接口核验会话和项目归属。
+            await loadMultiPage(multiPagePaths.chatPage, {workspaceTarget: {id, project, agentId}});
+        } else if (id) {
+            await selectUnifiedConversation(id, project, agentId);
+        } else {
+            await openUnifiedDraft(project);
+        }
+    }
+
+    function chooseChatScope(project, conversationId) {
+        chatLoadRevision.invalidate();
+        conversationLoadRevision.invalidate();
+        state.chatProject = project;
+        state.chatSource = null;
+        state.chatCreateIntent = null;
+        state.selectedConversationId = conversationId;
+        state.chatLoading = Boolean(conversationId);
+        state.pendingApprovals.clear();
+        approvalDrafts.clear();
+        resetApprovalHistory();
+        setActiveChatRun(null);
+        nativeWorkspaceImport.reset();
+        workspaceChoice.reset();
+        const device = $("chatLocalClientDevice");
+        if (device) device.value = "";
+        updateUnifiedProjectContext();
+        chatUx.activate();
+        renderChatApprovals();
+        renderApprovalHistory();
+    }
+
+    function updateUnifiedProjectContext() {
+        if (!unifiedChat()) return;
+        const project = state.chatProject;
+        const name = project?.name || project?.displayName || "项目";
+        const deviceSelect = $("chatLocalClientDevice");
+        const device = deviceSelect?.value && deviceSelect.selectedOptions[0]?.textContent;
+        const scopeLabel = $("v3ChatScopeLabel");
+        scopeLabel.textContent = project?.source === "client" ? "原项目设备" : device || (project ? "项目目录" : "");
+        scopeLabel.hidden = !scopeLabel.textContent;
+        scopeLabel.title = scopeLabel.textContent;
+        const scopeName = $("chatCurrentAgent");
+        scopeName.textContent = project ? name : "独立会话";
+        scopeName.title = scopeName.textContent;
+        $("v3UnifiedProjectContext").hidden = !project;
+        $("v3OrdinaryWorkspaceContext").hidden = Boolean(project);
+        $("v3OrdinaryClientContext").hidden = project?.source === "client";
+        $("v3UnifiedProjectModeRow").hidden = project?.source !== "local" || Boolean($("chatLocalClientDevice")?.value);
+        if (project) {
+            $("v3UnifiedProjectFiles").href = `/console/v3/projects.html?${new URLSearchParams({[project.source === "client" ? "clientProjectId" : "projectId"]: project.id})}`;
+        }
+        const session = sessionEpoch.capture();
+        window.CmAgentV3Chat?.setFilesProject?.(project, {
+            request: api.request,
+            headers: window.CmAgentV3ConversationNavigation.headersFor(project),
+            valid: () => sessionEpoch.isCurrent(session)
+        });
+    }
+
+    async function openUnifiedDraft(project) {
+        if (state.chatBusy || state.approvalSubmissions.size) return;
+        chooseChatScope(project, "");
+        state.unifiedNavigation?.setCurrent("", project);
+        renderChatWelcome(project ? "选择 Agent 后发送第一条项目消息。" : "选择 Agent 后发送第一条消息。");
+        window.CmAgentV3?.closeNavigation(false);
+        if (chatUsesWorkspace() && state.selectedAgentId) await workspaceChoice.load(state.selectedAgentId, "");
+        $("chatAgentSelect")?.focus();
+    }
+
+    async function selectUnifiedConversation(id, project, rememberedAgentId) {
+        if (!id || state.chatBusy || state.approvalSubmissions.size) return;
+        chooseChatScope(project, id);
+        const session = sessionEpoch.capture();
+        const revision = chatLoadRevision.issue();
+        renderChatWelcome("", true, "loading");
+        let value;
+        try {
+            value = await api.request(chatBase(null, id), chatOptions({}, project));
+        } catch (error) {
+            if (sessionEpoch.isCurrent(session) && chatLoadRevision.isCurrent(revision) && state.selectedConversationId === id) {
+                renderChatWelcome("请从侧栏重新打开会话。", true, "unavailable");
+                setStatus($("chatFormStatus"), error.message, "error");
+            }
+            return;
+        }
+        if (!sessionEpoch.isCurrent(session) || !chatLoadRevision.isCurrent(revision) || state.selectedConversationId !== id) return;
+        state.chatSource = value.conversation;
+        const preferred = rememberedAgentId || value.lastAgentId;
+        state.selectedAgentId = preferred && state.agents.some(agent => agent.id === preferred && agent.enabled !== false)
+            ? preferred : "";
+        updateAgentOptions();
+        state.unifiedNavigation?.setCurrent(id, project, state.selectedAgentId);
+        window.CmAgentV3?.closeNavigation?.();
+        await loadChatMessages(state.selectedAgentId, id);
+    }
+
+    async function ensureUnifiedConversation(agentId) {
+        if (state.selectedConversationId) return state.selectedConversationId;
+        const project = state.chatProject;
+        if (project?.source === "client" || project?.state === "ARCHIVED") throw new Error("请打开已有会话，或选择可新建会话的本地项目。");
+        const session = sessionEpoch.capture();
+        const intent = project ? state.chatCreateIntent ||= {agentId, requestId: window.CmAgentLocalProjects.createRequestId(window.crypto)} : null;
+        const targetAgentId = intent?.agentId || agentId;
+        const body = project ? {projectId: project.id, requestId: intent.requestId} : workspaceChoice.payload();
+        const created = await api.request(`/api/agents/${encodeURIComponent(targetAgentId)}/conversations`,
+            chatOptions({method: "POST", body: JSON.stringify(body)}, project));
+        if (!sessionEpoch.isCurrent(session) || state.chatProject !== project) return "";
+        // 第一次发送成功建会话后，输入改由会话 ID 管理。原项目的新会话入口应恢复为空。
+        chatUx.forgetDraft();
+        state.selectedConversationId = created.id;
+        chatUx.rememberDraft();
+        state.chatSource = created;
+        state.chatCreateIntent = null;
+        state.unifiedNavigation?.setCurrent(created.id, project, state.selectedAgentId);
+        return created.id;
     }
 
     function localClientPlatformLabel(platform) {
@@ -3103,7 +3561,7 @@
         if ([...select.options].some((item) => item.value === previous)) select.value = previous;
         const unavailable = Boolean(errorMessage);
         const hasDevice = select.options.length > 1;
-        select.disabled = unavailable || !hasDevice || state.chatBusy;
+        select.disabled = unavailable || !hasDevice || (!unifiedChat() && state.chatBusy);
         const note = $("chatLocalClientAvailability");
         if (note) {
             note.textContent = unavailable
@@ -3118,7 +3576,8 @@
     function syncChatLocalClientControls() {
         const selected = Boolean($("chatLocalClientDevice")?.value);
         [$("chatLocalClientMode"), ...document.querySelectorAll(".chat-local-client-categories input")].filter(Boolean)
-            .forEach((control) => { control.disabled = !selected || state.chatBusy; });
+            .forEach((control) => { control.disabled = !selected || (!unifiedChat() && state.chatBusy); });
+        updateUnifiedProjectContext();
     }
 
     function selectedLocalClient() {
@@ -3133,6 +3592,10 @@
     function renderChatConversations() {
         const container = $("chatConversationList");
         if (!container) return;
+        if (unifiedChat() || hasWorkspaceSidebar()) {
+            state.unifiedNavigation?.render();
+            return;
+        }
         if (chatUx.enabled()) $("chatCurrentAgent").textContent = state.agents.find(agent => agent.id === state.selectedAgentId)?.name || "请选择 Agent";
         container.replaceChildren();
         if (!state.selectedAgentId) {
@@ -3186,6 +3649,7 @@
     }
 
     async function createChatConversation() {
+        if (unifiedChat()) return openUnifiedDraft(null);
         const agentId = $("chatAgentSelect")?.value;
         if (!agentId) {
             setStatus($("chatFormStatus"), "请先选择 Agent。", "error");
@@ -3209,7 +3673,7 @@
         const session = sessionEpoch.capture();
         const revision = chatLoadRevision.issue();
         const isCurrent = () => sessionEpoch.isCurrent(session) && chatLoadRevision.isCurrent(revision)
-                && state.selectedAgentId === agentId && state.selectedConversationId === conversationId;
+                && sameChat(agentId, conversationId);
         if (!isCurrent()) return false;
         if (!conversationId || !$("chatMessageList")) {
             state.pendingApprovals.clear();
@@ -3218,9 +3682,10 @@
             renderChatApprovals();
             return false;
         }
-        if ($("chatWorkspaceSummary")) await workspaceChoice.load(agentId, conversationId);
+        if (chatUsesWorkspace()) await workspaceChoice.load(chatWorkspaceAgent(), conversationId);
         if (!isCurrent()) return false;
-        const base = `/api/agents/${encodeURIComponent(agentId)}/conversations/${encodeURIComponent(conversationId)}`;
+        const base = chatBase(agentId, conversationId);
+        const options = chatOptions();
         // 查询结束前不开放发送，防止页面刷新时短暂绕过待审批发送锁。
         state.chatLoading = true;
         state.pendingApprovals.clear();
@@ -3230,22 +3695,26 @@
         renderApprovalHistory();
         renderChatApprovals();
         try {
-            const [page, approvalPage, historyResult, activeRun] = await Promise.all([
-                api.request(`${base}/messages?limit=200`),
-                api.request(`${base}/approvals?status=PENDING`),
+            const [page, approvalPage, historyResult, activeRun, context] = await Promise.all([
+                api.request(`${base}/messages?limit=200`, options),
+                api.request(`${base}/approvals?status=PENDING`, options),
                 // 历史读取失败不能伪装为空历史，也不影响已确认安全的待办发送状态。
-                api.request(`${base}/approvals/history?limit=20`).then((page) => ({page}), (error) => ({error})),
-                api.request(`${base}/active-run`)
+                api.request(`${base}/approvals/history?limit=20`, options).then((page) => ({page}), (error) => ({error})),
+                api.request(`${base}/active-run`, options),
+                unifiedChat() ? api.request(base, options) : null
             ]);
             if (!isCurrent()) return false;
+            if (context?.conversation) state.chatSource = context.conversation;
             state.chatRunStatuses = page?.runStatuses || {};
+            const loadedMessages = Array.isArray(page?.items) ? page.items : [];
+            state.chatMessages = loadedMessages;
             setActiveChatRun(activeRun || null);
-            chatUx.reconcile(Array.isArray(page?.items) ? page.items : []);
-            renderChatMessages(Array.isArray(page?.items) ? page.items : []);
+            chatUx.reconcile(loadedMessages);
+            renderChatMessages(loadedMessages);
             state.pendingApprovals = new Map((Array.isArray(approvalPage?.items) ? approvalPage.items : [])
                 .map((approval) => [approval.approvalId, approval]));
             if (approvalHistoryRevision.isCurrent(historyRevision)) {
-                state.approvalHistory = core.mergeApprovalHistory([], historyResult.page?.items || [], agentId, conversationId);
+                state.approvalHistory = core.mergeApprovalHistory([], historyResult.page?.items || [], agentId, conversationId, unifiedChat());
                 state.approvalHistoryCursor = historyResult.page?.nextCursor || "";
                 state.approvalHistoryError = historyResult.error?.message || "";
                 state.approvalHistoryBusy = false;
@@ -3312,6 +3781,10 @@
             element("strong", {text: ui.label}),
             element("span", {text: `发起人：${approval.requestedByDisplayName || "—"} · 过期：${core.formatDateTime(approval.expiresAt)}`})
         );
+        if (unifiedChat() && approval.agentId) {
+            const agent = state.agents.find(item => item.id === approval.agentId);
+            title.append(element("span", {text: `运行 Agent：${agent?.name || shortIdentifier(approval.agentId)}`}));
+        }
         card.append(title);
         const explanation = element("p", {className: "chat-approval-explanation", text: ui.message});
         card.append(explanation);
@@ -3357,8 +3830,7 @@
                 event.preventDefault();
                 const interactionSession = sessionEpoch.capture();
                 submitApprovalDecision(approval, form).catch((error) => {
-                    if (!sessionEpoch.isCurrent(interactionSession) || state.selectedAgentId !== approval.agentId
-                            || state.selectedConversationId !== approval.conversationId) return;
+                    if (!sessionEpoch.isCurrent(interactionSession) || !sameChat(approval.agentId, approval.conversationId)) return;
                     const previous = state.approvalFeedback.get(approval.approvalId);
                     state.approvalFeedback.set(approval.approvalId, {phase: previous?.phase === "UNKNOWN" ? "UNKNOWN" : "ERROR", message: error.message, tone: "error"});
                     // 404 权威查询可能已经移除卡片，此时仍需在会话区域保留可读错误和错误编号。
@@ -3400,6 +3872,9 @@
         const summaryLabel = element("p", {className: "chat-approval-parameter-label", text: "调用参数（已脱敏，仅供核对，不可编辑）"});
         const summary = element("pre", {className: "chat-approval-summary", text: item.inputSummary || "未提供可展示参数。"});
         const choices = element("div", {className: "chat-approval-decisions"});
+        const needsProjectPreview = unifiedChat() && state.chatProject
+            && /^(?:client_)?project_/.test(item.toolName || "");
+        let approve;
         [
             ["APPROVE", "允许本次调用"],
             ["DENY", "拒绝本次调用"]
@@ -3409,24 +3884,100 @@
             input.id = `approval-choice-${approval.approvalId}-${item.itemId}-${value}`;
             input.name = `approval-${approval.approvalId}-${item.itemId}`;
             input.dataset.itemId = item.itemId;
-            if (item.decision === value) input.checked = true;
+            if (value === "APPROVE") {
+                approve = input;
+                input.disabled = Boolean(needsProjectPreview);
+            }
+            if (item.decision === value && !input.disabled) input.checked = true;
             wrapper.append(input, document.createTextNode(label));
             choices.append(wrapper);
         });
-        fieldset.append(legend, callId, summaryLabel, summary, choices);
+        fieldset.append(legend, callId, summaryLabel, summary);
+        if (needsProjectPreview && !fieldset.disabled) appendUnifiedProjectPreview(fieldset, approval, item, approve);
+        fieldset.append(choices);
         return fieldset;
+    }
+
+    function appendUnifiedProjectPreview(fieldset, approval, item, approve) {
+        const project = state.chatProject;
+        const development = window.CmAgentProjectDevelopment;
+        const devices = window.CmAgentClientProjects;
+        const reference = development?.operationReference(item.inputSummary);
+        const disclosure = item.toolName === "project_model_disclosure";
+        const command = ["project_run_command", "client_project_run_command"].includes(item.toolName);
+        const change = ["project_apply_changes", "client_project_apply_changes"].includes(item.toolName);
+        const message = element("p", {className: "field-help", text: "核对精确预览后才能选择允许。"});
+        const preview = element("div", {className: "project-exact-preview"});
+        const button = element("button", {type: "button", className: "button ghost compact", text: "读取精确预览"});
+        const checked = element("input", {type: "checkbox"});
+        checked.disabled = true;
+        const label = element("label");
+        label.append(checked, document.createTextNode("我已核对精确预览"));
+        const valid = () => fieldset.isConnected && sameChat(approval.agentId, approval.conversationId)
+            && state.pendingApprovals.get(approval.approvalId)?.version === approval.version;
+        checked.addEventListener("change", () => {
+            approve.disabled = checked.disabled || !checked.checked || !valid();
+            if (approve.disabled) approve.checked = false;
+        });
+        button.disabled = !disclosure && !(reference && (command || change));
+        if (button.disabled) message.textContent = "此操作缺少可核验的精确预览，可以选择拒绝。";
+        button.addEventListener("click", async () => {
+            if (!valid()) return;
+            button.disabled = true;
+            checked.disabled = true;
+            checked.checked = false;
+            approve.disabled = true;
+            approve.checked = false;
+            preview.replaceChildren();
+            fieldset.dispatchEvent(new Event("change", {bubbles: true}));
+            try {
+                if (disclosure) {
+                    const detail = item.preview;
+                    if (typeof detail?.targetModel !== "string" || !detail.targetModel.trim()
+                            || !Array.isArray(detail.fragments) || !detail.fragments.length
+                            || !detail.fragments.every(value => typeof value === "string" && value.length)) {
+                        throw new Error("项目片段预览未就绪，请刷新后核对。");
+                    }
+                    preview.append(element("p", {text: `目标模型：${detail.targetModel}`}),
+                        ...detail.fragments.map(text => element("pre", {text})));
+                } else {
+                    const id = encodeURIComponent(project.id), run = encodeURIComponent(approval.runId);
+                    const operation = encodeURIComponent(reference.operationId);
+                    const url = project.source === "client"
+                        ? `/api/client-projects/${id}/${command ? "commands" : "changes"}/${operation}${command ? "/preview" : ""}`
+                        : `/api/projects/${id}/runs/${run}/${command ? "commands" : "changes"}/${operation}${command ? "?preview=true" : ""}`;
+                    const value = await api.request(url, chatOptions({}, project));
+                    if (!valid()) return;
+                    const exact = project.source === "client"
+                        ? command ? devices?.canApproveCommand(reference, value, development) : devices?.canApproveChange(reference, value, development)
+                        : development.matchesPreview(reference, value) && development.completePreview(value, command);
+                    if (!exact) throw new Error("操作版本、摘要或精确预览不一致，不能允许。");
+                    if (project.source === "client" && command) preview.append(element("pre", {text: JSON.stringify(value.preview, null, 2)}));
+                    else development.renderExactPreview(document, preview, value, command);
+                }
+                if (valid()) {
+                    checked.disabled = false;
+                    message.textContent = "预览与本次审批一致。核对后勾选确认。";
+                }
+            } catch (error) {
+                if (valid()) message.textContent = error.message;
+            } finally {
+                if (valid()) button.disabled = false;
+            }
+        });
+        fieldset.append(button, message, preview, label);
     }
 
     function setApprovalChoices(form, decision) {
         form.querySelectorAll(`input[type="radio"][value="${decision}"]`).forEach((input) => {
-            input.checked = true;
+            if (!input.disabled) input.checked = true;
         });
     }
 
     function collectApprovalChoices(approval, form) {
         return (approval.items || []).map((item) => {
             const selected = form.querySelector(`input[data-item-id="${item.itemId}"]:checked`);
-            return selected ? {itemId: item.itemId, decision: selected.value} : null;
+            return selected && !selected.disabled ? {itemId: item.itemId, decision: selected.value} : null;
         }).filter(Boolean);
     }
 
@@ -3443,8 +3994,7 @@
     async function submitApprovalDecision(approval, form) {
         if (state.approvalSubmissions.has(approval.approvalId)) return;
         const session = sessionEpoch.capture();
-        const isCurrent = () => sessionEpoch.isCurrent(session) && state.selectedAgentId === approval.agentId
-                && state.selectedConversationId === approval.conversationId;
+        const isCurrent = () => sessionEpoch.isCurrent(session) && sameChat(approval.agentId, approval.conversationId);
         if (!isCurrent()) return;
         const decisions = collectApprovalChoices(approval, form);
         const payload = core.buildApprovalDecisionPayload(approval, decisions);
@@ -3453,38 +4003,58 @@
         renderChatApprovals();
         $(`approval-status-${approval.approvalId}`)?.focus({preventScroll: true});
         const streamMessage = appendChatStreamingMessage();
-        let streamedOutput = "";
+        const streamText = typeof createStreamTextAccumulator === "function"
+            ? createStreamTextAccumulator()
+            : {
+                text: "",
+                append(payload) {
+                    const chunk = typeof payload === "string" ? payload : String(payload?.delta || "");
+                    this.text += chunk;
+                    return chunk ? this.text : "";
+                }
+            };
+        const streamRenderer = typeof createStreamingMarkdownRenderer === "function"
+            ? createStreamingMarkdownRenderer(streamMessage.output, () => {
+                if (isCurrent()) scrollChatToBottom();
+            })
+            : {
+                update(source) { renderMarkdown(streamMessage.output, source, {streaming: true}); },
+                flush() {},
+                cancel() {}
+            };
         let completed = false;
         let completedRun = null;
         let nextApproval = null;
         let decisionAccepted = false;
         try {
-            const base = `/api/agents/${encodeURIComponent(approval.agentId)}/conversations/${encodeURIComponent(approval.conversationId)}`;
-            await api.stream(`${base}/approvals/${encodeURIComponent(approval.approvalId)}/decision/stream`, {
+            await api.stream(`${approvalPath(approval)}/decision/stream`, chatOptions({
                 method: "POST",
                 body: JSON.stringify(payload)
-            }, (event) => {
+            }), (event) => {
                 if (event.type === "approval-decision") {
                     decisionAccepted = true;
                     approvalDrafts.remove(approval.approvalId);
                     if (isCurrent()) {
-                        setActiveChatRun({id: event.data?.runId || approval.runId, status: "RUNNING"});
+                        setActiveChatRun({id: event.data?.runId || approval.runId, agentId: approval.agentId, status: "RUNNING"});
                         state.pendingApprovals.set(approval.approvalId, {...approval, ...event.data, canDecide: false,
                             items: approval.items.map((item) => ({...item, decision: payload.decisions.find((choice) => choice.itemId === item.itemId)?.decision}))});
                         state.approvalFeedback.set(approval.approvalId, {phase: "RESUMING", message: "决定已接受，正在处理原运行；无需再次提交。"});
                         renderChatApprovals();
                     }
                 } else if (event.type === "delta") {
-                    streamedOutput += String(event.data?.delta || "");
-                    if (isCurrent()) renderMarkdown(streamMessage.output, streamedOutput);
+                    const updated = streamText.append(event.data);
+                    if (updated && isCurrent()) streamRenderer.update(updated);
                 } else if (event.type === "progress") {
                     if (isCurrent()) renderChatProgress(streamMessage, event.data);
                 } else if (event.type === "approval-required") {
+                    streamRenderer.flush();
                     nextApproval = event.data;
                 } else if (event.type === "completed") {
+                    streamRenderer.flush();
                     completed = true;
                     completedRun = event.data?.run;
                 } else if (event.type === "error") {
+                    streamRenderer.flush();
                     throw streamEventError(event.data, "审批恢复失败");
                 }
             });
@@ -3492,7 +4062,7 @@
                 throw new Error("审批恢复未返回最终状态，请刷新会话确认。");
             }
             if (isCurrent()) {
-                await loadConversations(approval.agentId);
+                await refreshChatNavigation(approval.agentId);
                 await refreshApprovalState(approval, isCurrent);
                 if (isCurrent()) {
                     state.approvalFeedback.set(approval.approvalId, {phase: "DONE",
@@ -3525,6 +4095,7 @@
             }
             throw error;
         } finally {
+            streamRenderer.cancel();
             state.approvalSubmissions.delete(approval.approvalId);
             streamMessage.article.remove();
             if (isCurrent()) renderChatApprovals();
@@ -3535,8 +4106,7 @@
     async function refreshApprovalFromCard(approval) {
         if (state.approvalSubmissions.has(approval.approvalId)) return;
         const session = sessionEpoch.capture();
-        const isCurrent = () => sessionEpoch.isCurrent(session) && state.selectedAgentId === approval.agentId
-            && state.selectedConversationId === approval.conversationId;
+        const isCurrent = () => sessionEpoch.isCurrent(session) && sameChat(approval.agentId, approval.conversationId);
         if (!isCurrent()) return;
         state.approvalSubmissions.add(approval.approvalId);
         state.approvalFeedback.set(approval.approvalId, {phase: "CHECKING", message: "正在查询服务端权威状态…"});
@@ -3567,13 +4137,13 @@
         await loadChatMessages(approval.agentId, approval.conversationId);
         if (!isCurrent()) return;
         try {
-            const authoritative = await api.request(`/api/agents/${encodeURIComponent(approval.agentId)}/conversations/${encodeURIComponent(approval.conversationId)}/approvals/${encodeURIComponent(approval.approvalId)}`);
+            const authoritative = await api.request(approvalPath(approval), chatOptions());
             if (isCurrent()) {
                 if (authoritative.status === "PENDING") {
                     state.pendingApprovals.set(approval.approvalId, authoritative);
                 } else {
                     state.pendingApprovals.delete(approval.approvalId);
-                    state.approvalHistory = core.mergeApprovalHistory(state.approvalHistory, [authoritative], approval.agentId, approval.conversationId);
+                    state.approvalHistory = core.mergeApprovalHistory(state.approvalHistory, [authoritative], approval.agentId, approval.conversationId, unifiedChat());
                 }
             }
         } catch (error) {
@@ -3602,16 +4172,16 @@
         const session = sessionEpoch.capture();
         const revision = approvalHistoryRevision.issue();
         const isCurrent = () => sessionEpoch.isCurrent(session) && approvalHistoryRevision.isCurrent(revision)
-            && state.selectedAgentId === agentId && state.selectedConversationId === conversationId;
+            && sameChat(agentId, conversationId);
         const cursor = older ? state.approvalHistoryCursor : "";
         state.approvalHistoryBusy = true;
         state.approvalHistoryError = "";
         renderApprovalHistory();
         try {
-            const base = `/api/agents/${encodeURIComponent(agentId)}/conversations/${encodeURIComponent(conversationId)}/approvals/history`;
-            const page = await api.request(core.buildCursorPath(base, 20, cursor));
+            const base = `${chatBase(agentId, conversationId)}/approvals/history`;
+            const page = await api.request(core.buildCursorPath(base, 20, cursor), chatOptions());
             if (!isCurrent()) return;
-            state.approvalHistory = core.mergeApprovalHistory(older ? state.approvalHistory : [], page.items || [], agentId, conversationId);
+            state.approvalHistory = core.mergeApprovalHistory(older ? state.approvalHistory : [], page.items || [], agentId, conversationId, unifiedChat());
             state.approvalHistoryCursor = page.nextCursor || "";
         } catch (error) {
             if (isCurrent()) state.approvalHistoryError = error.message;
@@ -3705,11 +4275,14 @@
         if (!container) return;
         const reading = chatUx.captureReading();
         container.replaceChildren();
-        const conversation = state.conversations.find((item) => item.id === state.selectedConversationId);
+        const conversation = unifiedChat() ? state.chatSource : state.conversations.find((item) => item.id === state.selectedConversationId);
         $("chatConversationTitle").textContent = conversation?.title || "当前会话";
         $("chatConversationTitle").title = conversation?.title || "当前会话";
+        state.chatMessages = Array.isArray(messages) ? messages : [];
+        if ($("chatExportMarkdownBtn")) $("chatExportMarkdownBtn").disabled = !state.chatMessages.length;
         if (!messages.length) {
             renderChatWelcome("当前会话还没有消息，输入问题开始聊天。", false);
+            if (reading) chatUx.restoreReading(reading);
             return;
         }
         const lastByRun = new Map(messages.filter(message => message.runId).map(message => [message.runId, message]));
@@ -3749,13 +4322,13 @@
         message.setAttribute("role", "status");
         const details = element("button", {className: "button ghost compact", type: "button", text: "查看失败原因"});
         const agentId = state.selectedAgentId, conversationId = state.selectedConversationId, session = sessionEpoch.capture();
-        const isCurrent = () => sessionEpoch.isCurrent(session) && state.selectedAgentId === agentId
-            && state.selectedConversationId === conversationId && note.isConnected;
+        const isCurrent = () => sessionEpoch.isCurrent(session) && sameChat(agentId, conversationId) && note.isConnected;
         // 历史消息只有状态；按需 GET 原运行避免为每条历史失败批量请求，也绝不重放消息或工具。
         details.addEventListener("click", async () => {
             details.disabled = true;
             try {
-                const run = await api.request(`/api/agents/${encodeURIComponent(agentId)}/conversations/${encodeURIComponent(conversationId)}/runs/${encodeURIComponent(runId)}`);
+                if (!isCurrent()) return;
+                const run = await api.request(`${chatBase(agentId, conversationId)}/runs/${encodeURIComponent(runId)}`, chatOptions());
                 if (!isCurrent()) return;
                 message.textContent = core.chatRunOutcome({...run, id: runId}).message;
                 details.hidden = true;
@@ -3772,22 +4345,63 @@
         return note;
     }
 
-    function renderChatWelcome(message, replace = true) {
+    function renderChatWelcome(message, replace = true, view = "empty") {
         const container = $("chatMessageList");
         if (!container) return;
         if (replace) container.replaceChildren();
-        const title = chatUx.enabled() && state.selectedConversationId
+        const title = unifiedChat() ? state.chatSource?.title || (state.selectedConversationId ? "当前会话"
+            : state.chatProject ? "新项目会话" : "新会话")
+            : chatUx.enabled() && state.selectedConversationId
             ? state.conversations.find(item => item.id === state.selectedConversationId)?.title || "当前会话"
             : state.selectedConversationId ? "当前会话" : "请选择会话";
         $("chatConversationTitle").textContent = title;
         if (chatUx.enabled()) $("chatConversationTitle").title = title;
+        state.chatMessages = [];
+        if ($("chatExportMarkdownBtn")) $("chatExportMarkdownBtn").disabled = true;
         const welcome = element("div", {className: "chat-welcome"});
-        welcome.append(
-            element("span", {className: "runs-detail-mark", text: "◌"}),
-            element("h3", {text: "开始一段会话"}),
-            element("p", {text: message})
-        );
+        if (unifiedChat()) {
+            const titles = {empty: "今天，想推进什么？", loading: "正在读取会话", unavailable: "暂时无法打开会话"};
+            const mark = element("span", {className: "v3-chat-welcome-mark"});
+            mark.setAttribute("aria-hidden", "true");
+            welcome.dataset.view = view;
+            if (view === "empty") welcome.append(mark);
+            welcome.append(element("h2", {className: "v3-chat-welcome-title", text: titles[view]}));
+            if (message) welcome.append(element("p", {text: message}));
+            if (view === "empty") appendChatStarters(welcome);
+        } else {
+            welcome.append(
+                element("span", {className: "runs-detail-mark", text: "◌"}),
+                element("h3", {text: "开始一段会话"}),
+                element("p", {text: message})
+            );
+        }
         container.append(welcome);
+    }
+
+    function appendChatStarters(welcome) {
+        const starters = element("div", {className: "v3-chat-starters"});
+        const prompts = state.chatProject ? [
+            ["梳理项目结构", "梳理当前项目的目录和模块，指出从哪里开始阅读。"],
+            ["列出任务步骤", "帮我把当前任务拆成几个可执行步骤，列出需要确认的前提。"],
+            ["整理本地启动清单", "根据当前项目可用的资料整理本地启动检查清单。"]
+        ] : [
+            ["梳理问题", "帮我梳理接下来的问题，指出需要先明确的信息。"],
+            ["列出任务步骤", "帮我把接下来的任务拆成几个可执行步骤。"],
+            ["整理检查清单", "帮我把接下来的要求整理成一份检查清单。"]
+        ];
+        for (const [label, prompt] of prompts) {
+            const button = element("button", {className: "button ghost compact", type: "button", text: label});
+            button.addEventListener("click", () => {
+                const input = $("chatInput");
+                if (!input || input.disabled) return;
+                // 用户已有内容时保留原稿。起步提示只填入输入框，发送仍由用户触发。
+                input.value = input.value.trim() ? `${input.value}\n${prompt}` : prompt;
+                input.dispatchEvent(new Event("input", {bubbles: true}));
+                input.focus();
+            });
+            starters.append(button);
+        }
+        welcome.append(starters);
     }
 
     function createChatMessage(message) {
@@ -3808,7 +4422,12 @@
             const feedback = element("span", {className: "chat-copy-status"});
             feedback.setAttribute("role", "status");
             copy.addEventListener("click", () => chatUx.copyText(chatMessageText(message), copy, feedback));
-            actions.append(copy, feedback);
+            actions.append(copy);
+            if (typeof createRegenerateButton === "function") {
+                const regenerateBtn = createRegenerateButton(message);
+                if (regenerateBtn) actions.append(regenerateBtn);
+            }
+            actions.append(feedback);
             article.append(actions);
             bubble.querySelectorAll(".markdown-code-block").forEach(block => {
                 const codeCopy = element("button", {className: "button ghost compact chat-code-copy", type: "button", text: "复制代码"});
@@ -3817,6 +4436,10 @@
                 codeCopy.addEventListener("click", () => chatUx.copyText(block.querySelector("code").textContent, codeCopy, codeStatus));
                 block.append(codeCopy, codeStatus);
             });
+        } else if (chatUx.enabled() && isUser && chatMessageText(message) && typeof createEditResendButton === "function") {
+            const actions = element("div", {className: "chat-message-actions"});
+            actions.append(createEditResendButton(message));
+            article.append(actions);
         }
         if (state.chatRunStatuses[message.runId] === "CANCELLED") {
             article.append(element("p", {className: "chat-stopped-note", text: isUser
@@ -4022,12 +4645,12 @@
 
     function setChatBusy(busy) {
         state.chatBusy = busy;
-        [$("chatAgentSelect"), $("newChatConversationBtn"), $("newChatConversationTopBtn"),
-            $("chatLocalClientDevice"), $("chatLocalClientMode"), $("chatSendBtn")].filter(Boolean)
+        [!unifiedChat() && $("chatAgentSelect"), $("newChatConversationBtn"), $("newChatConversationTopBtn"),
+            !unifiedChat() && $("chatLocalClientDevice"), !unifiedChat() && $("chatLocalClientMode"), $("chatSendBtn")].filter(Boolean)
             .forEach((control) => { control.disabled = busy; });
         document.querySelectorAll(".chat-local-client-categories input")
-            .forEach((control) => { control.disabled = busy || !$("chatLocalClientDevice")?.value; });
-        if ($("chatWorkspaceSummary")) renderWorkspaceChoice();
+            .forEach((control) => { control.disabled = (!unifiedChat() && busy) || !$("chatLocalClientDevice")?.value; });
+        if (chatUsesWorkspace()) renderWorkspaceChoice();
         else updateChatSendAvailability();
     }
 
@@ -4040,9 +4663,11 @@
             || state.approvalHistory.some((approval) => approval.approvalId === id));
         const active = Boolean(state.activeChatRun);
         const unknown = chatUx.isUnknown();
-        const workspaceBlocked = !!$("chatWorkspaceSummary") && !workspaceChoice.ready();
-        if (sendButton) sendButton.disabled = state.chatBusy || state.chatLoading || active || waiting || resuming || unknown || workspaceBlocked;
-        if (input) input.disabled = state.chatBusy || state.chatLoading || active || waiting || resuming || unknown || workspaceBlocked;
+        const workspaceBlocked = chatUsesWorkspace() && !workspaceChoice.ready();
+        const criteria = state.chatBusy || state.chatLoading || active || waiting || resuming || unknown || workspaceBlocked
+            || (unifiedChat() && state.chatProject?.state === "ARCHIVED");
+        if (sendButton) sendButton.disabled = criteria || (unifiedChat() && !$("chatAgentSelect")?.value);
+        if (input) input.disabled = criteria;
         const stop = $("chatStopBtn");
         if (stop) {
             stop.hidden = !active;
@@ -4058,6 +4683,11 @@
                 : activePhase.includes("CHECKING") ? "正在核对审批状态" : resuming ? "正在提交审批"
                     : state.chatLoading ? "正在确认会话状态" : unknown ? "发送结果未确认，请核对本轮状态" : waiting ? "请先处理待审批操作"
                         : active ? "本轮仍在运行" : "已就绪";
+            if (unifiedChat() && state.activeChatRun?.agentId) {
+                const actor = state.agents.find(item => item.id === state.activeChatRun.agentId);
+                liveStatus.textContent += ` · ${actor?.name || shortIdentifier(state.activeChatRun.agentId)}`;
+            }
+            if (unifiedChat()) liveStatus.title = liveStatus.textContent;
             liveStatus.classList.toggle("is-streaming", state.chatBusy);
             if (chatUx.enabled()) liveStatus.dataset.phase = unknown ? "unknown"
                 : state.activeChatRun?.status === "CANCELLING" ? "stopping"
@@ -4069,7 +4699,7 @@
         if (chatUx.isUnknown() || state.chatBusy || state.chatLoading || state.activeChatRun || [...state.pendingApprovals.values()]
                 .some((approval) => approval.status === "PENDING" || state.approvalSubmissions.has(approval.approvalId))
                 || state.approvalHistory.some((approval) => state.approvalSubmissions.has(approval.approvalId))) return;
-        if ($("chatWorkspaceSummary") && !workspaceChoice.ready()) {
+        if (chatUsesWorkspace() && !workspaceChoice.ready()) {
             setStatus($("chatFormStatus"), "工作区目录状态尚未确认，请重新读取后发送。", "error");
             return;
         }
@@ -4079,72 +4709,96 @@
             setStatus($("chatFormStatus"), "请选择 Agent 并输入消息。", "error");
             return;
         }
-        let localClient;
+        const project = unifiedChat() ? state.chatProject : null;
+        let body;
         try {
-            localClient = selectedLocalClient();
+            const localClient = selectedLocalClient();
+            body = unifiedChat() ? window.CmAgentV3ConversationNavigation.requestPayload(input, localClient, project, $("v3UnifiedProjectMode")?.value)
+                : {input, localClient};
         } catch (error) {
             setStatus($("chatFormStatus"), error.message, "error");
             return;
         }
-        let streamedOutput = "";
+        const streamText = typeof createStreamTextAccumulator === "function"
+            ? createStreamTextAccumulator()
+            : {
+                text: "",
+                append(payload) {
+                    const chunk = typeof payload === "string" ? payload : String(payload?.delta || "");
+                    this.text += chunk;
+                    return chunk ? this.text : "";
+                }
+            };
+        let streamRenderer = null;
         const operationSession = sessionEpoch.capture();
         let operationConversationId = null;
         const operationCurrent = () => sessionEpoch.isCurrent(operationSession)
-            && state.selectedAgentId === agentId && (!operationConversationId || state.selectedConversationId === operationConversationId);
+            && (unifiedChat() || state.selectedAgentId === agentId)
+            && (!operationConversationId || state.selectedConversationId === operationConversationId);
         try {
             setChatBusy(true);
             await withSubmitState($("chatSendBtn"), async () => {
                 state.selectedAgentId = agentId;
                 const conversationId = await ensureConversation(agentId);
+                if (!conversationId) return;
                 operationConversationId = conversationId;
                 if (!operationCurrent()) return;
-                if ($("chatWorkspaceSummary")) {
-                    await workspaceChoice.load(agentId, conversationId);
+                if (chatUsesWorkspace()) {
+                    await workspaceChoice.load(chatWorkspaceAgent(), conversationId);
                     if (!operationCurrent()) return;
                     if (!workspaceChoice.ready()) throw new Error("工作区目录状态不可用，请重新读取或新建会话。");
                 }
                 chatUx.beginSubmission($("chatInput").value);
                 const session = sessionEpoch.capture();
-                const isCurrent = () => sessionEpoch.isCurrent(session) && state.selectedAgentId === agentId
-                    && state.selectedConversationId === conversationId;
+                const isCurrent = () => sessionEpoch.isCurrent(session) && sameChat(agentId, conversationId);
                 const container = $("chatMessageList");
                 container.querySelector(".chat-welcome")?.remove();
                 container.append(createChatMessage({role: "USER", contentBlocks: [{type: "TEXT", text: input}]}));
                 const streamMessage = appendChatStreamingMessage();
+                streamRenderer = typeof createStreamingMarkdownRenderer === "function"
+                    ? createStreamingMarkdownRenderer(streamMessage.output, () => {
+                        if (isCurrent()) scrollChatToBottom();
+                    })
+                    : {
+                        update(source) { renderMarkdown(streamMessage.output, source, {streaming: true}); scrollChatToBottom(); },
+                        flush() {},
+                        cancel() {}
+                    };
                 scrollChatToBottom(true);
                 if (!chatUx.enabled()) $("chatInput").value = "";
                 setStatus($("chatFormStatus"), "正在接收回答…", "neutral");
                 let result = null;
                 let approvalRequired = null;
-                await api.stream(`/api/agents/${encodeURIComponent(agentId)}/conversations/${encodeURIComponent(conversationId)}/messages/stream`, {
+                await api.stream(`/api/agents/${encodeURIComponent(agentId)}/conversations/${encodeURIComponent(conversationId)}/messages/stream`, chatOptions({
                     method: "POST",
-                    body: JSON.stringify({input, localClient})
-                }, (event) => {
+                    body: JSON.stringify(body)
+                }, project), (event) => {
                     if (!isCurrent()) return;
                     if (event.type === "started") {
                         chatUx.acceptSubmission();
-                        setActiveChatRun({id: event.data?.runId, status: "RUNNING"});
+                        setActiveChatRun({id: event.data?.runId, agentId, status: "RUNNING"});
                     } else if (event.type === "delta") {
-                        const delta = String(event.data?.delta || "");
-                        if (!delta) return;
-                        streamedOutput += delta;
-                        renderMarkdown(streamMessage.output, streamedOutput);
-                        scrollChatToBottom();
+                        const updated = streamText.append(event.data);
+                        if (!updated) return;
+                        streamRenderer.update(updated);
                     } else if (event.type === "progress") {
                         renderChatProgress(streamMessage, event.data);
                     } else if (event.type === "completed") {
+                        streamRenderer.flush();
                         chatUx.acceptSubmission();
                         result = event.data;
                     } else if (event.type === "approval-required") {
+                        streamRenderer.flush();
                         chatUx.acceptSubmission();
                         approvalRequired = event.data;
                     } else if (event.type === "error") {
+                        streamRenderer.flush();
                         throw streamEventError(event.data, "会话运行失败");
                     }
                 });
                 if (!isCurrent()) return;
                 if (!result && !approvalRequired) throw new Error("运行未返回最终结果，请刷新会话确认状态。");
-                await loadConversations(agentId);
+                await refreshChatNavigation(agentId);
                 if (!isCurrent()) return;
                 await loadChatMessages(agentId, conversationId);
                 if (!isCurrent()) return;
@@ -4152,6 +4806,7 @@
                 else showChatRunOutcome(result?.run);
             });
         } catch (error) {
+            streamRenderer?.cancel();
             if (!operationCurrent()) return;
             chatUx.failSubmission(error);
             setStatus($("chatFormStatus"), chatUx.isUnknown()
@@ -4160,6 +4815,7 @@
                 loadChatMessages(agentId, state.selectedConversationId).catch(() => {});
             }
         } finally {
+            streamRenderer?.cancel();
             if (operationCurrent()) setChatBusy(false);
         }
     }
@@ -4175,19 +4831,18 @@
         const conversationId = state.selectedConversationId;
         const runId = run.id;
         chatRunTimer = window.setTimeout(async () => {
-            const isCurrent = () => sessionEpoch.isCurrent(session) && state.selectedAgentId === agentId
-                && state.selectedConversationId === conversationId && state.activeChatRun?.id === runId;
+            const isCurrent = () => sessionEpoch.isCurrent(session) && sameChat(agentId, conversationId)
+                && state.activeChatRun?.id === runId;
             if (!isCurrent()) return;
             try {
-                const row = await api.request(`/api/agents/${encodeURIComponent(agentId)}/conversations/${encodeURIComponent(conversationId)}/runs/${encodeURIComponent(runId)}`);
+                const row = await api.request(`${chatBase(agentId, conversationId)}/runs/${encodeURIComponent(runId)}`, chatOptions());
                 if (!isCurrent()) return;
                 if (["RUNNING", "WAITING_APPROVAL", "CANCELLING"].includes(row.status)) {
                     setActiveChatRun(row);
                 } else {
                     // 终态持久化与消息收口在同一短事务，刷新后才开放发送。
                     const loaded = await loadChatMessages(agentId, conversationId);
-                    if (loaded && sessionEpoch.isCurrent(session) && state.selectedAgentId === agentId
-                            && state.selectedConversationId === conversationId && !state.activeChatRun) {
+                    if (loaded && sessionEpoch.isCurrent(session) && sameChat(agentId, conversationId) && !state.activeChatRun) {
                         showChatRunOutcome(row);
                     }
                 }
@@ -4207,12 +4862,11 @@
         const agentId = state.selectedAgentId;
         const conversationId = state.selectedConversationId;
         const session = sessionEpoch.capture();
-        const isCurrent = () => sessionEpoch.isCurrent(session) && state.selectedAgentId === agentId
-            && state.selectedConversationId === conversationId && state.activeChatRun?.id === run.id;
+        const isCurrent = () => sessionEpoch.isCurrent(session) && sameChat(agentId, conversationId) && state.activeChatRun?.id === run.id;
         state.chatCancelPending = true;
         updateChatSendAvailability();
         try {
-            const row = await api.request(`/api/agents/${encodeURIComponent(agentId)}/conversations/${encodeURIComponent(conversationId)}/runs/${encodeURIComponent(run.id)}/cancel`, {method: "POST"});
+            const row = await api.request(`${chatBase(agentId, conversationId)}/runs/${encodeURIComponent(run.id)}/cancel`, chatOptions({method: "POST"}));
             if (!isCurrent()) return;
             setActiveChatRun(row);
             setStatus($("chatFormStatus"), row.status === "CANCELLING" ? "已登记停止，正在等待当前执行退出。"
@@ -4261,7 +4915,7 @@
         const output = $("streamOutput");
         if (!output) return;
         streamingMarkdownOutput += delta;
-        renderMarkdown(output, streamingMarkdownOutput);
+        renderMarkdown(output, streamingMarkdownOutput, {streaming: true});
         output.scrollTop = output.scrollHeight;
     }
 
@@ -4269,26 +4923,149 @@
         const output = $("streamOutput");
         if (!output) return;
         streamingMarkdownOutput = value;
-        renderMarkdown(output, streamingMarkdownOutput);
+        renderMarkdown(output, streamingMarkdownOutput, {streaming: false});
         output.scrollTop = output.scrollHeight;
+    }
+
+    /**
+     * 按 replyId / blockId 累加流式文本分片。
+     *
+     * <p>多轮工具调用或分段输出会切换 {@code replyId}/{@code blockId}；若前一块结尾未带双换行，
+     * 直接拼接会把后一块的代码围栏、标题或列表粘在前文末尾导致 Markdown 无法识别，因此切块时补足段落换行。</p>
+     */
+    function createStreamTextAccumulator() {
+        let text = "";
+        let lastBlockKey = "";
+        return {
+            append(payload) {
+                const delta = typeof payload === "string" ? payload : String(payload?.delta || "");
+                if (!delta) return "";
+                const replyId = typeof payload === "object" && payload?.replyId ? String(payload.replyId) : "";
+                const blockId = typeof payload === "object" && payload?.blockId ? String(payload.blockId) : "";
+                const blockKey = replyId || blockId ? `${replyId}\u0000${blockId}` : "";
+                if (blockKey && lastBlockKey && blockKey !== lastBlockKey && text) {
+                    if (!text.endsWith("\n\n")) {
+                        text += text.endsWith("\n") ? "\n" : "\n\n";
+                    }
+                }
+                if (blockKey) lastBlockKey = blockKey;
+                text += delta;
+                return text;
+            },
+            value() {
+                return text;
+            }
+        };
+    }
+
+    /**
+     * 将高频流式 Markdown 重绘合并到单帧渲染，减少闪烁并允许在终态前强制刷新。
+     *
+     * <p>浏览器环境下使用 {@code requestAnimationFrame} 合帧；无帧回调的测试环境退化为同步渲染。</p>
+     */
+    function createStreamingMarkdownRenderer(container, onRendered = () => {}) {
+        let pendingSource = null;
+        let frameId = null;
+        const schedule = typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+            ? window.requestAnimationFrame.bind(window) : null;
+        const cancelFrame = typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function"
+            ? window.cancelAnimationFrame.bind(window) : null;
+
+        function paint() {
+            frameId = null;
+            if (pendingSource === null || !container) return;
+            const source = pendingSource;
+            pendingSource = null;
+            renderMarkdown(container, source, {streaming: true});
+            onRendered();
+        }
+
+        return {
+            update(source) {
+                pendingSource = String(source || "");
+                if (!schedule) {
+                    paint();
+                    return;
+                }
+                if (frameId === null) frameId = schedule(paint);
+            },
+            flush() {
+                if (frameId !== null && cancelFrame) cancelFrame(frameId);
+                paint();
+            },
+            cancel() {
+                if (frameId !== null && cancelFrame) cancelFrame(frameId);
+                frameId = null;
+                pendingSource = null;
+            }
+        };
     }
 
     /**
      * 将模型输出以受限 Markdown 转换为 DOM 节点。
      *
      * <p>模型文本始终通过 {@code textContent} 或文本节点写入，绝不将模型输出交给
-     * {@code innerHTML} 解析；链接协议也会白名单校验，以避免运行结果突破控制台安全边界。</p>
+     * {@code innerHTML} 解析；链接协议也会白名单校验，以避免运行结果突破控制台安全边界。
+     * 在流式增量场景（{@code options.streaming === true}）下，会临时补全未闭合的行内格式与半截代码块/表格，
+     * 并在重绘前后保留代码块与表格的横向滚动位置。</p>
      *
      * @param container 接收渲染结果的容器
      * @param source 模型返回的 Markdown 原文
+     * @param options 渲染选项，支持 {@code {streaming: boolean}}
      */
-    function renderMarkdown(container, source) {
-        container.replaceChildren(markdownFragment(String(source || "")));
+    function renderMarkdown(container, source, options = {}) {
+        const streaming = Boolean(options?.streaming);
+        const scrollLefts = typeof container.querySelectorAll === "function"
+            ? [...container.querySelectorAll(".markdown-code-block, .markdown-table-scroll")].map((node) => node.scrollLeft || 0)
+            : [];
+        container.replaceChildren(markdownFragment(String(source || ""), {streaming}));
+        if (scrollLefts.length && typeof container.querySelectorAll === "function") {
+            const nextScrollables = container.querySelectorAll(".markdown-code-block, .markdown-table-scroll");
+            for (let i = 0; i < Math.min(scrollLefts.length, nextScrollables.length); i += 1) {
+                if (scrollLefts[i] > 0) nextScrollables[i].scrollLeft = scrollLefts[i];
+            }
+        }
     }
 
-    function markdownFragment(source) {
+    function matchCodeFenceStart(line) {
+        const match = line.match(/^\s*(`{3,}|~{3,})([^\n]*)$/);
+        if (!match) return null;
+        const marker = match[1];
+        const info = match[2] || "";
+        // CommonMark 约束：反引号代码围栏的信息串中不能再包含反引号，避免把单行 ```code``` 误判为多行代码块。
+        if (marker[0] === "`" && info.includes("`")) return null;
+        return {char: marker[0], length: marker.length, info};
+    }
+
+    function isCodeFenceClose(line, fence) {
+        const trimmed = line.trim();
+        if (trimmed.length < fence.length) return false;
+        for (let i = 0; i < trimmed.length; i += 1) {
+            if (trimmed[i] !== fence.char) return false;
+        }
+        return true;
+    }
+
+    function isPartialCodeFenceClose(line, fence) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.length >= fence.length) return false;
+        for (let i = 0; i < trimmed.length; i += 1) {
+            if (trimmed[i] !== fence.char) return false;
+        }
+        return true;
+    }
+
+    function isStreamingPartialBlockLine(line) {
+        return /^\s*(?:`{1,2}|~{1,2})$/.test(line)
+            || /^#{1,6}\s*$/.test(line)
+            || /^\s*[-*_]{2}\s*$/.test(line)
+            || /^\s*(?:[-+*]|\d+[.)])\s*$/.test(line);
+    }
+
+    function markdownFragment(source, {streaming = false} = {}) {
         const fragment = document.createDocumentFragment();
         const lines = source.replace(/\r\n?/g, "\n").split("\n");
+        const lastIndex = lines.length - 1;
         let index = 0;
         while (index < lines.length) {
             const line = lines[index];
@@ -4296,19 +5073,36 @@
                 index += 1;
                 continue;
             }
-            const fence = line.match(/^\s*```([^`]*)$/);
+            if (streaming && index === lastIndex && isStreamingPartialBlockLine(line)) {
+                index += 1;
+                continue;
+            }
+            const fence = matchCodeFenceStart(line);
             if (fence) {
                 const codeLines = [];
                 index += 1;
-                while (index < lines.length && !/^\s*```\s*$/.test(lines[index])) {
+                let closed = false;
+                while (index < lines.length) {
+                    if (isCodeFenceClose(lines[index], fence)) {
+                        closed = true;
+                        index += 1;
+                        break;
+                    }
                     codeLines.push(lines[index]);
                     index += 1;
                 }
-                if (index < lines.length) index += 1;
+                // 流式接收闭合围栏时（先收到 ` 或 ``），隐藏末尾半截围栏字符避免在代码块底部闪烁。
+                if (streaming && !closed && codeLines.length && isPartialCodeFenceClose(codeLines[codeLines.length - 1], fence)) {
+                    codeLines.pop();
+                }
                 const pre = element("pre", {className: "markdown-code-block"});
                 const code = element("code", {text: codeLines.join("\n")});
-                const language = fence[1].trim().toLowerCase();
-                if (/^[a-z0-9+#.-]{1,32}$/.test(language)) code.className = `language-${language}`;
+                const language = fence.info.trim().split(/\s+/)[0]?.toLowerCase() || "";
+                if (/^[a-z0-9+#.-]{1,32}$/.test(language)) {
+                    code.className = `language-${language}`;
+                    pre.dataset.language = language;
+                }
+                if (streaming && !closed) pre.dataset.streaming = "true";
                 pre.append(code);
                 fragment.append(pre);
                 continue;
@@ -4316,7 +5110,7 @@
             const heading = line.match(/^(#{1,6})\s+(.+)$/);
             if (heading) {
                 const node = element(`h${heading[1].length}`);
-                appendInlineMarkdown(node, heading[2]);
+                appendInlineMarkdown(node, heading[2], streaming && index === lastIndex);
                 fragment.append(node);
                 index += 1;
                 continue;
@@ -4326,7 +5120,7 @@
                 index += 1;
                 continue;
             }
-            if (isMarkdownTable(lines, index)) {
+            if (isMarkdownTable(lines, index, streaming)) {
                 const headers = markdownTableCells(lines[index]);
                 const wrapper = element("div", {className: "markdown-table-scroll"});
                 const table = element("table");
@@ -4334,7 +5128,7 @@
                 const row = element("tr");
                 headers.forEach((value) => {
                     const cell = element("th");
-                    appendInlineMarkdown(cell, value);
+                    appendInlineMarkdown(cell, value, false);
                     row.append(cell);
                 });
                 head.append(row);
@@ -4342,11 +5136,17 @@
                 const body = element("tbody");
                 index += 2;
                 while (index < lines.length && lines[index].includes("|") && lines[index].trim()) {
+                    const isTrailingRow = streaming && index === lastIndex;
+                    if (isTrailingRow && /^\s*\|+\s*$/.test(lines[index])) {
+                        index += 1;
+                        break;
+                    }
                     const cells = markdownTableCells(lines[index]);
                     const bodyRow = element("tr");
                     headers.forEach((ignored, cellIndex) => {
                         const cell = element("td");
-                        appendInlineMarkdown(cell, cells[cellIndex] || "");
+                        const isTrailingCell = isTrailingRow && cellIndex === Math.min(cells.length, headers.length) - 1;
+                        appendInlineMarkdown(cell, cells[cellIndex] || "", isTrailingCell);
                         bodyRow.append(cell);
                     });
                     body.append(bodyRow);
@@ -4366,7 +5166,7 @@
                     const item = lines[index].match(matcher);
                     if (!item) break;
                     const listItem = element("li");
-                    appendInlineMarkdown(listItem, item[1]);
+                    appendInlineMarkdown(listItem, item[1], streaming && index === lastIndex);
                     list.append(listItem);
                     index += 1;
                 }
@@ -4375,17 +5175,21 @@
             }
             if (/^>\s?/.test(line)) {
                 const quoteLines = [];
+                const quoteStart = index;
                 while (index < lines.length && /^>\s?/.test(lines[index])) {
                     quoteLines.push(lines[index].replace(/^>\s?/, ""));
                     index += 1;
                 }
                 const quote = element("blockquote");
-                quote.append(markdownFragment(quoteLines.join("\n")));
+                quote.append(markdownFragment(quoteLines.join("\n"), {
+                    streaming: streaming && quoteStart + quoteLines.length - 1 === lastIndex
+                }));
                 fragment.append(quote);
                 continue;
             }
             const paragraphLines = [];
-            while (index < lines.length && lines[index].trim() && !isMarkdownBlockStart(lines, index)) {
+            const paragraphStart = index;
+            while (index < lines.length && lines[index].trim() && !isMarkdownBlockStart(lines, index, streaming)) {
                 paragraphLines.push(lines[index]);
                 index += 1;
             }
@@ -4394,55 +5198,145 @@
                 index += 1;
             }
             const paragraph = element("p");
-            appendMarkdownParagraph(paragraph, paragraphLines);
+            appendMarkdownParagraph(paragraph, paragraphLines, streaming && paragraphStart + paragraphLines.length - 1 === lastIndex);
             fragment.append(paragraph);
         }
         return fragment;
     }
 
-    function isMarkdownBlockStart(lines, index) {
+    function isMarkdownBlockStart(lines, index, streaming = false) {
         const line = lines[index] || "";
-        return /^\s*```/.test(line)
+        return Boolean(matchCodeFenceStart(line))
                 || /^(#{1,6})\s+/.test(line)
                 || /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line)
                 || /^\s*[-+*]\s+/.test(line)
                 || /^\s*\d+[.)]\s+/.test(line)
                 || /^>\s?/.test(line)
-                || isMarkdownTable(lines, index);
+                || isMarkdownTable(lines, index, streaming)
+                || (streaming && index === lines.length - 1 && isStreamingPartialBlockLine(line));
     }
 
-    function isMarkdownTable(lines, index) {
+    function isMarkdownTable(lines, index, streaming = false) {
         if (!lines[index]?.includes("|") || !lines[index + 1]) return false;
-        const separators = markdownTableCells(lines[index + 1]);
-        return separators.length > 0 && separators.every((value) => /^:?-{3,}:?$/.test(value));
+        const nextLine = lines[index + 1];
+        if (streaming && index + 1 === lines.length - 1 && /^\s*\|?[\s:|-]*-[\s:|-]*$/.test(nextLine)) {
+            return true;
+        }
+        const separators = markdownTableCells(nextLine);
+        return separators.length > 0 && separators.every((value) => /^:?-{1,}:?$/.test(value));
     }
 
     function markdownTableCells(line) {
         return line.trim().replace(/^\||\|$/g, "").split("|").map((value) => value.trim());
     }
 
-    function appendMarkdownParagraph(container, lines) {
+    function appendMarkdownParagraph(container, lines, streamingTail = false) {
         lines.forEach((line, index) => {
             const hardBreak = / {2}$/.test(line);
-            appendInlineMarkdown(container, hardBreak ? line.slice(0, -2) : line);
+            const isLast = streamingTail && index === lines.length - 1;
+            appendInlineMarkdown(container, hardBreak ? line.slice(0, -2) : line, isLast);
             if (index < lines.length - 1) container.append(hardBreak ? element("br") : document.createTextNode(" "));
         });
     }
 
-    function appendInlineMarkdown(container, source) {
-        const tokenPattern = /(`[^`]+`|\[[^\]]+\]\([^)]+\)|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|\*[^*\n]+\*|_[^_\n]+_)/g;
-        let cursor = 0;
-        for (const match of source.matchAll(tokenPattern)) {
-            if (match.index > cursor) container.append(document.createTextNode(source.slice(cursor, match.index)));
-            appendMarkdownToken(container, match[0]);
-            cursor = match.index + match[0].length;
+    /**
+     * 为流式末尾活跃行临时补全尚未闭合的行内 Markdown 语法，避免原始星号、反引号或半截链接地址闪现。
+     *
+     * <p>本函数仅用于流式预览，不改写服务端持久化原文；采用单趟线性扫描，避免复杂正则回溯。</p>
+     */
+    function completeStreamingInline(source) {
+        let text = String(source || "");
+        if (!text) return "";
+        // 扫描行内代码与强调标记状态；代码反引号内的字符按纯文本处理，不参与强调匹配。
+        let inCodeTicks = 0;
+        let codeStart = -1;
+        const markers = [];
+        for (let i = 0; i < text.length; ) {
+            if (text[i] === "`") {
+                let end = i;
+                while (end < text.length && text[end] === "`") end += 1;
+                const run = end - i;
+                if (inCodeTicks === 0) {
+                    inCodeTicks = run;
+                    codeStart = i;
+                } else if (run === inCodeTicks) {
+                    inCodeTicks = 0;
+                    codeStart = -1;
+                }
+                i = end;
+                continue;
+            }
+            if (inCodeTicks > 0) {
+                i += 1;
+                continue;
+            }
+            const pair = text.slice(i, i + 2);
+            if (pair === "**" || pair === "~~" || (pair === "__" && !/[A-Za-z0-9_]/.test(text[i - 1] || ""))) {
+                if (markers.at(-1)?.token === pair) markers.pop();
+                else markers.push({token: pair, index: i});
+                i += 2;
+                continue;
+            }
+            if (text[i] === "*" && text[i + 1] !== "*") {
+                const top = markers.at(-1);
+                if (top?.token === "*") {
+                    markers.pop();
+                } else if (top?.token === "**" && i === text.length - 1) {
+                    // **加粗* 场景：末尾单个 * 通常是闭合 ** 的前半部分，留给下方统一剥离并补齐 **。
+                    i += 1;
+                    continue;
+                } else if (text[i + 1] && !/\s/.test(text[i + 1])) {
+                    markers.push({token: "*", index: i});
+                }
+                i += 1;
+                continue;
+            }
+            i += 1;
         }
-        if (cursor < source.length) container.append(document.createTextNode(source.slice(cursor)));
+        if (inCodeTicks > 0) {
+            const inner = text.slice(codeStart + inCodeTicks);
+            if (!inner) return text.slice(0, codeStart);
+            return `${text}${"`".repeat(inCodeTicks)}`;
+        }
+        // 隐藏流式阶段尚未闭合的链接地址部分（[标题](https://... -> 标题），待右括号到达后立即渲染为链接。
+        const openLink = text.match(/\[([^\]\n]+)\]\([^)\n]*$/);
+        if (openLink) {
+            text = `${text.slice(0, openLink.index)}${openLink[1]}`;
+        }
+        for (let m = markers.length - 1; m >= 0; m -= 1) {
+            const {token, index} = markers[m];
+            const after = text.slice(index + token.length);
+            if (!after) {
+                text = text.slice(0, index);
+                continue;
+            }
+            if (token.length === 2 && after.endsWith(token[0]) && !after.endsWith(token)) {
+                const body = after.slice(0, -1);
+                text = body ? `${text.slice(0, index)}${token}${body}${token}` : text.slice(0, index);
+            } else {
+                text += token;
+            }
+        }
+        return text;
     }
 
-    function appendMarkdownToken(container, token) {
-        if (token.startsWith("`")) {
-            container.append(element("code", {text: token.slice(1, -1)}));
+    function appendInlineMarkdown(container, source, streaming = false) {
+        const text = streaming ? completeStreamingInline(source) : String(source || "");
+        const tokenPattern = /(`+)(?!`)([^`\n]+(?:`(?!`)[^`\n]*)*?)\1|\[[^\]]+\]\([^)]+\)|\*\*[^*\n]+\*\*|(?<![A-Za-z0-9_])__[^_\n]+__(?![A-Za-z0-9_])|~~[^~\n]+~~|\*[^*\n]+\*|(?<![A-Za-z0-9_])_[^_\n]+_(?![A-Za-z0-9_])/g;
+        let cursor = 0;
+        for (const match of text.matchAll(tokenPattern)) {
+            if (match.index > cursor) container.append(document.createTextNode(text.slice(cursor, match.index)));
+            appendMarkdownToken(container, match[0], match[1], match[2]);
+            cursor = match.index + match[0].length;
+        }
+        if (cursor < text.length) container.append(document.createTextNode(text.slice(cursor)));
+    }
+
+    function appendMarkdownToken(container, token, codeTicks, codeBody) {
+        if (codeTicks) {
+            const cleaned = codeBody.length >= 2 && codeBody.startsWith(" ") && codeBody.endsWith(" ") && codeBody.trim()
+                ? codeBody.slice(1, -1) : codeBody;
+            container.append(element("code", {text: cleaned}));
             return;
         }
         const link = token.match(/^\[([^\]]+)]\(([^)]+)\)$/);
@@ -4458,7 +5352,7 @@
                 anchor.target = "_blank";
                 anchor.rel = "noreferrer noopener";
             }
-            appendInlineMarkdown(anchor, link[1]);
+            appendInlineMarkdown(anchor, link[1], false);
             container.append(anchor);
             return;
         }
@@ -4466,7 +5360,7 @@
         const tagName = token.startsWith("**") || token.startsWith("__") ? "strong"
                 : token.startsWith("~~") ? "del" : "em";
         const node = element(tagName);
-        appendInlineMarkdown(node, token.slice(marker, -marker));
+        appendInlineMarkdown(node, token.slice(marker, -marker), false);
         container.append(node);
     }
 
@@ -4496,8 +5390,18 @@
             if ($("runDetail")) renderMessage($("runDetail"), "选择一条运行记录查看详情。");
         }
         const basePath = `/api/agents/${encodeURIComponent(agentId)}/runs`;
-        const path = core.buildCursorPath(basePath, 20, append ? state.runCursor : "");
+        const runFilterStatus = $("runFilterStatus")?.value || "";
+        const runFilterQuery = $("runFilterQuery")?.value?.trim() || "";
+        const path = typeof core.buildRunQueryPath === "function"
+            ? core.buildRunQueryPath(agentId, {
+                limit: 20,
+                cursor: append ? state.runCursor : "",
+                status: runFilterStatus,
+                query: runFilterQuery
+            })
+            : core.buildCursorPath(basePath, 20, append ? state.runCursor : "");
         const page = await api.request(path);
+        state.runsLoadError = "";
         const merged = core.appendCursorPage(append ? state.runs : [], page);
         state.runs = merged.items;
         state.runCursor = merged.nextCursor;
@@ -4520,6 +5424,16 @@
                 heading.append(element("strong", {text: core.formatDateTime(run.startedAt)}));
                 item.append(heading);
                 item.append(element("span", {text: compactText(run.input, 90) || "无输入"}));
+                const metricParts = [];
+                if (run.durationMillis !== null && run.durationMillis !== undefined && typeof core.formatDuration === "function") {
+                    metricParts.push(`耗时 ${core.formatDuration(run.durationMillis)}`);
+                }
+                if (Number.isInteger(run.totalTokens)) {
+                    metricParts.push(`${run.totalTokens.toLocaleString("zh-CN")} Tokens`);
+                }
+                if (metricParts.length) {
+                    item.append(element("span", {className: "v3-run-item-metrics", text: metricParts.join(" · ")}));
+                }
                 item.addEventListener("click", () => loadRunDetail(run.id));
                 container.append(item);
             });
@@ -4570,6 +5484,8 @@
             ["错误", run.errorMessage],
             ["错误码", run.errorCode],
             ["错误编号", run.errorId],
+            ["耗时", typeof core.formatDuration === "function" ? core.formatDuration(run.durationMillis) : "—"],
+            ["Token 用量", typeof core.formatTokenUsage === "function" ? core.formatTokenUsage(run) : "—"],
             ["工作区", detail?.workspaceSelection?.displayName || "沿用 Agent 配置"],
             ["只读参考目录", detail?.workspaceSelection?.directory || "—"],
             ["执行主体", run.principalId],
@@ -4704,7 +5620,18 @@
     }
 
     async function loadAudit({append = false} = {}) {
-        const path = core.buildCursorPath("/api/audit-events", 20, append ? state.auditCursor : "");
+        const path = typeof core.buildAuditQueryPath === "function"
+            ? core.buildAuditQueryPath({
+                limit: 20,
+                cursor: append ? state.auditCursor : "",
+                status: $("auditFilterStatus")?.value || "",
+                eventType: $("auditFilterEventType")?.value?.trim() || "",
+                principalId: $("auditFilterPrincipal")?.value?.trim() || "",
+                query: $("auditFilterQuery")?.value?.trim() || "",
+                from: $("auditFilterFrom")?.value || "",
+                to: $("auditFilterTo")?.value || ""
+            })
+            : core.buildCursorPath("/api/audit-events", 20, append ? state.auditCursor : "");
         const page = await api.request(path);
         const merged = core.appendCursorPage(append ? state.auditEvents : [], page);
         state.auditEvents = merged.items;
@@ -4731,6 +5658,215 @@
         $("auditEmpty").hidden = state.auditEvents.length > 0;
         $("loadMoreAuditBtn").hidden = !state.auditCursor;
         $("auditEndStatus").textContent = state.auditEvents.length && !state.auditCursor ? "已加载全部" : "";
+    }
+
+    function applyUnifiedConversationRename(updated) {
+        if (!updated?.id) return;
+        if (state.selectedConversationId === updated.id) {
+            state.chatSource = updated;
+            if ($("chatConversationTitle")) {
+                $("chatConversationTitle").textContent = updated.title || "当前会话";
+                $("chatConversationTitle").title = updated.title || "当前会话";
+            }
+            setStatus($("chatFormStatus"), "会话标题已更新。", "success");
+        }
+    }
+
+    function handleUnifiedConversationDeleted(deletedId) {
+        if (!deletedId) return;
+        if (state.selectedConversationId === deletedId) {
+            state.chatMessages = [];
+            openUnifiedDraft(null).then(() => {
+                setStatus($("chatFormStatus"), "当前会话已删除，已切换至新会话。", "neutral");
+            }).catch((error) => setStatus($("chatFormStatus"), error.message, "error"));
+        }
+    }
+
+    function findPrecedingUserPrompt(assistantMessage) {
+        const list = Array.isArray(state.chatMessages) ? state.chatMessages : [];
+        const index = list.findIndex((item) => item && (
+            (assistantMessage.id && item.id === assistantMessage.id)
+            || (assistantMessage.sequence !== undefined && item.sequence === assistantMessage.sequence)
+            || item === assistantMessage
+        ));
+        if (index <= 0) return "";
+        for (let i = index - 1; i >= 0; i -= 1) {
+            if (list[i]?.role === "USER") {
+                return chatMessageText(list[i]).trim();
+            }
+        }
+        return "";
+    }
+
+    function createRegenerateButton(message) {
+        const prompt = findPrecedingUserPrompt(message);
+        if (!prompt) return null;
+        const button = element("button", {className: "button ghost compact", type: "button", text: "重新生成"});
+        button.addEventListener("click", () => {
+            if (state.chatBusy || state.pendingApprovals.size) {
+                setStatus($("chatFormStatus"), "当前会话正在运行或有待审批项，暂不能重新生成。", "error");
+                return;
+            }
+            const input = $("chatInput");
+            if (!input || input.disabled) return;
+            input.value = prompt;
+            input.dispatchEvent(new Event("input", {bubbles: true}));
+            sendChatMessage();
+        });
+        return button;
+    }
+
+    function createEditResendButton(message) {
+        const prompt = chatMessageText(message).trim();
+        const button = element("button", {className: "button ghost compact", type: "button", text: "编辑重发"});
+        button.addEventListener("click", () => {
+            const input = $("chatInput");
+            if (!input) return;
+            input.value = prompt;
+            input.dispatchEvent(new Event("input", {bubbles: true}));
+            input.focus();
+            input.scrollIntoView({block: "nearest"});
+            setStatus($("chatFormStatus"), "已将历史消息填入输入框，修改后点击发送即可重新发起。", "neutral");
+        });
+        return button;
+    }
+
+    function downloadTextFile(filename, content, mimeType) {
+        const blob = new Blob([content], {type: mimeType});
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        document.body.append(link);
+        try {
+            link.click();
+        } finally {
+            link.remove();
+            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+    }
+
+    function exportCurrentConversationMarkdown() {
+        const messages = Array.isArray(state.chatMessages) ? state.chatMessages : [];
+        if (!messages.length) {
+            setStatus($("chatFormStatus"), "当前会话尚无可导出的消息。", "neutral");
+            return;
+        }
+        const title = $("chatConversationTitle")?.textContent?.trim() || "会话记录";
+        const scopeLabel = $("chatCurrentAgent")?.textContent?.trim() || "";
+        const markdown = core.formatConversationMarkdown({
+            title,
+            scopeLabel,
+            exportedAt: core.formatDateTime(new Date().toISOString()),
+            messages
+        });
+        const safeName = title.replace(/[\\/:*?"<>|]+/g, "_").slice(0, 60) || "conversation";
+        downloadTextFile(`${safeName}.md`, markdown, "text/markdown;charset=utf-8");
+        setStatus($("chatFormStatus"), `已导出 Markdown 文件：${safeName}.md`, "success");
+    }
+
+    function formatModelConnectivitySummary(result) {
+        if (!result || typeof result !== "object") {
+            return {tone: "error", message: "连通性测试未返回有效结果。"};
+        }
+        const base = String(result.message || (result.reachable ? "模型服务连接正常。" : "模型服务连接失败。")).trim();
+        const diagnostics = [];
+        if (!result.reachable && result.errorCode) diagnostics.push(`错误码：${result.errorCode}`);
+        if (!result.reachable && result.errorId) diagnostics.push(`错误编号：${result.errorId}`);
+        const message = diagnostics.length ? `${base}（${diagnostics.join("，")}）` : base;
+        const tone = result.reachable
+            ? (result.status === "CONNECTED" ? "success" : "neutral")
+            : "error";
+        return {tone, message};
+    }
+
+    async function testFormModelConfigConnection() {
+        const providerType = $("modelConfigProviderType")?.value;
+        const baseUrl = $("modelConfigBaseUrl")?.value?.trim();
+        const modelName = $("modelConfigModelName")?.value?.trim() || "";
+        const apiKey = $("modelConfigApiKey")?.value || "";
+        const canUseSavedCredential = modelCatalogCanUseSavedCredential() && !apiKey.trim();
+        const statusTarget = $("modelConnectivityStatus") || $("modelCatalogStatus");
+        if (!providerType || !baseUrl || (!apiKey.trim() && !canUseSavedCredential)) {
+            setStatus(statusTarget, "请先填写 Provider、服务地址和 API Key；仅未改动地址的已保存配置可使用原凭据测试。", "error");
+            updateDiscoverModelCatalogButton();
+            return;
+        }
+        const path = canUseSavedCredential
+            ? `/api/model-configs/${encodeURIComponent(state.editingModelConfigId)}/test-connection`
+            : "/api/model-configs/test-connection";
+        const options = canUseSavedCredential ? {method: "POST"} : {
+            method: "POST",
+            body: JSON.stringify({providerType, baseUrl, modelName, apiKey})
+        };
+        try {
+            await withSubmitState($("testModelConfigBtn"), async () => {
+                setStatus(statusTarget, "正在测试模型服务连通性…", "neutral");
+                const result = await api.request(path, options);
+                const formatted = formatModelConnectivitySummary(result);
+                setStatus(statusTarget, formatted.message, formatted.tone);
+            });
+        } catch (error) {
+            setStatus(statusTarget, error.message, "error");
+        } finally {
+            updateDiscoverModelCatalogButton();
+        }
+    }
+
+    async function testSavedModelConfigConnection(config, button) {
+        if (!config?.id) return;
+        const statusTarget = $("modelConnectivityStatus") || $("modelConfigFormStatus") || $("globalStatus");
+        try {
+            await withSubmitState(button, async () => {
+                setStatus(statusTarget, `正在测试“${config.displayName || config.id}”连通性…`, "neutral");
+                const result = await api.request(
+                    `/api/model-configs/${encodeURIComponent(config.id)}/test-connection`,
+                    {method: "POST"}
+                );
+                const formatted = formatModelConnectivitySummary(result);
+                setStatus(statusTarget, formatted.message, formatted.tone);
+            });
+        } catch (error) {
+            setStatus(statusTarget, error.message, "error");
+        }
+    }
+
+    function exportAuditEvents(format) {
+        const events = Array.isArray(state.auditEvents) ? state.auditEvents : [];
+        if (!events.length) {
+            setStatus($("globalStatus"), "当前筛选结果为空，暂无可导出的审计日志。", "neutral");
+            return;
+        }
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+        if (format === "json") {
+            downloadTextFile(
+                `cm-agent-audit-${stamp}.json`,
+                JSON.stringify(events, null, 2),
+                "application/json;charset=utf-8"
+            );
+            setStatus($("globalStatus"), `已导出 ${events.length} 条审计事件（JSON）。`, "success");
+            return;
+        }
+        downloadTextFile(
+            `cm-agent-audit-${stamp}.csv`,
+            core.exportAuditToCsv(events),
+            "text/csv;charset=utf-8"
+        );
+        setStatus($("globalStatus"), `已导出 ${events.length} 条审计事件（CSV）。`, "success");
+    }
+
+    function resetAuditFilters() {
+        for (const id of ["auditFilterStatus", "auditFilterEventType", "auditFilterPrincipal", "auditFilterQuery", "auditFilterFrom", "auditFilterTo"]) {
+            if ($(id)) $(id).value = "";
+        }
+        loadAudit({append: false}).catch((error) => setStatus($("globalStatus"), error.message, "error"));
+    }
+
+    function resetRunFilters() {
+        for (const id of ["runFilterStatus", "runFilterQuery"]) {
+            if ($(id)) $(id).value = "";
+        }
+        loadRuns({append: false}).catch((error) => setStatus($("runFormStatus"), error.message, "error"));
     }
 
     function statusBadge(status) {
@@ -4813,12 +5949,18 @@
         });
         bind("loginForm", "submit", (event) => { event.preventDefault(); login(); });
         bind("logoutBtn", "click", () => logout());
+        bind("v3SidebarLogout", "click", () => logout());
         bind("agentForm", "submit", (event) => { event.preventDefault(); createAgent(); });
         bind("startAgentCreateBtn", "click", startAgentCreate);
         bind("cancelAgentEditBtn", "click", resetAgentForm);
         bind("modelConfigForm", "submit", (event) => { event.preventDefault(); submitModelConfig(); });
+        bind("startModelConfigCreateBtn", "click", () => {
+            resetModelConfigForm();
+            $("modelConfigDisplayName")?.focus();
+        });
         bind("cancelModelConfigEditBtn", "click", resetModelConfigForm);
         bind("discoverModelNamesBtn", "click", discoverModelCatalog);
+        bind("testModelConfigBtn", "click", testFormModelConfigConnection);
         bind("modelConfigProviderType", "change", updateDiscoverModelCatalogButton);
         bind("modelConfigBaseUrl", "input", updateDiscoverModelCatalogButton);
         bind("modelConfigApiKey", "input", updateDiscoverModelCatalogButton);
@@ -4833,10 +5975,36 @@
         bind("toolType", "change", toggleHttpConfigFields);
         bind("refreshAgentsBtn", "click", () => loadAgents().catch((error) => setStatus($("globalStatus"), error.message, "error")));
         bind("refreshModelConfigsBtn", "click", () => loadModelConfigs().catch((error) => setStatus($("globalStatus"), error.message, "error")));
-        bind("refreshToolsBtn", "click", () => Promise.all([loadTools(), loadLocalExamples(undefined, true)])
-            .catch((error) => setStatus($("globalStatus"), error.message, "error")));
+        bind("refreshToolsBtn", "click", async () => {
+            const session = sessionEpoch.capture();
+            state.toolsLoadError = "";
+            state.localExamplesLoadError = "";
+            const [toolsResult] = await Promise.allSettled([
+                loadTools(undefined, session),
+                loadLocalExamples(undefined, false, session)
+            ]);
+            if (!sessionEpoch.isCurrent(session)) return;
+            if (toolsResult.status === "rejected") {
+                state.tools = [];
+                state.selectedToolId = "";
+                state.toolsLoadError = toolsResult.reason?.message || "加载失败";
+                renderTools();
+                updateToolOptions();
+                updateDebugToolOptions();
+            }
+            const warning = formatPartialLoadFailures([
+                ["工具列表", state.toolsLoadError],
+                ["内置示例目录", state.localExamplesLoadError]
+            ]);
+            setStatus($("globalStatus"), warning, warning ? "error" : "neutral");
+        });
         bind("refreshRunsBtn", "click", () => loadRuns({append: false}).catch((error) => setStatus($("runFormStatus"), error.message, "error")));
         bind("loadMoreRunsBtn", "click", () => loadRuns({append: true}).catch((error) => setStatus($("runFormStatus"), error.message, "error")));
+        bind("runFilterForm", "submit", (event) => {
+            event.preventDefault();
+            loadRuns({append: false}).catch((error) => setStatus($("runFormStatus"), error.message, "error"));
+        });
+        bind("runFilterResetBtn", "click", resetRunFilters);
         bind("runAgentSelect", "change", () => {
             const agentId = $("runAgentSelect").value;
             state.selectedConversationId = "";
@@ -4862,6 +6030,15 @@
         bind("chatAgentSelect", "change", () => {
             const agentId = $("chatAgentSelect").value;
             state.selectedAgentId = agentId;
+            if (unifiedChat()) {
+                // Agent 选择只作用于下一轮，活动 Run、审批和消息仍用当前会话键。
+                state.unifiedNavigation?.rememberAgent(agentId);
+                updateChatSendAvailability();
+                if (chatUsesWorkspace() && !state.selectedConversationId && agentId) {
+                    void workspaceChoice.load(agentId, "");
+                }
+                return;
+            }
             state.selectedConversationId = "";
             chatUx.activate();
             if ($("chatConversationSearch")) $("chatConversationSearch").value = "";
@@ -4885,8 +6062,16 @@
             .catch((error) => setStatus($("chatFormStatus"), error.message, "error")));
         bind("newChatConversationTopBtn", "click", () => createChatConversation()
             .catch((error) => setStatus($("chatFormStatus"), error.message, "error")));
+        bind("chatExportMarkdownBtn", "click", exportCurrentConversationMarkdown);
         bind("refreshAuditBtn", "click", () => loadAudit({append: false}).catch((error) => setStatus($("globalStatus"), error.message, "error")));
         bind("loadMoreAuditBtn", "click", () => loadAudit({append: true}).catch((error) => setStatus($("globalStatus"), error.message, "error")));
+        bind("auditFilterForm", "submit", (event) => {
+            event.preventDefault();
+            loadAudit({append: false}).catch((error) => setStatus($("globalStatus"), error.message, "error"));
+        });
+        bind("auditFilterResetBtn", "click", resetAuditFilters);
+        bind("exportAuditCsvBtn", "click", () => exportAuditEvents("csv"));
+        bind("exportAuditJsonBtn", "click", () => exportAuditEvents("json"));
         bind("refreshLocalClientDevicesBtn", "click", () => loadLocalClientDevices()
             .catch((error) => setStatus($("globalStatus"), error.message, "error")));
         bind("localClientPairForm", "submit", (event) => {
@@ -4934,7 +6119,7 @@
         }
         if (!pageIdForPath(target.pathname)) return;
         event.preventDefault();
-        loadMultiPage(target.pathname).catch(reportPageNavigationError);
+        loadMultiPage(`${target.pathname}${target.search}${target.hash}`).catch(reportPageNavigationError);
     }
 
     function handleMultiPageHistory() {
@@ -4944,24 +6129,28 @@
             window.location.reload();
             return;
         }
-        loadMultiPage(targetPath, {updateHistory: false})
+        loadMultiPage(`${targetPath}${window.location.search}${window.location.hash}`, {updateHistory: false})
             .catch(() => window.location.reload());
     }
 
-    async function initializeMultiPage() {
+    async function initializeMultiPage(workspaceTarget) {
         if (currentPage === "login") {
             return;
         }
+        const initSession = sessionEpoch.capture();
         try {
             if (!state.currentUser) {
                 state.currentUser = await api.request("/api/auth/me");
+                if (!sessionEpoch.isCurrent(initSession)) return;
             }
-            $("currentUser").textContent = state.currentUser?.displayName
-                || state.currentUser?.principalId
-                || "当前用户";
-            await loadInitialData();
+            const name = state.currentUser?.displayName || state.currentUser?.principalId || "当前用户";
+            if ($("currentUser")) $("currentUser").textContent = name;
+            if ($("v3SidebarAccountName")) $("v3SidebarAccountName").textContent = name;
+            await loadInitialData(initSession, workspaceTarget);
         } catch (error) {
-            if (state.token) setStatus($("globalStatus"), error.message, "error");
+            // 刷新后 Cookie 模式没有内存 state.token；只要当前会话代际未被 401 注销，就需提示初始化异常。
+            if (!sessionEpoch.isCurrent(initSession)) return;
+            setStatus($("globalStatus"), error.message, "error");
         }
     }
 

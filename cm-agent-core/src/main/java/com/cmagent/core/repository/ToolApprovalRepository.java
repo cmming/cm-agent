@@ -75,6 +75,19 @@ public interface ToolApprovalRepository {
     List<ToolApprovalRequest> listHistory(
             UUID tenantId, UUID agentId, UUID conversationId, ToolApprovalHistoryPageRequest page);
 
+    /**
+     * 按原会话汇总各轮已处理的审批。调用方须先校验原会话并复核每条审批对应的可信 Run。
+     *
+     * @param tenantId 认证租户
+     * @param conversationId 已核验的原会话编号
+     * @param page 已决定时间和审批编号的稳定分页条件
+     * @return 无副作用的已处理审批页
+     */
+    default List<ToolApprovalRequest> listHistoryByConversation(UUID tenantId, UUID conversationId,
+            ToolApprovalHistoryPageRequest page) {
+        throw new UnsupportedOperationException("当前仓储不支持原会话审批历史");
+    }
+
     /** 判断当前会话是否存在未过期 PENDING 请求，用于阻止并发发送新消息。 */
     boolean hasPending(UUID tenantId, UUID agentId, UUID conversationId, Instant now);
 

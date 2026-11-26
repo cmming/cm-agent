@@ -21,6 +21,15 @@ public final class WorkspaceImportAccess {
     void configureProjects(org.springframework.beans.factory.ObjectProvider<LocalProjectResourceAccess> provider) { projects = provider.getIfAvailable(); }
     /** 协议 5 必须走设备项目的来源/主体闸门；功能关闭时拒绝，不能回退导入资料可见性。 */
     private ClientProjectRunService clientProjects;
+    /** 空 Agent 只用于项目原生来源，必须依靠各自持久绑定解析项目。 */
+    private org.springframework.beans.factory.ObjectProvider<com.cmagent.core.repository.LocalProjectBindingRepository> localBindings;
+    private org.springframework.beans.factory.ObjectProvider<com.cmagent.core.repository.ClientProjectBindingRepository> clientBindings;
+    @org.springframework.beans.factory.annotation.Autowired
+    void configureNativeBindings(org.springframework.beans.factory.ObjectProvider<com.cmagent.core.repository.LocalProjectBindingRepository> local,
+            org.springframework.beans.factory.ObjectProvider<com.cmagent.core.repository.ClientProjectBindingRepository> client) {
+        localBindings = local;
+        clientBindings = client;
+    }
     @org.springframework.beans.factory.annotation.Autowired
     void configureClientProjects(org.springframework.beans.factory.ObjectProvider<ClientProjectRunService> provider) {
         clientProjects = provider.getIfAvailable();
@@ -65,8 +74,29 @@ public final class WorkspaceImportAccess {
     }
     /** 审批等独立服务入口须自己核对，不能依赖某一个Controller曾经做过校验。 */
     public void conversation(PrincipalRef principal, UUID agent, UUID id) {
-        var value = conversations.findByTenantAndAgentAndId(principal.tenantId(), agent, id).orElse(null);
+        var value = agent == null ? nativeConversation(principal, id)
+                : conversations.findByTenantAndAgentAndId(principal.tenantId(), agent, id).orElse(null);
         if (value == null) denied(principal, id); else conversation(principal, value);
+    }
+
+    /** 对跨 Agent 的审批先核对 Run 和原会话，再按持久来源授权，路由 Agent 仅标识实际执行者。 */
+    void conversationRun(PrincipalRef principal, UUID agent, UUID conversationId, UUID runId) {
+        var source = conversations.findByRun(principal.tenantId(), runId).orElse(null);
+        if (source == null || !source.id().equals(conversationId)) {
+            denied(principal, conversationId);
+            return;
+        }
+        conversation(principal, source);
+        run(principal, agent, runId);
+    }
+
+    /** 老审批继续使用原路径校验。两者 Agent 不同的审批必须有消息指向同一个 Run 的持久证据。 */
+    void approvalConversation(PrincipalRef principal, UUID agent, UUID conversationId, UUID runId) {
+        if (agent != null && conversations.findByTenantAndAgentAndId(principal.tenantId(), agent, conversationId).isEmpty()) {
+            conversationRun(principal, agent, conversationId, runId);
+        } else {
+            conversation(principal, agent, conversationId);
+        }
     }
     /** 同时校验固定Run来源及派生会话，避免通过运行详情/技能记录入口旁路。 */
     public void run(PrincipalRef principal, RunRecord value) {
@@ -99,8 +129,50 @@ public final class WorkspaceImportAccess {
     }
     /** @return 不含正文的可信运行；越界与缺失均采用相同拒绝合同 */
     public RunRecord run(PrincipalRef principal, UUID agent, UUID id) {
-        var value = runs.findByTenantAndAgentAndId(principal.tenantId(), agent, id).orElse(null);
+        var value = agent == null ? nativeRun(principal, id)
+                : runs.findByTenantAndAgentAndId(principal.tenantId(), agent, id).orElse(null);
         if (value == null) denied(principal, id); else run(principal, value); return value;
+    }
+
+    private Conversation nativeConversation(PrincipalRef principal, UUID id) {
+        var local = localBindings == null ? null : localBindings.getIfAvailable();
+        var client = clientBindings == null ? null : clientBindings.getIfAvailable();
+        var a = local == null ? null : local.conversation(principal.tenantId(), principal.principalId(), id).orElse(null);
+        var b = client == null ? null : client.conversation(principal.tenantId(), principal.principalId(), id).orElse(null);
+        if ((a == null) == (b == null)) return null;
+        if (a != null && a.agentId() == null) return conversations.findProjectConversation(principal.tenantId(),
+                principal.principalId(), com.cmagent.core.domain.ChatSourceKind.LOCAL_PROJECT, a.projectId(), id).orElse(null);
+        if (b != null && b.agentId() == null) return conversations.findProjectConversation(principal.tenantId(),
+                principal.principalId(), com.cmagent.core.domain.ChatSourceKind.CLIENT_PROJECT, b.projectId(), id).orElse(null);
+        return null;
+    }
+
+    RunRecord nativeRun(PrincipalRef principal, UUID id) {
+        return nativeRun(principal, id, null);
+    }
+
+    /** 审批必须同时指向当前主体的项目运行及其原会话；按运行查到项目并不足以证明审批归属。 */
+    void verifyNativeApproval(PrincipalRef principal, ToolApprovalRequest approval) {
+        RunRecord value = approval.tenantId().equals(principal.tenantId())
+                && approval.requestedBy().equals(principal.principalId())
+                && approval.scope() == ToolApprovalScope.CONVERSATION
+                ? nativeRun(principal, approval.runId(), approval.conversationId()) : null;
+        if (value == null) denied(principal, approval.id());
+        else run(principal, value);
+    }
+
+    /** 系统收口也核对原会话；主体来自审批记录，只用于定位持久绑定。 */
+    RunRecord nativeRun(PrincipalRef principal, UUID id, UUID conversationId) {
+        var local = localBindings == null ? null : localBindings.getIfAvailable();
+        var client = clientBindings == null ? null : clientBindings.getIfAvailable();
+        var a = local == null ? null : local.run(principal.tenantId(), principal.principalId(), id).orElse(null);
+        var b = client == null ? null : client.run(principal.tenantId(), principal.principalId(), id).orElse(null);
+        if ((a == null) == (b == null)) return null;
+        if (a != null && a.agentId() == null && (conversationId == null || conversationId.equals(a.conversationId()))) return runs.findProjectRun(principal.tenantId(), principal.principalId(),
+                com.cmagent.core.domain.ChatSourceKind.LOCAL_PROJECT, a.projectId(), id).orElse(null);
+        if (b != null && b.agentId() == null && (conversationId == null || conversationId.equals(b.conversationId()))) return runs.findProjectRun(principal.tenantId(), principal.principalId(),
+                com.cmagent.core.domain.ChatSourceKind.CLIENT_PROJECT, b.projectId(), id).orElse(null);
+        return null;
     }
     private void denied(PrincipalRef principal, UUID id) {
         String errorId = UUID.randomUUID().toString();

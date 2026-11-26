@@ -57,19 +57,85 @@ public class InMemoryConversationStore implements ConversationRepository, Conver
         this.workspaceSelections=Objects.requireNonNull(workspaceSelections);this.workspaceRuns=workspaceRuns;
     }
     @Override public List<Conversation> listVisible(UUID tenantId, UUID agentId, String principalId, ConversationPageRequest pageRequest) {
+        return listIndependent(tenantId, Objects.requireNonNull(agentId), principalId, pageRequest);
+    }
+
+    /** 使用与 JDBC 相同的可见范围和稳定排序。 */
+    @Override public List<Conversation> listStandalone(UUID tenantId, String principalId, ConversationPageRequest pageRequest) {
+        return listIndependent(tenantId, null, principalId, pageRequest);
+    }
+
+    /** 在可见独立会话内按标题与已脱敏消息文本执行关键字搜索，排除已软删除会话。 */
+    @Override
+    public List<Conversation> searchStandalone(UUID tenantId, String principalId, String query, int limit) {
+        Objects.requireNonNull(tenantId, "tenantId 不能为空");
+        Objects.requireNonNull(principalId, "principalId 不能为空");
+        if (query == null || query.isBlank() || query.trim().length() > 200) {
+            throw new IllegalArgumentException("搜索关键词长度必须为 1 到 200");
+        }
+        if (limit < 1 || limit > 100) {
+            throw new IllegalArgumentException("limit 必须在 1 到 100 之间");
+        }
+        String lowered = query.trim().toLowerCase(java.util.Locale.ROOT);
+        List<Conversation> visible = listIndependentCandidates(tenantId, null, principalId);
+        return visible.stream()
+                .filter(c -> matchesKeyword(c, lowered))
+                .sorted(Comparator.comparing(Conversation::updatedAt).reversed()
+                        .thenComparing(c -> c.id().toString(), Comparator.reverseOrder()))
+                .limit(limit)
+                .toList();
+    }
+
+    /** 软删除会话：后续列表、搜索、打开与消息读写均不再可见，仍保留 Run 反向归属记录。 */
+    @Override
+    public boolean softDelete(UUID tenantId, UUID conversationId, Instant deletedAt) {
+        Objects.requireNonNull(tenantId, "tenantId 不能为空");
+        Objects.requireNonNull(conversationId, "conversationId 不能为空");
+        Objects.requireNonNull(deletedAt, "deletedAt 不能为空");
+        synchronized (lock(conversationId)) {
+            Conversation existing = conversations.get(conversationId);
+            if (existing == null || !tenantId.equals(existing.tenantId()) || deletedConversations.contains(conversationId)) {
+                return false;
+            }
+            return deletedConversations.add(conversationId);
+        }
+    }
+
+    private List<Conversation> listIndependent(UUID tenantId, UUID agentId, String principalId, ConversationPageRequest pageRequest) {
+        return listIndependentCandidates(tenantId, agentId, principalId).stream()
+                .filter(c -> isBefore(c, pageRequest))
+                .sorted(Comparator.comparing(Conversation::updatedAt).reversed().thenComparing(c -> c.id().toString(), Comparator.reverseOrder()))
+                .limit(pageRequest.limit()).toList();
+    }
+
+    private List<Conversation> listIndependentCandidates(UUID tenantId, UUID agentId, String principalId) {
         if (workspaceSelections == null) throw new UnsupportedOperationException("当前内存仓储未装配导入可见分页");
-        if (workspaceRuns==null)throw new UnsupportedOperationException("当前内存仓储未装配导入来源见证过滤");
+        if (workspaceRuns == null) throw new UnsupportedOperationException("当前内存仓储未装配导入来源见证过滤");
         final List<Conversation> visibleHeads;
         synchronized (this) {
             // 复制会话与头见证的同一视图后退出监视器，避免跨调用Run仓储形成C→R/R→C反锁。
-            visibleHeads = conversations.values().stream().filter(c -> tenantId.equals(c.tenantId()) && agentId.equals(c.agentId()))
-                    .filter(c -> workspaceProtocol(tenantId, agentId, c.id()) == 0 || principalId.equals(c.createdBy())).toList();
+            visibleHeads = conversations.values().stream()
+                    .filter(c -> !deletedConversations.contains(c.id()) && tenantId.equals(c.tenantId())
+                            && c.agentId() != null && (agentId == null || agentId.equals(c.agentId())))
+                    .filter(c -> workspaceProtocol(tenantId, c.agentId(), c.id()) == 0 || principalId.equals(c.createdBy())).toList();
         }
-        var sourceRuns=workspaceRuns.get();
+        var sourceRuns = workspaceRuns.get();
         return visibleHeads.stream()
-                .filter(c -> workspaceSelections.visibleConversation(c, principalId) && sourceRuns.visibleConversationFromWorkspace(c,principalId)).filter(c -> isBefore(c, pageRequest))
-                .sorted(Comparator.comparing(Conversation::updatedAt).reversed().thenComparing(c -> c.id().toString(), Comparator.reverseOrder()))
-                .limit(pageRequest.limit()).toList();
+                .filter(c -> workspaceSelections.visibleConversation(c, principalId)
+                        && sourceRuns.visibleConversationFromWorkspace(c, principalId))
+                .toList();
+    }
+
+    private boolean matchesKeyword(Conversation conversation, String lowered) {
+        if (conversation.title() != null && conversation.title().toLowerCase(java.util.Locale.ROOT).contains(lowered)) {
+            return true;
+        }
+        synchronized (lock(conversation.id())) {
+            return messages.getOrDefault(conversation.id(), List.of()).stream().anyMatch(msg ->
+                    msg.contentBlocks().stream().anyMatch(block ->
+                            (block.text() != null && block.text().toLowerCase(java.util.Locale.ROOT).contains(lowered))
+                                    || (block.toolName() != null && block.toolName().toLowerCase(java.util.Locale.ROOT).contains(lowered))));
+        }
     }
     /** 在会话自身锁内检查关联消息，运行文件仍须另外验证 Run 创建者。 */
     @Override
@@ -84,6 +150,7 @@ public class InMemoryConversationStore implements ConversationRepository, Conver
         return Optional.empty();
     }
     private final ConcurrentHashMap<UUID, Conversation> conversations = new ConcurrentHashMap<>();
+    private final java.util.Set<UUID> deletedConversations = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<UUID, List<ConversationMessage>> messages = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, Object> conversationLocks = new ConcurrentHashMap<>();
 
@@ -111,6 +178,9 @@ public class InMemoryConversationStore implements ConversationRepository, Conver
     @Override
     public Optional<Conversation> findByTenantAndAgentAndId(
             UUID tenantId, UUID agentId, UUID conversationId) {
+        if (deletedConversations.contains(conversationId)) {
+            return Optional.empty();
+        }
         Conversation conversation = conversations.get(conversationId);
         if (conversation == null || !tenantId.equals(conversation.tenantId())
                 || !agentId.equals(conversation.agentId())) {
@@ -119,11 +189,21 @@ public class InMemoryConversationStore implements ConversationRepository, Conver
         return Optional.of(conversation);
     }
 
+    /** 候选会话的权限检查统一留给上层，并始终隔离租户。 */
+    @Override
+    public Optional<Conversation> findByTenantAndId(UUID tenantId, UUID conversationId) {
+        if (deletedConversations.contains(conversationId)) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(conversations.get(conversationId)).filter(value -> tenantId.equals(value.tenantId()));
+    }
+
     @Override
     public List<Conversation> listByTenantAndAgent(
             UUID tenantId, UUID agentId, ConversationPageRequest pageRequest) {
         return conversations.values().stream()
-                .filter(item -> tenantId.equals(item.tenantId()) && agentId.equals(item.agentId()))
+                .filter(item -> !deletedConversations.contains(item.id())
+                        && tenantId.equals(item.tenantId()) && agentId.equals(item.agentId()))
                 .filter(item -> isBefore(item, pageRequest))
                 .sorted(Comparator.comparing(Conversation::updatedAt).reversed()
                         .thenComparing(Conversation::id, Comparator.reverseOrder()))
@@ -139,12 +219,12 @@ public class InMemoryConversationStore implements ConversationRepository, Conver
         Object lock = lock(conversationId);
         synchronized (lock) {
             Conversation existing = conversations.get(conversationId);
-            if (existing == null || !tenantId.equals(existing.tenantId())) {
+            if (existing == null || deletedConversations.contains(conversationId) || !tenantId.equals(existing.tenantId())) {
                 throw new NoSuchElementException("会话不存在");
             }
             Conversation touched = new Conversation(
                     existing.id(), existing.tenantId(), existing.agentId(), title, existing.createdBy(),
-                    existing.createdAt(), updatedAt);
+                    existing.createdAt(), updatedAt, existing.sourceKind(), existing.projectId());
             conversations.put(conversationId, touched);
             return touched;
         }
@@ -161,7 +241,8 @@ public class InMemoryConversationStore implements ConversationRepository, Conver
         Object lock = lock(draft.conversationId());
         synchronized (lock) {
             Conversation conversation = conversations.get(draft.conversationId());
-            if (conversation == null || !tenantId.equals(conversation.tenantId())) {
+            if (conversation == null || deletedConversations.contains(draft.conversationId())
+                    || !tenantId.equals(conversation.tenantId())) {
                 throw new NoSuchElementException("会话不存在");
             }
             List<ConversationMessage> conversationMessages = messages.get(draft.conversationId());
@@ -172,7 +253,8 @@ public class InMemoryConversationStore implements ConversationRepository, Conver
             conversationMessages.add(message);
             conversations.put(conversation.id(), new Conversation(
                     conversation.id(), conversation.tenantId(), conversation.agentId(), conversation.title(),
-                    conversation.createdBy(), conversation.createdAt(), draft.createdAt()));
+                    conversation.createdBy(), conversation.createdAt(), draft.createdAt(),
+                    conversation.sourceKind(), conversation.projectId()));
             return message;
         }
     }
@@ -225,7 +307,8 @@ public class InMemoryConversationStore implements ConversationRepository, Conver
 
     private Conversation requireConversation(UUID tenantId, UUID conversationId) {
         Conversation conversation = conversations.get(conversationId);
-        if (conversation == null || !tenantId.equals(conversation.tenantId())) {
+        if (conversation == null || deletedConversations.contains(conversationId)
+                || !tenantId.equals(conversation.tenantId())) {
             throw new NoSuchElementException("会话不存在");
         }
         return conversation;

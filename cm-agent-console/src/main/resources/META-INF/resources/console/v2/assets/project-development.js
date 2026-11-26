@@ -72,7 +72,8 @@
         }
         target.append(details);
     }
-    function create({request, stream, randomId, document, isCurrent, showConversation = () => {}, host = globalThis}) {
+    function create({request, stream, randomId, document, isCurrent, showConversation = () => {}, onConversationsChanged = () => {}, host = globalThis}) {
+        const projectChat = document.body?.dataset.consoleVersion === "v3";
         let revision = 0, project = null, conversation = null, capabilities = {}, active = true, sendBusy = false, sendUnknown = false, approvalPending = true;
         let messageCursor = null, messages = [], approvalRevision = 0, messageRevision = 0, historyCursor = null, historyRevision = 0, operationsRevision = 0;
         const commands = new Map(), lockedApprovals = new Set(), resolveLocks = new Map();
@@ -80,7 +81,7 @@
         const archived = () => project?.state === "ARCHIVED";
         const knownRuns = new Set(), pendingRuns = new Set(), stoppedRuns = new Set();
         let currentRun = null, runKnown = false, pollTimer = null, pollCount = 0, pollFailures = 0, refreshInFlight = null, commandOutputCursor = 0;
-        let creationIntent = null, liveReply = null, nextMode = "ASK_ON_RISK";
+        let creationIntent = null, liveReply = null, nextMode = "ASK_ON_RISK", conversationItems = [], modelConfiguration = null;
         const activeRun = value => ["RUNNING", "WAITING_APPROVAL", "CANCELLING"].includes(value?.status);
         function renderAuthorizationHelp() {
             const select = $("projectAuthorizationMode"), mode = select?.value;
@@ -167,7 +168,9 @@
             }
         }
         const button = (label, action) => { const element = node("button", label, "button ghost compact"); element.type = "button"; element.addEventListener("click", action); return element; };
-        const base = () => `/api/agents/${encodeURIComponent(conversation.agentId)}/conversations/${encodeURIComponent(conversation.id)}`;
+        const conversationsBase = () => `/api/projects/${encodeURIComponent(project.id)}/${projectChat ? "chat/" : ""}conversations`;
+        const base = () => projectChat ? `${conversationsBase()}/${encodeURIComponent(conversation.id)}`
+            : `/api/agents/${encodeURIComponent(conversation.agentId)}/conversations/${encodeURIComponent(conversation.id)}`;
         const operationBase = (run, operation, kind) => `/api/projects/${encodeURIComponent(project.id)}/runs/${encodeURIComponent(run)}/${kind}/${encodeURIComponent(operation)}`;
         function renderMessages() {
             const target = $("projectChatMessages"); target.replaceChildren();
@@ -391,7 +394,7 @@
                         const path = `/approvals/${encodeURIComponent(approval.approvalId)}/decision`;
                         const body = {expectedVersion: approval.version, decisions: approval.items.map(item => ({itemId: item.itemId, decision: choices.get(item.itemId)}))};
                         const result = stream ? await streamRun(`${path}/stream`, body, stamp)
-                            : await request(`/api/projects/${encodeURIComponent(project.id)}/conversations/${encodeURIComponent(conversation.id)}${path}`, {method: "POST", body: JSON.stringify(body)});
+                            : await request(projectChat ? `${base()}${path}` : `/api/projects/${encodeURIComponent(project.id)}/conversations/${encodeURIComponent(conversation.id)}${path}`, {method: "POST", body: JSON.stringify(body)});
                         if (!valid(stamp)) return;
                         lockedApprovals.delete(approval.approvalId);
                         const outcome = stream ? result.data : result;
@@ -490,25 +493,32 @@
             $("projectChatTitle").textContent = value.title || "项目会话"; $("projectChatBody").hidden = false;
             if ($("projectChatStageEmpty")) $("projectChatStageEmpty").hidden = true;
             renderConversationSelection(); showConversation();
+            onConversationsChanged(conversationItems, value.id);
+            if (projectChat) { try { host.sessionStorage?.setItem(`cm-agent-project-conversation:${project.id}`, value.id); } catch {} }
             $("projectApprovalItems").replaceChildren(); $("projectCommandResults").replaceChildren(); renderMessages(); status(""); await refresh();
         }
         async function createBoundConversation(agentId) {
+            if (projectChat) {
+                creationIntent ||= {requestId: randomId ? randomId() : host.crypto.randomUUID()};
+                return request(conversationsBase(), {method: "POST", body: JSON.stringify(creationIntent)});
+            }
             if (stream && (!creationIntent || creationIntent.agentId !== agentId)) creationIntent = {agentId, requestId: randomId()};
-            return request(`/api/projects/${encodeURIComponent(project.id)}/conversations`, {method: "POST",
-                body: JSON.stringify(stream ? creationIntent : {agentId})});
+            return request(conversationsBase(), {method: "POST", body: JSON.stringify(stream ? creationIntent : {agentId})});
         }
         async function listConversations() {
             if (!active || !isCurrent()) return;
             const stamp = revision;
-            const list = await request(`/api/projects/${encodeURIComponent(project.id)}/conversations?limit=50`);
+            const list = await request(`${conversationsBase()}?limit=50`);
             if (!valid(stamp)) return;
+            conversationItems = list;
+            onConversationsChanged(list, conversation?.id || "");
             const target = $("projectConversationList"); target.replaceChildren();
             for (const item of list) {
                 const entry = button(item.title || "项目会话", () => selectConversation(item));
                 entry.setAttribute("data-conversation-id", item.id);
                 target.append(entry);
             }
-            if (!list.length) target.append(node("p", archived() ? "此归档项目没有会话历史。" : "还没有项目会话。选择已授权 Agent 后新建。", "field-help"));
+            if (!list.length) target.append(node("p", archived() ? "此归档项目没有会话历史。" : (projectChat ? "还没有项目会话。" : "还没有项目会话。选择已授权 Agent 后新建。"), "field-help"));
             renderConversationSelection();
             return list;
         }
@@ -516,8 +526,13 @@
             project = value; capabilities = flags; const stamp = revision;
             const region = $("projectDevelopment"); region.hidden = flags.conversations !== true;
             if (region.hidden) return;
-            for (const id of ["projectChatAgent", "projectNewConversation"]) { $(id).hidden = archived(); $(id).disabled = archived(); }
-            if ($("projectChatAgentLabel")) $("projectChatAgentLabel").hidden = archived();
+            if (projectChat && host.CmAgentV3ProjectModelConfiguration) {
+                modelConfiguration = host.CmAgentV3ProjectModelConfiguration.create({document, container: region, request,
+                    isCurrent: () => active && isCurrent(), project, kind: "local"});
+                void modelConfiguration.load();
+            }
+            for (const id of ["projectChatAgent", "projectNewConversation"]) { $(id).hidden = archived() || (projectChat && id === "projectChatAgent"); $(id).disabled = archived(); }
+            if ($("projectChatAgentLabel")) $("projectChatAgentLabel").hidden = archived() || projectChat;
             $("projectChatForm").hidden = archived(); $("projectChatInput").disabled = archived();
             if ($("projectAuthorizationMode")) $("projectAuthorizationMode").disabled = archived();
             $("projectAuthorizationMode")?.addEventListener("change", event => {
@@ -528,7 +543,7 @@
             $("projectChatSend").disabled = true;
             if (archived()) status("已归档项目仅供查看会话、审批历史和操作记录。");
             $("projectNewConversation").addEventListener("click", async () => {
-                const agentId = $("projectChatAgent").value; if (!valid(revision) || !agentId || archived() || sendBusy || liveReply) return;
+                const agentId = $("projectChatAgent").value; if (!valid(revision) || (!projectChat && !agentId) || archived() || sendBusy || liveReply) return;
                 const creationStamp = revision;
                 $("projectNewConversation").disabled = true;
                 try {
@@ -538,13 +553,13 @@
                     if (!valid(creationStamp)) return;
                     await selectConversation(result);
                     if (active && isCurrent()) {
-                        status(stream ? "项目会话已创建。" : "项目会话已创建，固定 project_* 工具已准备给所选 Agent。");
+                        status(projectChat || stream ? "项目会话已创建。" : "项目会话已创建，固定 project_* 工具已准备给所选 Agent。");
                         $("projectNewConversation").disabled = false;
                     }
                 } catch (error) {
                     if (valid(creationStamp)) {
                         status(stream ? error.message : `${error.message} 请刷新会话列表核对，不要重复新建。`, true);
-                        if (stream) $("projectNewConversation").disabled = false;
+                        if (stream || projectChat) $("projectNewConversation").disabled = false;
                     }
                 }
             });
@@ -573,7 +588,7 @@
                 try {
                     if (!conversation) {
                         const agentId = $("projectChatAgent").value;
-                        if (!agentId) throw new Error("请选择可用于项目聊天的 Agent。");
+                        if (!projectChat && !agentId) throw new Error("请选择可用于项目聊天的 Agent。");
                         const created = await createBoundConversation(agentId);
                         if (!valid(current)) return;
                         const choose = selectConversation(created);
@@ -586,7 +601,7 @@
                     }
                     submitted = true;
                     const body = {input, projectAuthorizationMode};
-                    const result = stream ? await streamRun("/messages/stream", {...body, projectId: project.id}, current,
+                    const result = stream ? await streamRun("/messages/stream", projectChat ? body : {...body, projectId: project.id}, current,
                         () => { if ($("projectChatInput").value.trim() === input) $("projectChatInput").value = ""; })
                         : await request(`${base()}/messages`, {method: "POST", body: JSON.stringify(body)});
                     if (!valid(current)) return;
@@ -604,31 +619,36 @@
             });
             try {
                 if (archived()) { await listConversations(); return; }
-                const agents = await request("/api/agents"); if (!valid(stamp)) return;
+                const agents = projectChat ? [] : await request("/api/agents"); if (!valid(stamp)) return;
                 const select = $("projectChatAgent"); select.replaceChildren();
                 for (const agent of agents.filter(item => item.enabled)) { const option = node("option", agent.name); option.value = agent.id; select.append(option); }
-                $("projectNewConversation").disabled = !select.children.length;
+                $("projectNewConversation").disabled = !projectChat && !select.children.length;
                 const conversationList = await listConversations();
-                if (stream && valid(stamp)) {
+                if ((stream || projectChat) && valid(stamp)) {
                     if (conversationList?.length) {
-                        await selectConversation(conversationList[0]);
+                        let remembered;
+                        if (projectChat) { try { remembered = host.sessionStorage?.getItem(`cm-agent-project-conversation:${project.id}`); } catch {} }
+                        await selectConversation(conversationList.find(item => item.id === remembered) || conversationList[0]);
                     } else {
                         $("projectChatTitle").textContent = "新项目会话"; $("projectChatBody").hidden = false;
                         if ($("projectChatStageEmpty")) $("projectChatStageEmpty").hidden = true;
                         runKnown = true; approvalPending = false; renderMessages(); renderRun();
-                        if (!select.children.length) { $("projectChatSend").disabled = true; status("请先配置可用的项目 Agent。"); }
+                        if (!projectChat && !select.children.length) { $("projectChatSend").disabled = true; status("请先配置可用的项目 Agent。"); }
                     }
                 }
             } catch (error) { if (valid(stamp)) status(error.message, true); }
         }
-        return {mount, referenceFile(value) {
+        return {mount, selectConversation(id) {
+            const item = conversationItems.find(entry => entry.id === id);
+            if (item) return selectConversation(item);
+        }, referenceFile(value) {
             if (!active || !isCurrent() || !conversation) throw new Error("请先选择或新建项目会话，再引用文件。");
             if (archived()) throw new Error("已归档项目仅供查看历史，不能引用本地文件。");
             if (sendBusy || sendUnknown) throw new Error("本轮结果尚未确认，请核对后再编辑引用。");
             const input = $("projectChatInput"), quote = fileReference(value);
             input.value = input.value ? `${input.value}\n\n${quote}` : quote; input.focus?.();
             status("文件路径和版本已加入输入框，尚未发送；文件变化时请刷新预览后重新引用。");
-        }, dispose() { clearPoll(); active = false; revision++; conversation = null; messages = []; commands.clear(); resolveLocks.clear(); knownRuns.clear(); pendingRuns.clear(); lockedApprovals.clear();
+        }, dispose() { clearPoll(); active = false; revision++; modelConfiguration?.dispose(); conversation = null; messages = []; commands.clear(); resolveLocks.clear(); knownRuns.clear(); pendingRuns.clear(); lockedApprovals.clear();
             for (const id of ["projectChatMessages", "projectApprovalItems", "projectCommandResults", "projectConversationList"]) $(id)?.replaceChildren();
             if ($("projectChatInput")) $("projectChatInput").value = "";
         }};

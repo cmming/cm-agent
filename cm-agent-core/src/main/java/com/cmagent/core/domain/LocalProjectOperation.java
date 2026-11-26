@@ -10,7 +10,7 @@ import java.util.UUID;
  * @param tenantId 可信租户
  * @param ownerId 原操作主体
  * @param projectId 固定项目
- * @param agentId 固定Agent
+ * @param agentId 历史绑定的智能体，原生项目来源为空
  * @param conversationId 固定会话
  * @param runId 固定Run
  * @param kind 文件变更或命令
@@ -42,7 +42,7 @@ public record LocalProjectOperation(UUID id, UUID tenantId, String ownerId, UUID
     }
     public LocalProjectOperation {
         Objects.requireNonNull(id); Objects.requireNonNull(tenantId); Objects.requireNonNull(projectId);
-        Objects.requireNonNull(agentId); Objects.requireNonNull(conversationId); Objects.requireNonNull(runId);
+        Objects.requireNonNull(conversationId); Objects.requireNonNull(runId);
         Objects.requireNonNull(kind); Objects.requireNonNull(state); Objects.requireNonNull(createdAt); Objects.requireNonNull(updatedAt);
         LocalProjectCiphertext.require(encryptedPayload, 4194304);
         if (ownerId == null || ownerId.isBlank() || ownerId.length() > 200

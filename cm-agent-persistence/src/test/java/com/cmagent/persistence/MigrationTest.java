@@ -63,6 +63,7 @@ class MigrationTest {
             "client_project_tasks",
             "client_project_conversations", "client_project_runs", "client_project_run_ownership", "client_project_task_fences",
             "client_project_run_fence_acknowledgements",
+            "project_chat_configurations",
             "skill_definitions",
             "skill_versions",
             "skill_resources",
@@ -148,16 +149,26 @@ class MigrationTest {
         assertThat(projectStage).isEqualTo(1);
         int localClientStage=CmAgentFlyway.configure(dataSource).target("27").load().migrate().migrationsExecuted;
         assertThat(localClientStage).isEqualTo(1);
-        int latestStage=CmAgentFlyway.configure(dataSource).load().migrate().migrationsExecuted;
-        // V28/V29 建立设备项目，V30/V31 增加尚未接线的运行归属和任务代次表。
-        assertThat(latestStage).isEqualTo(4);
+        int clientProjectStage = CmAgentFlyway.configure(dataSource).target("31").load().migrate().migrationsExecuted;
+        assertThat(clientProjectStage).isEqualTo(4);
+        int projectChatStage = CmAgentFlyway.configure(dataSource).target("34").load().migrate().migrationsExecuted;
+        assertThat(projectChatStage).isEqualTo(3);
+        int p1Stage = CmAgentFlyway.configure(dataSource).load().migrate().migrationsExecuted;
+        assertThat(p1Stage).isEqualTo(1);
+
+        // 升级前的 Agent 运行保留历史身份，项目来源只用于升级后显式创建的会话与 Run。
+        assertThat(jdbc.sql("SELECT agent_id, source_kind, project_id FROM runs WHERE id=:id")
+                .param("id", "90000000-0000-0000-0000-000000000004")
+                .query((row, index) -> java.util.Arrays.asList(
+                        row.getString("agent_id"), row.getString("source_kind"), row.getString("project_id")))
+                .single()).containsExactly("90000000-0000-0000-0000-000000000003", "AGENT", null);
 
         assertThat(firstStage).isEqualTo(12);
         assertThat(secondStage).isEqualTo(4);
         assertThat(passwordStage).isEqualTo(1);
         assertThat(JdbcClient.create(dataSource).sql("SELECT ssh_auth_type FROM skill_sandbox_endpoints WHERE id='90000000-0000-0000-0000-000000000020'")
                 .query(String.class).single()).isEqualTo("KEY");
-        assertSchemaContract(firstStage + secondStage + passwordStage + descriptionStage + checkpointStage + importStage + requestStage + witnessStage + projectStage + localClientStage + latestStage,
+        assertSchemaContract(firstStage + secondStage + passwordStage + descriptionStage + checkpointStage + importStage + requestStage + witnessStage + projectStage + localClientStage + clientProjectStage + projectChatStage + p1Stage,
                 jdbcUrl, username, password);
         assertThat(JdbcClient.create(dataSource).sql("""
                         SELECT skills_json FROM run_skill_snapshots
@@ -448,7 +459,7 @@ class MigrationTest {
     }
 
     private static void assertSchemaContract(int migrationsExecuted, String jdbcUrl, String username, String password) {
-        assertThat(migrationsExecuted).isEqualTo(31);
+        assertThat(migrationsExecuted).isEqualTo(35);
 
         try (Connection connection = DriverManager.getConnection(jdbcUrl, username, password)) {
             assertThat(tableNames(connection)).containsAll(REQUIRED_TABLES);
@@ -480,12 +491,12 @@ class MigrationTest {
             assertThat(indexNames(connection, "tool_definitions")).contains("idx_tool_definitions_tenant_deleted");
             assertThat(indexNames(connection, "tool_grants")).contains("idx_tool_grants_tenant_agent");
             assertThat(indexNames(connection, "runs")).contains("idx_runs_tenant_agent");
-            assertThat(indexNames(connection, "runs")).contains("idx_runs_tenant_agent_started");
+            assertThat(indexNames(connection, "runs")).contains("idx_runs_tenant_agent_started", "idx_runs_tenant_agent_status_started");
             assertThat(indexNames(connection, "tool_calls")).contains("idx_tool_calls_tenant_run");
             assertThat(indexNames(connection, "tool_calls")).contains("idx_tool_calls_tenant_run_created_at");
             assertThat(indexNames(connection, "audit_events")).contains("idx_audit_events_tenant_time");
-            assertThat(indexNames(connection, "audit_events")).contains("idx_audit_events_tenant_time_id");
-            assertThat(indexNames(connection, "conversations")).contains("idx_conversations_tenant_agent_updated");
+            assertThat(indexNames(connection, "audit_events")).contains("idx_audit_events_tenant_time_id", "idx_audit_events_tenant_status_time");
+            assertThat(indexNames(connection, "conversations")).contains("idx_conversations_tenant_agent_updated", "idx_conversations_tenant_deleted_updated");
             assertThat(indexNames(connection, "messages")).contains(
                     "ux_messages_tenant_conversation_sequence", "idx_messages_tenant_run");
             assertThat(indexNames(connection, "tool_approval_requests")).contains(
@@ -526,6 +537,16 @@ class MigrationTest {
             assertThat(isNullable(connection, "tool_grants", "role_code")).isTrue();
             assertThat(isNullable(connection, "tool_http_configs", "parameter_definitions")).isTrue();
             assertThat(isNullable(connection, "conversations", "updated_at")).isFalse();
+            assertThat(isNullable(connection, "conversations", "deleted_at")).isTrue();
+            assertThat(isNullable(connection, "conversations", "agent_id")).isTrue();
+            assertThat(isNullable(connection, "conversations", "source_kind")).isFalse();
+            assertThat(isNullable(connection, "runs", "agent_id")).isTrue();
+            assertThat(isNullable(connection, "runs", "source_kind")).isFalse();
+            assertThat(isNullable(connection, "runs", "prompt_tokens")).isTrue();
+            assertThat(isNullable(connection, "runs", "completion_tokens")).isTrue();
+            assertThat(isNullable(connection, "runs", "total_tokens")).isTrue();
+            assertThat(isNullable(connection, "tool_approval_requests", "agent_id")).isTrue();
+            assertThat(importedKeyTargets(connection, "project_chat_configurations")).contains("tenants", "model_configs");
             assertThat(isNullable(connection, "messages", "sequence_no")).isFalse();
             assertThat(isNullable(connection, "messages", "content_blocks_json")).isFalse();
             assertThat(isNullable(connection, "skill_definitions", "candidate_version_id")).isTrue();

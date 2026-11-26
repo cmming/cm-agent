@@ -24,7 +24,9 @@ function fixture() {
             async save(value) {saved.push({...value}); selection = {...value}; return true;}},
         nativeWorkspaceImport: {discard() {}, pick() {}, refresh() {}}, nativeWorkspaceSource: 'server',
         readyNativeImport: null, unknownNativeBinding: null, renderNativeWorkspaceImport() {}};
-    vm.createContext(context); vm.runInContext(`${helper}\n${binding}`, context); context.bindWorkspaceChoice();
+    context.consoleVersion = "v2";
+    const {chatContextSource} = require("./chat-context-fixture.cjs");
+    vm.createContext(context); vm.runInContext(`${chatContextSource(source)}\n${helper}\n${binding}`, context); context.bindWorkspaceChoice();
     const open = () => {radios.length = 0; $('chatWorkspaceChoose').listeners.click();};
     const choose = value => {const radio = radios.find(item => item.value === value); radio.checked = true; radio.listeners.change();};
     const submit = () => $('chatWorkspaceForm').listeners.submit({preventDefault() {}});

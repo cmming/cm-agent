@@ -2,6 +2,7 @@ package com.cmagent.agentscope;
 
 import com.cmagent.core.domain.AgentDefinition;
 import com.cmagent.core.domain.ModelConfig;
+import com.cmagent.core.domain.RuntimeExecutionProfile;
 import com.cmagent.core.runtime.ModelCredential;
 import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.model.Model;
@@ -55,15 +56,21 @@ public class AgentScopeModelFactory {
      * @return 新创建的 AgentScope 模型实例
      */
     Model create(ModelConfig config, AgentDefinition agent, ModelCredential credential, UUID runId) {
-        Objects.requireNonNull(config, "config 不能为空");
         Objects.requireNonNull(agent, "agent 不能为空");
+        return create(config, RuntimeExecutionProfile.fromAgent(agent), credential, runId);
+    }
+
+    /** 依据运行宿主固定的参数创建模型；凭据仍按租户和模型配置单独获取。 */
+    Model create(ModelConfig config, RuntimeExecutionProfile profile, ModelCredential credential, UUID runId) {
+        Objects.requireNonNull(config, "config 不能为空");
+        Objects.requireNonNull(profile, "profile 不能为空");
         Objects.requireNonNull(credential, "credential 不能为空");
 
-        String modelName = agent.modelName() == null || agent.modelName().isBlank()
+        String modelName = profile.modelName() == null || profile.modelName().isBlank()
                 ? config.modelName()
-                : agent.modelName();
+                : profile.modelName();
         GenerateOptions options = GenerateOptions.builder()
-                .temperature(agent.temperature())
+                .temperature(profile.temperature())
                 .build();
 
         return switch (config.providerType()) {

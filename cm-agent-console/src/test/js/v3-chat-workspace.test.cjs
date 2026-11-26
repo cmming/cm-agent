@@ -95,6 +95,7 @@ function fixture({version = "v3", page = "chatPage"} = {}) {
     const add = (id, parent = document.body, tag = "div") => { const node = document.createElement(tag); node.id = id; parent.appendChild(node); return node; };
     const sidebar = add("v3WorkspaceNavigation"), contextPanel = add("v3ContextPanel");
     add("v3ContextTabs", contextPanel);
+    add("v3WorkbenchNewTab", contextPanel, "button");
     const context = add("v3ContextBody", contextPanel), pageNode = add("chatPage");
     const ordinary = add("ordinaryChatMain", pageNode), sessions = add("chatSessionPanel", pageNode);
     const modeSwitch = add("chatModeSwitch", pageNode); modeSwitch.hidden = true;
@@ -247,4 +248,77 @@ test("离页后迟到的项目克隆钩子不能重新占用侧栏或上下文",
     assert.equal(project.operations.parentNode, project.body);
     assert.equal(dom.sidebar.contains(project.navigation), false);
     assert.equal(dom.context.contains(project.approval), false);
+});
+
+test("右栏新标签可切换和关闭，文件标签复用参考目录真实节点", () => {
+    const dom = fixture(), adapter = adapterFor(dom);
+    adapter.mount();
+    const get = id => dom.document.getElementById(id);
+    const tabs = get("v3ContextTabs"), home = get("v3WorkbenchHome");
+    assert.equal(home.hidden, false);
+    const file = home.querySelector('[data-workbench-view="files"]');
+    dom.context.dispatchEvent({type: "click", target: file});
+    assert.equal(home.hidden, true);
+    assert.equal(get("v3WorkbenchFiles").hidden, false);
+    assert.ok(get("v3WorkbenchFiles").contains(dom.workspace));
+
+    get("v3WorkbenchNewTab").dispatchEvent({type: "click"});
+    assert.equal(tabs.children.length, 2);
+    assert.equal(home.hidden, false);
+    const blank = tabs.children[1].querySelector('[role="tab"]');
+    tabs.dispatchEvent({type: "keydown", key: "ArrowLeft", target: blank, preventDefault() {}});
+    assert.equal(tabs.children[0].querySelector('[role="tab"]').getAttribute("aria-selected"), "true");
+    assert.equal(get("v3WorkbenchFiles").hidden, false);
+
+    const fileClose = tabs.children[0].querySelector("[data-workbench-close]");
+    tabs.dispatchEvent({type: "click", target: fileClose});
+    assert.equal(tabs.children.length, 1);
+    assert.equal(home.hidden, false);
+    adapter.dispose();
+    assert.equal(dom.workspace.parentNode, dom.ordinary);
+});
+
+test("搜索只提供 HTTP(S) 外链，项目切换后移除上一个项目的文件入口", () => {
+    const dom = fixture(), adapter = adapterFor(dom);
+    const source = dom.add("v3UnifiedProjectContext", dom.ordinary);
+    const link = dom.add("v3UnifiedProjectFiles", source, "a");
+    link.setAttribute("href", "/console/v3/projects.html?clientProjectId=device-demo");
+    adapter.mount();
+    const home = dom.document.getElementById("v3WorkbenchHome");
+    const results = home.querySelector(".v3-workbench-search-results"), search = home.querySelector("input");
+    const query = value => { search.value = value; search.dispatchEvent({type: "input"}); };
+
+    query("README");
+    assert.equal(results.querySelector("a").href, "/console/v3/projects.html?clientProjectId=device-demo#clientProjectSearchForm");
+    source.hidden = true;
+    dom.flush();
+    assert.equal(results.querySelector("a"), null);
+
+    query("https://example.com/docs");
+    const external = results.querySelector("a");
+    assert.equal(external.href, "https://example.com/docs");
+    assert.equal(external.target, "_blank");
+    assert.equal(external.rel, "noopener noreferrer");
+    query("file:///workspace/README.md");
+    assert.equal(results.querySelector("a"), null);
+    assert.match(results.textContent, /HTTP 或 HTTPS/);
+    adapter.dispose();
+    assert.equal(link.parentNode, source);
+});
+
+test("新待审批到达后右栏打开原审批控件，再次观察不重复抢占", () => {
+    const dom = fixture(), adapter = adapterFor(dom);
+    let opened = 0;
+    dom.host.CmAgentV3 = {openContext: () => opened++};
+    adapter.mount();
+    const get = id => dom.document.getElementById(id);
+    dom.approval.hidden = false;
+    dom.flush();
+    assert.equal(opened, 1);
+    assert.equal(get("v3WorkbenchApprovals").hidden, false);
+    assert.ok(get("v3WorkbenchApprovals").contains(dom.approval));
+    assert.ok(get("v3WorkbenchApprovals").contains(dom.history));
+    dom.flush();
+    assert.equal(opened, 1);
+    adapter.dispose();
 });

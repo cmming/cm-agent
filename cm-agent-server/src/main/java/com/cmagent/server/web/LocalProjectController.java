@@ -218,6 +218,30 @@ public final class LocalProjectController {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(maintenance.getObject().resolveUnknown(principal,projectId,runId,operationId,body.expectedVersion(),body.acknowledgeExternalEffects()));
     }
 
+    /** 使用原本机请求边界及服务端来源见证解析历史会话，供项目聊天入口复用。 */
+    Conversation chatConversation(Authentication authentication, HttpServletRequest request, UUID projectId, UUID conversationId) {
+        var principal = principal(authentication);
+        guard(principal, request, projectId);
+        return services.getObject().conversation(principal, projectId, conversationId);
+    }
+
+    /** 新项目会话复用本机来源与可信主体校验。 */
+    Conversation createProjectChat(Authentication authentication, HttpServletRequest request, UUID projectId, UUID requestId) {
+        var principal = principal(authentication);
+        guard(principal, request, projectId);
+        return services.getObject().createProjectChat(principal, projectId, requestId);
+    }
+
+    /** 普通聊天复用原生目录的请求校验，不信任浏览器能声明任意目录或项目所有者。 */
+    Conversation createSelectedAgentChat(Authentication authentication, HttpServletRequest request,
+            UUID projectId, UUID agentId, UUID requestId) {
+        var principal = principal(authentication);
+        guard(principal, request, projectId);
+        if (projectTools == null || projectTools.getIfAvailable() == null)
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "本地项目尚未开放运行能力");
+        return services.getObject().createSelectedAgentConversation(principal, projectId, agentId, requestId);
+    }
+
     private void guard(PrincipalRef principal, HttpServletRequest request, UUID resourceId) {
         if (!policy.isEnabled() || boundaries.getIfAvailable() == null)
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "本地项目功能未启用");

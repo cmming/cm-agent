@@ -16,6 +16,13 @@ import java.util.UUID;
 
 /** 使用 JDBC 在租户边界内管理模型供应商配置及其加密凭据。 */
 public class JdbcModelConfigRepository implements ModelConfigRepository {
+    /** 仅在同租户中判断项目引用，避免模型删除越过正在使用它的项目配置。 */
+    @Override
+    public boolean isReferencedByProject(UUID tenantId, UUID modelConfigId) {
+        return jdbcClient.sql("SELECT COUNT(*) FROM project_chat_configurations WHERE tenant_id=:tenant AND model_config_id=:model")
+                .param("tenant", tenantId.toString()).param("model", modelConfigId.toString())
+                .query(Long.class).single() > 0;
+    }
     private static final String CREDENTIAL_PLACEHOLDER = "not-configured";
     private final JdbcClient jdbcClient;
 

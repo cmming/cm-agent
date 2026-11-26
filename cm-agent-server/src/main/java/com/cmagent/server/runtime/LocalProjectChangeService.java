@@ -409,7 +409,7 @@ public final class LocalProjectChangeService implements AutoCloseable {
                         ||!name.equals(journal.operationId()+".gcm"))continue;
                 var operation=operations.operation(binding.tenantId(),binding.ownerId(),journal.operationId()).orElse(null);
                 if(operation==null||operation.kind()!=LocalProjectOperation.Kind.FILE_CHANGE||!operation.digest().equals(journal.digest())
-                        ||!operation.projectId().equals(binding.projectId())||!operation.agentId().equals(binding.agentId())
+                        ||!operation.projectId().equals(binding.projectId())||!java.util.Objects.equals(operation.agentId(), binding.agentId())
                         ||!operation.conversationId().equals(binding.conversationId())||!operation.runId().equals(binding.runId())
                         ||operation.createdAt().plus(Duration.ofDays(7)).isAfter(clock.instant()))continue;
                 String expired=cipher.encrypt("{\"expired\":true,\"operationId\":\""+operation.id()+"\"}");
@@ -468,7 +468,7 @@ public final class LocalProjectChangeService implements AutoCloseable {
     private LocalProjectOperation owned(LocalProjectBinding binding,UUID id) throws IOException {
         var operation=operations.operation(binding.tenantId(),binding.ownerId(),id).orElseThrow(()->new IOException("变更意图不存在"));
         if(operation.kind()!=LocalProjectOperation.Kind.FILE_CHANGE || !operation.projectId().equals(binding.projectId())
-                ||!operation.agentId().equals(binding.agentId())||!operation.conversationId().equals(binding.conversationId())
+                ||!java.util.Objects.equals(operation.agentId(), binding.agentId())||!operation.conversationId().equals(binding.conversationId())
                 ||!operation.runId().equals(binding.runId()))throw new IOException("变更意图不存在");
         return operation;
     }

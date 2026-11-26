@@ -95,7 +95,7 @@ public interface AgentRuntime {
             blocks.add(MessageContentBlock.text(result.output()));
         }
         AgentMessageSnapshot message = blocks.isEmpty() ? null : new AgentMessageSnapshot(
-                request.runId().toString(), request.agent().name(), blocks);
+                request.runId().toString(), request.executionProfile().name(), blocks);
         return new AgentRuntimeResult(result, message);
     }
 

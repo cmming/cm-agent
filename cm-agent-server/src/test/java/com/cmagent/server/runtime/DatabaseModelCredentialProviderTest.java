@@ -44,6 +44,22 @@ class DatabaseModelCredentialProviderTest {
                 .hasMessageNotContaining("invalid-ciphertext");
     }
 
+    @Test
+    void 冻结版本允许原密文但拒绝轮换后的凭据() {
+        var cipher = cipher();
+        String original = cipher.encrypt("test-before-rotation");
+        var expected = DatabaseModelCredentialProvider.fingerprint(original);
+        var before = new DatabaseModelCredentialProvider(repository(TENANT_A, MODEL_ID, original), cipher);
+        var after = new DatabaseModelCredentialProvider(
+                repository(TENANT_A, MODEL_ID, cipher.encrypt("test-after-rotation")), cipher);
+
+        assertThat(before.resolve(TENANT_A, MODEL_ID, expected).apiKey()).isEqualTo("test-before-rotation");
+        assertThatThrownBy(() -> after.resolve(TENANT_A, MODEL_ID, expected))
+                .isInstanceOf(ModelCredentialUnavailableException.class)
+                .hasMessage("模型凭据不可用")
+                .hasMessageNotContaining(expected);
+    }
+
     private static ModelCredentialCipher cipher() {
         byte[] key = Base64.getDecoder().decode("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=");
         return new ModelCredentialCipher(new SecretKeySpec(key, "AES"));

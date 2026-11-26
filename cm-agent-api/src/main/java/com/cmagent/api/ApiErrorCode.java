@@ -136,6 +136,8 @@ public enum ApiErrorCode {
     /** 原始连接、精确Host/Origin或显式本机操作头不满足约束。 */ PROJECT_LOCAL_REQUEST_REQUIRED,
     /** 项目元数据条件版本已变化。 */ PROJECT_VERSION_CONFLICT,
     /** 展示名称无效，不作为目录路径解释。 */ PROJECT_NAME_INVALID,
+    /** 项目模型缺失、停用或与原运行快照不一致。 */ PROJECT_CHAT_MODEL_CONFLICT,
+    /** 租户的固定项目工具目录未准备或不可用。 */ PROJECT_CHAT_TOOLS_UNAVAILABLE,
     /** 项目关联Agent不存在或不可访问。 */ PROJECT_AGENT_NOT_FOUND,
     /** 目标 Agent 已停用或尚无预置的项目读取工具授权。 */ PROJECT_AGENT_NOT_READY,
     /** 系统选择窗口或有界请求槽正在占用。 */ PROJECT_SELECTION_BUSY,

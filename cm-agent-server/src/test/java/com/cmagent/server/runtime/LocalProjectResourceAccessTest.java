@@ -50,4 +50,49 @@ class LocalProjectResourceAccessTest {
         var wrongAgent=new Conversation(conversationId,tenant,UUID.randomUUID(),"会话","Owner",now,now);
         assertThrows(LocalProjectAccessException.class,()->resources.conversation(owner,wrongAgent));
     }
+
+    @Test void 原生项目空Agent按固定项目来源读取且项目不一致时拒绝() {
+        var nativeConversation = new Conversation(conversationId, tenant, null, "会话", "Owner", now, now,
+                ChatSourceKind.LOCAL_PROJECT, projectId);
+        var nativeRun = new RunRecord(runId, tenant, null, "Owner", RunKind.NORMAL, RunStatus.RUNNING,
+                "输入", "", "", now, null, ChatSourceKind.LOCAL_PROJECT, projectId);
+        var nativeSource = new LocalProjectBinding(tenant, "Owner", projectId, null, conversationId, null,
+                source.rootBindingId(), source.rootIdentity(), source.nodeId(), 1, now);
+        var nativeFixed = new LocalProjectBinding(tenant, "Owner", projectId, null, conversationId, runId,
+                source.rootBindingId(), source.rootIdentity(), source.nodeId(), 1, now);
+        when(bindings.conversation(tenant, "Owner", conversationId)).thenReturn(Optional.of(nativeSource));
+        when(bindings.run(tenant, "Owner", runId)).thenReturn(Optional.of(nativeFixed));
+        when(conversations.workspaceProtocol(tenant, null, conversationId)).thenReturn(4);
+        when(runs.workspaceProtocol(tenant, null, runId)).thenReturn(4);
+        when(conversations.findProjectConversation(tenant, "Owner", ChatSourceKind.LOCAL_PROJECT, projectId, conversationId))
+                .thenReturn(Optional.of(nativeConversation));
+
+        assertEquals(nativeSource, resources.conversation(owner, nativeConversation));
+        assertEquals(nativeFixed, resources.run(owner, nativeRun));
+        var wrongProject = new Conversation(conversationId, tenant, null, "会话", "Owner", now, now,
+                ChatSourceKind.LOCAL_PROJECT, UUID.randomUUID());
+        assertThrows(LocalProjectAccessException.class, () -> resources.conversation(owner, wrongProject));
+        var wrongOwner = new PrincipalRef(tenant, "other", "其他", Set.of("project:read"));
+        assertThrows(LocalProjectAccessException.class, () -> resources.run(wrongOwner, nativeRun));
+    }
+
+    @Test void 按轮换Agent依赖持久会话关联并保留原目录身份() {
+        UUID selected = UUID.randomUUID();
+        var actual = RunRecord.create(runId, tenant, selected, "Owner", "本轮输入", now);
+        var switched = new LocalProjectBinding(tenant, "Owner", projectId, selected, conversationId, runId,
+                source.rootBindingId(), source.rootIdentity(), source.nodeId(), source.projectVersion(), now);
+        when(bindings.run(tenant, "Owner", runId)).thenReturn(Optional.of(switched));
+        when(runs.workspaceProtocol(tenant, selected, runId)).thenReturn(LocalProjectBinding.PROTOCOL);
+        assertThrows(LocalProjectAccessException.class, () -> resources.run(owner, actual));
+
+        when(conversations.findByRun(tenant, runId)).thenReturn(Optional.of(conversation));
+        assertThrows(LocalProjectAccessException.class, () -> resources.run(owner, actual));
+        when(runs.conversationExecutionScope(tenant, runId)).thenReturn(Optional.of(ConversationExecutionScope.AGENT));
+        assertEquals(switched, resources.run(owner, actual));
+        assertEquals(agent, resources.conversation(owner, conversation).agentId());
+
+        var unrelated = new Conversation(UUID.randomUUID(), tenant, agent, "另一会话", "Owner", now, now);
+        when(conversations.findByRun(tenant, runId)).thenReturn(Optional.of(unrelated));
+        assertThrows(LocalProjectAccessException.class, () -> resources.run(owner, actual));
+    }
 }

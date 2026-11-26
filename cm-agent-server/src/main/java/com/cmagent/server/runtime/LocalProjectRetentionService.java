@@ -104,7 +104,7 @@ public final class LocalProjectRetentionService {
             // 归属取自节点专用数据库发现；条件写入仍逐项绑定tenant/精确owner及原version。
             var current=operations.operation(discovered.tenantId(),discovered.ownerId(),discovered.id()).orElse(null);
             if(current==null||current.version()!=discovered.version()||current.kind()!=LocalProjectOperation.Kind.COMMAND
-                    ||!current.projectId().equals(discovered.projectId())||!current.agentId().equals(discovered.agentId())
+                    ||!current.projectId().equals(discovered.projectId())||!java.util.Objects.equals(current.agentId(), discovered.agentId())
                     ||!current.conversationId().equals(discovered.conversationId())||!current.runId().equals(discovered.runId())
                     ||!current.digest().equals(discovered.digest())||current.createdAt().plus(RETENTION).isAfter(clock.instant())
                     ||current.state()==LocalProjectOperation.State.RUNNING)return false;

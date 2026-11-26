@@ -17,7 +17,7 @@ import java.util.UUID;
  * @param deviceId 唯一可领取和回报的设备
  * @param projectId 项目任务所属项目；选择根任务为空
  * @param runId 模型副作用任务固定的 Run；目录选择和浏览器查询为空
- * @param agentId 模型副作用任务固定的 Agent；目录选择和浏览器查询为空
+ * @param agentId 历史任务固定的智能体；原生项目及浏览器任务为空
  * @param conversationId 模型副作用任务固定的会话；目录选择和浏览器查询为空
  * @param operationId 应用任务对应的客户端文件操作；其他任务为空
  * @param commandId 固定工具链命令任务关联的命令；工具链查询、计划和其他任务为空
@@ -93,16 +93,16 @@ public record ClientProjectTask(UUID id, UUID tenantId, String ownerId, UUID dev
                     || conversationId != null || operationId != null || commandId != null;
             case LIST, READ, SEARCH -> projectId == null || runId != null || agentId != null
                     || conversationId != null || operationId != null || commandId != null;
-            case PLAN_CHANGE -> projectId == null || runId == null || agentId == null
+            case PLAN_CHANGE -> projectId == null || runId == null
                     || conversationId == null || operationId != null || commandId != null;
-            case APPLY_CHANGE -> projectId == null || runId == null || agentId == null
+            case APPLY_CHANGE -> projectId == null || runId == null
                     || conversationId == null || operationId == null || commandId != null;
-            case LIST_TOOLCHAINS -> projectId == null || runId == null || agentId == null
+            case LIST_TOOLCHAINS -> projectId == null || runId == null
                     || conversationId == null || operationId != null || commandId != null;
-            case PLAN_COMMAND -> projectId == null || runId == null || agentId == null
+            case PLAN_COMMAND -> projectId == null || runId == null
                     || conversationId == null || operationId != null || commandId != null;
             case RUN_COMMAND, COMMAND_STATUS, STOP_COMMAND -> projectId == null || runId == null
-                    || agentId == null || conversationId == null || operationId != null
+                    || conversationId == null || operationId != null
                     || commandId == null;
         };
         if (ownerId == null || ownerId.isBlank() || ownerId.length() > 200

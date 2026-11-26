@@ -317,7 +317,7 @@ public final class LocalProjectCommandService implements AutoCloseable {
     private LocalProjectOperation owned(PrincipalRef principal,LocalProjectBinding binding,UUID id){
         var value=operations.operation(principal.tenantId(),principal.principalId(),id).orElseThrow(()->new IllegalArgumentException("命令操作不存在"));
         if(value.kind()!=LocalProjectOperation.Kind.COMMAND||!value.projectId().equals(binding.projectId())||!value.runId().equals(binding.runId())
-                ||!value.agentId().equals(binding.agentId())||!value.conversationId().equals(binding.conversationId()))throw new IllegalArgumentException("命令操作不存在");
+                ||!java.util.Objects.equals(value.agentId(), binding.agentId())||!value.conversationId().equals(binding.conversationId()))throw new IllegalArgumentException("命令操作不存在");
         return value;
     }
     private Manifest decode(LocalProjectOperation operation,LocalProjectBinding binding)throws IOException{

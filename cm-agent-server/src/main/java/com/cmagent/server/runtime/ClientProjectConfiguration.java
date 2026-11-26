@@ -28,6 +28,7 @@ import com.cmagent.server.security.SensitiveDataRedactor;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Clock;
 import org.springframework.beans.factory.InitializingBean;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -107,10 +108,10 @@ public class ClientProjectConfiguration {
                 JdbcClientProjectRunRecoveryRepository recovery,
                 ClientProjectBindingRepository bindings, RunRepository runs,
                 ClientProjectRuntimeIdentity identity, TransactionTemplate transaction,
-                AuditAppender audit, ErrorDiagnosticLogger diagnostics,
-                ClientProjectProperties properties) {
+                ObjectProvider<ToolApprovalService> approvals, AuditAppender audit,
+                ErrorDiagnosticLogger diagnostics, ClientProjectProperties properties) {
             return new ClientProjectRunRecoveryService(ownership, recovery, bindings, runs, identity,
-                    transaction, audit, diagnostics, Clock.systemUTC(), properties);
+                    transaction, approvals::getObject, audit, diagnostics, Clock.systemUTC(), properties);
         }
 
         @Bean ClientProjectRepository clientProjectRepository(JdbcClient jdbc,
@@ -170,10 +171,10 @@ public class ClientProjectConfiguration {
                 ClientProjectTaskRepository tasks, ClientProjectToolCatalog catalog,
                 ClientProjectService service, PermissionEvaluator permissions,
                 AuditAppender audit, ObjectMapper json, ClientProjectProperties properties,
-                ClientProjectReadSnapshots snapshots) {
+                ClientProjectReadSnapshots snapshots, LocalClientDeviceRepository devices) {
             return new ClientProjectTools(runs, projects, bindings, operations, commandService,
                     approvals, tasks, catalog, service,
-                    permissions, audit, json, properties, Clock.systemUTC(), snapshots);
+                    permissions, audit, json, properties, Clock.systemUTC(), snapshots, devices);
         }
 
         @Bean ClientProjectCommandService clientProjectCommandService(

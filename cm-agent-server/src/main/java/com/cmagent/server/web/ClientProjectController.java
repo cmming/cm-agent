@@ -293,6 +293,28 @@ public final class ClientProjectController {
         return commands.getObject();
     }
 
+    /** 使用设备请求边界及可信项目绑定解析历史会话，避免调用方伪造会话归属。 */
+    com.cmagent.core.domain.Conversation chatConversation(Authentication authentication,
+            HttpServletRequest request, UUID projectId, UUID conversationId) {
+        var principal = principal(authentication);
+        guard(principal, request, projectId);
+        var runService = runs.getIfAvailable();
+        if (runService == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "设备项目会话未装配");
+        }
+        return runService.conversation(principal, projectId, conversationId);
+    }
+
+    /** 新项目会话复用设备项目的来源、租户及所有者校验。 */
+    com.cmagent.core.domain.Conversation createProjectChat(Authentication authentication,
+            HttpServletRequest request, UUID projectId, UUID requestId) {
+        var principal = principal(authentication);
+        guard(principal, request, projectId);
+        var runService = runs.getIfAvailable();
+        if (runService == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "设备项目会话未装配");
+        return runService.createProjectChat(principal, projectId, requestId);
+    }
+
     private void guard(PrincipalRef principal, HttpServletRequest request, UUID resourceId) {
         if (!properties.isEnabled() || boundaries.getIfAvailable() == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "已配对设备项目功能未启用");

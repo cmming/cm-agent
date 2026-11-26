@@ -59,10 +59,12 @@ public final class JdbcLocalProjectBindingRepository implements LocalProjectBind
                 + " AND " + JdbcOwnerPredicate.equal(jdbc, "cb.node_id", ":node");
         return jdbc.sql("SELECT b.* FROM local_project_runs b JOIN local_projects p ON p.tenant_id=b.tenant_id AND p.id=b.project_id"
                 + " AND p.root_binding_id=b.root_binding_id AND p.root_identity=b.root_identity"
-                + " JOIN runs r ON r.tenant_id=b.tenant_id AND r.id=b.run_id AND r.agent_id=b.agent_id"
+                + " JOIN runs r ON r.tenant_id=b.tenant_id AND r.id=b.run_id AND (r.agent_id=b.agent_id OR (r.agent_id IS NULL AND b.agent_id IS NULL AND r.source_kind='LOCAL_PROJECT' AND r.project_id=b.project_id))"
                 + " JOIN local_project_conversations cb ON cb.tenant_id=b.tenant_id AND cb.conversation_id=b.conversation_id"
-                + " AND cb.project_id=b.project_id AND cb.agent_id=b.agent_id AND cb.root_binding_id=b.root_binding_id AND cb.root_identity=b.root_identity"
-                + " JOIN conversations c ON c.tenant_id=b.tenant_id AND c.id=b.conversation_id AND c.agent_id=b.agent_id"
+                + " AND cb.project_id=b.project_id AND cb.root_binding_id=b.root_binding_id AND cb.root_identity=b.root_identity AND cb.node_id=b.node_id AND cb.project_version=b.project_version"
+                // 冷启动分别核对原会话和实际运行的 Agent；切换 Agent 时两者可以不同。
+                + " AND (cb.agent_id=b.agent_id OR (cb.agent_id IS NULL AND b.agent_id IS NULL) OR r.conversation_execution_scope IS NOT NULL)"
+                + " JOIN conversations c ON c.tenant_id=b.tenant_id AND c.id=b.conversation_id AND (c.agent_id=cb.agent_id OR (c.agent_id IS NULL AND cb.agent_id IS NULL AND c.source_kind='LOCAL_PROJECT' AND c.project_id=b.project_id))"
                 + " WHERE " + sameOwner + " AND " + sameNode
                 + " AND r.workspace_protocol=4 AND c.workspace_protocol=4 AND r.run_kind='NORMAL' AND r.status IN ('RUNNING','CANCELLING')"
                 + " ORDER BY b.tenant_id,b.run_id LIMIT :limit")
@@ -77,15 +79,16 @@ public final class JdbcLocalProjectBindingRepository implements LocalProjectBind
         String privateOwner = JdbcOwnerPredicate.equal(jdbc, "p.owner_id", ":owner");
         String creator = JdbcOwnerPredicate.equal(jdbc, "c.created_by", ":owner");
         var query = jdbc.sql("SELECT c.* FROM local_project_conversations p JOIN conversations c ON c.tenant_id=p.tenant_id"
-                + " AND c.id=p.conversation_id AND c.agent_id=p.agent_id WHERE p.tenant_id=:tenant AND p.project_id=:project AND "
+                + " AND c.id=p.conversation_id AND (c.agent_id=p.agent_id OR (c.agent_id IS NULL AND p.agent_id IS NULL AND c.project_id=p.project_id AND c.source_kind='LOCAL_PROJECT')) WHERE p.tenant_id=:tenant AND p.project_id=:project AND "
                 + privateOwner + " AND " + creator + " AND c.workspace_protocol=4"
                 + (page.beforeUpdatedAt() == null ? "" : " AND (c.updated_at<:before OR (c.updated_at=:before AND c.id<:beforeId))")
                 + " ORDER BY c.updated_at DESC,c.id DESC LIMIT :limit")
                 .param("tenant", tenantId.toString()).param("project", projectId.toString()).param("owner", ownerId).param("limit", page.limit());
         if (page.beforeUpdatedAt() != null) query = query.param("before", Timestamp.from(page.beforeUpdatedAt())).param("beforeId", page.beforeId().toString());
         return query.query((row, index) -> new Conversation(UUID.fromString(row.getString("id")), UUID.fromString(row.getString("tenant_id")),
-                UUID.fromString(row.getString("agent_id")), row.getString("title"), row.getString("created_by"),
-                row.getTimestamp("created_at").toInstant(), row.getTimestamp("updated_at").toInstant())).list();
+                uuidOrNull(row.getString("agent_id")), row.getString("title"), row.getString("created_by"),
+                row.getTimestamp("created_at").toInstant(), row.getTimestamp("updated_at").toInstant(),
+                com.cmagent.core.domain.ChatSourceKind.valueOf(row.getString("source_kind")), uuidOrNull(row.getString("project_id")))).list();
     }
 
     private Optional<LocalProjectBinding> find(String table, String column, UUID tenant, String principal, UUID id, boolean run) {
@@ -100,11 +103,11 @@ public final class JdbcLocalProjectBindingRepository implements LocalProjectBind
             var project = lockProject(binding);
             if (!matches(project, binding) || project.version() != binding.projectVersion()) return false;
             String creator = JdbcOwnerPredicate.equal(jdbc, "created_by", ":owner");
-            var protocol = jdbc.sql("SELECT workspace_protocol FROM conversations WHERE tenant_id=:tenant AND id=:id AND agent_id=:agent AND "
+            var protocol = jdbc.sql("SELECT workspace_protocol FROM conversations WHERE tenant_id=:tenant AND id=:id AND ((agent_id=:agent) OR (:native=1 AND agent_id IS NULL AND source_kind='LOCAL_PROJECT' AND project_id=:project)) AND "
                     + creator + " FOR UPDATE").param("tenant", binding.tenantId().toString())
-                    .param("id", binding.conversationId().toString()).param("agent", binding.agentId().toString())
+                    .param("id", binding.conversationId().toString()).param("agent", binding.agentId() == null ? null : binding.agentId().toString()).param("project", binding.projectId().toString()).param("native", binding.agentId() == null ? 1 : 0)
                     .param("owner", binding.ownerId()).query(Integer.class).optional();
-            if (protocol.isEmpty() || protocol.get() != 0) return false;
+            if (protocol.isEmpty() || protocol.get() != (binding.agentId() == null ? 4 : 0)) return false;
             if (jdbc.sql("SELECT COUNT(*) FROM messages WHERE tenant_id=:tenant AND conversation_id=:id")
                     .param("tenant", binding.tenantId().toString()).param("id", binding.conversationId().toString()).query(Long.class).single() != 0) return false;
             if (jdbc.sql("SELECT COUNT(*) FROM conversation_workspace_bindings WHERE tenant_id=:tenant AND resource_id=:id")
@@ -119,17 +122,29 @@ public final class JdbcLocalProjectBindingRepository implements LocalProjectBind
     }
 
     @Override public boolean insertRun(LocalProjectBinding binding) {
+        return insertRun(binding, false);
+    }
+
+    /** 仅普通会话显式选用实际 Agent 的入口使用；持久 Run 和项目根仍须完全核对。 */
+    @Override public boolean insertSelectedAgentRun(LocalProjectBinding binding) {
+        if (binding.agentId() == null) throw new IllegalArgumentException("本轮必须选择 Agent");
+        return insertRun(binding, true);
+    }
+
+    private boolean insertRun(LocalProjectBinding binding, boolean selectedAgent) {
         if (binding.runId() == null) throw new IllegalArgumentException("运行绑定必须带运行标识");
         return Boolean.TRUE.equals(transaction.execute(status -> {
             var project = lockProject(binding);
             if (!matches(project, binding)) return false;
             String principal = JdbcOwnerPredicate.equal(jdbc, "principal_id", ":owner");
-            var protocol = jdbc.sql("SELECT workspace_protocol FROM runs WHERE tenant_id=:tenant AND id=:id AND agent_id=:agent AND run_kind='NORMAL' AND "
-                    + principal + " FOR UPDATE").param("tenant", binding.tenantId().toString()).param("id", binding.runId().toString())
-                    .param("agent", binding.agentId().toString()).param("owner", binding.ownerId()).query(Integer.class).optional();
+            var protocol = jdbc.sql("SELECT workspace_protocol FROM runs WHERE tenant_id=:tenant AND id=:id AND ((agent_id=:agent) OR (:native=1 AND agent_id IS NULL AND source_kind='LOCAL_PROJECT' AND project_id=:project)) AND run_kind='NORMAL' AND "
+                    + principal + (selectedAgent ? " AND conversation_execution_scope IS NOT NULL" : "")
+                    + " FOR UPDATE").param("tenant", binding.tenantId().toString()).param("id", binding.runId().toString())
+                    .param("agent", binding.agentId() == null ? null : binding.agentId().toString()).param("project", binding.projectId().toString()).param("native", binding.agentId() == null ? 1 : 0).param("owner", binding.ownerId()).query(Integer.class).optional();
             if (protocol.isEmpty() || protocol.get() != 0 && protocol.get() != LocalProjectBinding.PROTOCOL) return false;
             var source = conversation(binding.tenantId(), binding.ownerId(), binding.conversationId()).orElse(null);
-            if (!sameOrigin(source, binding) || run(binding.tenantId(), binding.ownerId(), binding.runId()).isPresent()) return false;
+            if (!sameOrigin(source, binding, selectedAgent)
+                    || run(binding.tenantId(), binding.ownerId(), binding.runId()).isPresent()) return false;
             if (jdbc.sql("SELECT COUNT(*) FROM run_workspace_selections WHERE tenant_id=:tenant AND resource_id=:id")
                     .param("tenant", binding.tenantId().toString()).param("id", binding.runId().toString()).query(Long.class).single() != 0) return false;
             insert("local_project_runs", binding, true);
@@ -161,8 +176,10 @@ public final class JdbcLocalProjectBindingRepository implements LocalProjectBind
                 && project.rootIdentity().equals(binding.rootIdentity()) && project.nodeId().equals(binding.nodeId());
     }
 
-    private static boolean sameOrigin(LocalProjectBinding source, LocalProjectBinding binding) {
-        return source != null && source.projectId().equals(binding.projectId()) && source.agentId().equals(binding.agentId())
+    private static boolean sameOrigin(LocalProjectBinding source, LocalProjectBinding binding, boolean selectedAgent) {
+        // 同一项目、目录、节点和原会话仍固定，只有显式选择入口允许实际 Run 的 Agent 不同。
+        return source != null && source.projectId().equals(binding.projectId())
+                && (selectedAgent || Objects.equals(source.agentId(), binding.agentId()))
                 && source.rootBindingId().equals(binding.rootBindingId()) && source.rootIdentity().equals(binding.rootIdentity())
                 && source.nodeId().equals(binding.nodeId()) && source.projectVersion() == binding.projectVersion();
     }
@@ -174,16 +191,18 @@ public final class JdbcLocalProjectBindingRepository implements LocalProjectBind
                 + " VALUES (:tenant,:owner,:project,:agent,:conversation," + (run ? ":run," : "")
                 + ":root,:identity,:node,:version,:created)")
                 .param("tenant", value.tenantId().toString()).param("owner", value.ownerId()).param("project", value.projectId().toString())
-                .param("agent", value.agentId().toString()).param("conversation", value.conversationId().toString())
+                .param("agent", value.agentId() == null ? null : value.agentId().toString()).param("conversation", value.conversationId().toString())
                 .param("root", value.rootBindingId().toString()).param("identity", value.rootIdentity()).param("node", value.nodeId())
                 .param("version", value.projectVersion()).param("created", Timestamp.from(value.createdAt()));
         if (run) sql = sql.param("run", value.runId().toString());
         sql.update();
     }
 
+    private static UUID uuidOrNull(String value) { return value == null ? null : UUID.fromString(value); }
+
     private static LocalProjectBinding map(ResultSet row, boolean run) throws SQLException {
         return new LocalProjectBinding(UUID.fromString(row.getString("tenant_id")), row.getString("owner_id"),
-                UUID.fromString(row.getString("project_id")), UUID.fromString(row.getString("agent_id")),
+                UUID.fromString(row.getString("project_id")), uuidOrNull(row.getString("agent_id")),
                 UUID.fromString(row.getString("conversation_id")), run ? UUID.fromString(row.getString("run_id")) : null,
                 UUID.fromString(row.getString("root_binding_id")), row.getString("root_identity"), row.getString("node_id"),
                 row.getLong("project_version"), row.getTimestamp("created_at").toInstant());

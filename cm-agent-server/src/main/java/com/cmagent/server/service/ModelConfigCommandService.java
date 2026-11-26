@@ -94,7 +94,7 @@ public class ModelConfigCommandService {
         });
     }
 
-    /** 删除未被 Agent 引用的模型配置。 */
+    /** 删除未被 Agent 或项目引用的模型配置。 */
     public void delete(PrincipalRef principal, UUID modelConfigId) {
         withLock(principal.tenantId(), modelConfigId, () -> {
             try {
@@ -104,7 +104,7 @@ public class ModelConfigCommandService {
                     deleteWithCompensation(principal, modelConfigId);
                 }
             } catch (DataIntegrityViolationException exception) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "模型配置仍被 Agent 引用，请先调整 Agent 后再删除", exception);
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "模型配置仍被引用，请先调整关联资源后再删除", exception);
             }
             return null;
         });
@@ -190,6 +190,10 @@ public class ModelConfigCommandService {
     private void ensureNotReferenced(UUID tenantId, UUID modelConfigId) {
         if (repository.isReferencedByAgent(tenantId, modelConfigId)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "模型配置仍被 Agent 引用，请先调整 Agent 后再删除");
+        }
+        // 项目配置单独引用模型，需在删除前给调用方明确的冲突原因。
+        if (repository.isReferencedByProject(tenantId, modelConfigId)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "模型配置仍被项目引用，请先调整项目模型后再删除");
         }
     }
 

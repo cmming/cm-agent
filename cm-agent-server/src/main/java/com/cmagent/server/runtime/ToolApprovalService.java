@@ -75,6 +75,12 @@ public class ToolApprovalService {
     private WorkspaceImportAccess importAccess;
     @org.springframework.beans.factory.annotation.Autowired
     void configureImportAccess(WorkspaceImportAccess access) { this.importAccess = access; }
+    /** 原生项目等待审批时沿用同一加密模型快照，不重新选择当前模型。 */
+    private ProjectRuntimeModelService projectModels;
+    @org.springframework.beans.factory.annotation.Autowired
+    void configureProjectModels(org.springframework.beans.factory.ObjectProvider<ProjectRuntimeModelService> provider) {
+        projectModels = provider.getIfAvailable();
+    }
     /** 客户端项目未启用时仓储为空；启用后所有批准提交仍要复核脱敏完整性。 */
     private ClientProjectOperationRepository clientProjectOperations;
     /** 命令审批仍以持久命令版本和完整计划摘要为权威证据。 */
@@ -91,8 +97,9 @@ public class ToolApprovalService {
         clientProjectCommands = provider.getIfAvailable();
     }
     /**
-     * 撤销同一 Run 的全部待审批并删除原发起人的检查点；调用方持有共享运行锁与短事务。
-     * 包含已到期但尚未扫描的请求，不能因为查询过滤过期时间而留下可处理的 PENDING。
+     * 撤销同一 Run 的全部待审批并删除原发起人的检查点。
+     * 调用方应持有共享运行锁，或在设备已确认的恢复代次短事务中排斥原实例。
+     * 纳入已到期但尚未扫描的请求，避免留下阻塞会话发送的 PENDING。
      */
     void cancelWaiting(PrincipalRef principal, RunRecord run, UUID conversationId) {
         for (ToolApprovalRequest pending : approvalRepository.listPending(
@@ -114,7 +121,7 @@ public class ToolApprovalService {
 
     private void auditCancellation(PrincipalRef principal, ToolApprovalRequest pending) {
         auditAppender.append(principal.tenantId(), principal.principalId(), "TOOL_APPROVAL_CANCEL",
-                "TOOL_APPROVAL", pending.id().toString(), "CANCELLED", "运行已停止，待审批操作已取消");
+                "TOOL_APPROVAL", pending.id().toString(), "CANCELLED", "运行已结束，待审批操作已取消");
     }
 
     private void revokeLocalClientGrant(PrincipalRef principal, UUID runId) {
@@ -265,6 +272,12 @@ public class ToolApprovalService {
                 // 审批事实与严格审计必须同成同败；否则可能出现前端可决定但审计链缺口。
                 auditAppender.append(principal.tenantId(), principal.principalId(), "TOOL_APPROVAL_CREATE",
                         "TOOL_APPROVAL", approvalId.toString(), "PENDING", "已创建高风险工具审批请求");
+                if (agentId == null) {
+                    if (projectModels == null) throw new IllegalStateException("项目模型快照服务未装配");
+                    var projectRun = findRun(principal, null, runId)
+                            .orElseThrow(() -> new IllegalStateException("项目审批运行来源不存在"));
+                    projectModels.retainForApproval(projectRun, request.expiresAt());
+                }
                 return persisted;
             });
         } catch (RuntimeException failure) {
@@ -314,6 +327,22 @@ public class ToolApprovalService {
                 .stream().map(request -> view(principal, request)).toList();
     }
 
+    /**
+     * 为恢复页面只列出原会话中指定 Run 的待审批项，实际 Agent 来自可信运行，不能用下一轮选择。
+     *
+     * @param principal 当前认证主体
+     * @param conversationId 原会话编号
+     * @param run 已由会话服务验证的运行
+     * @return 该轮尚能处理的审批请求
+     */
+    public List<ToolApprovalView> listPendingForConversationRun(PrincipalRef principal, UUID conversationId, RunRecord run) {
+        if (importAccess == null) throw new IllegalStateException("审批来源校验服务未装配");
+        importAccess.conversationRun(principal, run.agentId(), conversationId, run.id());
+        return approvalRepository.listPending(principal.tenantId(), run.agentId(), conversationId, clock.instant(), PENDING_LIMIT)
+                .stream().filter(approval -> run.id().equals(approval.runId()))
+                .map(approval -> view(principal, approval)).toList();
+    }
+
     /** 查询一个审批的服务端权威状态。 */
     public ToolApprovalView get(
             PrincipalRef principal, UUID agentId, UUID conversationId, UUID approvalId) {
@@ -358,6 +387,22 @@ public class ToolApprovalService {
                 .stream().map(request -> view(principal, request)).toList();
     }
 
+    /**
+     * 按已确认的原会话返回跨 Agent 的终态审批，逐项核对其真实运行，禁止以选择框赋权。
+     *
+     * @param principal 认证主体
+     * @param conversationId 已通过可见性校验的会话
+     * @param page 终态审批游标
+     * @return 当前页脱敏审批视图
+     */
+    public List<ToolApprovalView> listHistoryByConversation(PrincipalRef principal, UUID conversationId,
+            ToolApprovalHistoryPageRequest page) {
+        if (importAccess == null) throw new IllegalStateException("审批来源校验服务未装配");
+        return approvalRepository.listHistoryByConversation(principal.tenantId(), conversationId, page).stream()
+                .peek(request -> importAccess.conversationRun(principal, request.agentId(), conversationId, request.runId()))
+                .map(request -> view(principal, request)).toList();
+    }
+
     /** 当前会话有 PENDING 审批时禁止再启动一个 Run，避免同一会话状态交叉。 */
     public void requireNoPending(PrincipalRef principal, UUID agentId, UUID conversationId) {
         if (approvalRepository.hasPending(
@@ -399,7 +444,7 @@ public class ToolApprovalService {
         ToolApprovalStatus status = aggregate(decisions.values());
         var acceptedExecution = runExecutionService.controls().withRun(current.runId(), () -> {
             boolean changed = inTransaction(() -> {
-            RunRecord run = runRepository.findByTenantAndAgentAndId(principal.tenantId(), agentId, current.runId())
+            RunRecord run = findRun(principal, agentId, current.runId())
                     .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "运行不存在"));
             if (run.status() != RunStatus.WAITING_APPROVAL) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "运行已停止或结束，不能恢复审批");
@@ -423,7 +468,7 @@ public class ToolApprovalService {
             });
             if (changed) {
                 // 只在短事务成功提交后发布句柄，避免提交失败遗留可停止的虚假执行。
-                RunRecord acceptedRun = runRepository.findByTenantAndAgentAndId(principal.tenantId(), agentId, current.runId())
+                RunRecord acceptedRun = findRun(principal, agentId, current.runId())
                         .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "运行不存在"));
                 return runExecutionService.controls().register(acceptedRun, conversationId);
             }
@@ -437,7 +482,7 @@ public class ToolApprovalService {
         ToolApprovalRequest decided = require(principal, agentId, conversationId, approvalId);
         decisionConsumer.accept(view(principal, decided));
 
-        RunRecord waitingRun = runRepository.findByTenantAndAgentAndId(principal.tenantId(), agentId, current.runId())
+        RunRecord waitingRun = findRun(principal, agentId, current.runId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Run 不存在"));
         AgentRuntimeResult runtimeResult;
         if (status == ToolApprovalStatus.DENIED) {
@@ -494,7 +539,9 @@ public class ToolApprovalService {
         ConversationMessage assistant = null;
         ToolApprovalView nextApproval = null;
         if (runtimeResult.run().status() == RunStatus.WAITING_APPROVAL) {
-            nextApproval = listPending(principal, agentId, conversationId).stream()
+            var pending = importAccess == null ? listPending(principal, agentId, conversationId)
+                    : listPendingForConversationRun(principal, conversationId, waitingRun);
+            nextApproval = pending.stream()
                     .filter(item -> item.runId().equals(waitingRun.id())).findFirst().orElseThrow();
         } else if (runtimeResult.assistantMessage() != null) {
             assistant = messageRepository.listByRun(principal.tenantId(), conversationId, waitingRun.id()).stream()
@@ -636,9 +683,21 @@ public class ToolApprovalService {
 
     private ToolApprovalRequest require(
             PrincipalRef principal, UUID agentId, UUID conversationId, UUID approvalId) {
-        if (importAccess != null) importAccess.conversation(principal, agentId, conversationId);
-        return approvalRepository.find(principal.tenantId(), agentId, conversationId, approvalId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "审批请求不存在"));
+        var approval = approvalRepository.find(principal.tenantId(), agentId, conversationId, approvalId)
+                .orElse(null);
+        if (approval == null) {
+            if (importAccess != null) importAccess.conversation(principal, agentId, conversationId);
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "审批请求不存在");
+        }
+        if (importAccess != null) importAccess.approvalConversation(principal, agentId, conversationId, approval.runId());
+        if (agentId == null) verifyNativeApproval(principal, approval);
+        return approval;
+    }
+
+    /** 原生项目审批必须与精确 owner、固定项目和原会话同时匹配，避免错配记录恢复其他会话的运行。 */
+    private void verifyNativeApproval(PrincipalRef principal, ToolApprovalRequest approval) {
+        if (importAccess == null) throw new IllegalStateException("项目审批访问服务未装配");
+        importAccess.verifyNativeApproval(principal, approval);
     }
 
     private ToolApprovalRequest requireForRun(
@@ -751,8 +810,12 @@ public class ToolApprovalService {
             if (!approvalRepository.expirePending(request, actor.principalId(), cutoff)) {
                 return false;
             }
-            runRepository.findByTenantAndAgentAndId(request.tenantId(), request.agentId(), request.runId())
-                    .filter(run -> run.status() == RunStatus.WAITING_APPROVAL)
+            // 过期收口使用审批原主体定位运行，并复核所对应的原会话；系统任务身份只用于记录审计。
+            var owner = new PrincipalRef(request.tenantId(), request.requestedBy(), request.requestedBy(), Set.of());
+            var originalRun = request.agentId() == null && importAccess != null
+                    ? java.util.Optional.ofNullable(importAccess.nativeRun(owner, request.runId(), request.conversationId()))
+                    : findRun(owner, request.agentId(), request.runId());
+            originalRun.filter(run -> run.status() == RunStatus.WAITING_APPROVAL)
                     .ifPresent(run -> {
                         // Run 的归属必须与审批发起事实一致；系统身份不能替代或修复错配的资源上下文。
                         if (!request.requestedBy().equals(run.principalId())) {
@@ -810,7 +873,7 @@ public class ToolApprovalService {
      */
     void closeFailedRun(PrincipalRef principal, UUID agentId, UUID runId) {
         runExecutionService.controls().withRun(runId, () -> inTransaction(() -> {
-            RunRecord current = runRepository.findByTenantAndAgentAndId(principal.tenantId(), agentId, runId)
+            RunRecord current = findRun(principal, agentId, runId)
                     .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "运行不存在"));
             if (!current.principalId().equals(principal.principalId())) {
                 throw new IllegalArgumentException("失败运行不属于当前发起主体");
@@ -822,6 +885,13 @@ public class ToolApprovalService {
         }));
     }
 
+    /** 原生项目运行必须从项目绑定和精确 owner 解析；空 Agent 不是跨主体查询的通配符。 */
+    private java.util.Optional<RunRecord> findRun(PrincipalRef principal, UUID agentId, UUID runId) {
+        if (agentId != null) return runRepository.findByTenantAndAgentAndId(principal.tenantId(), agentId, runId);
+        if (importAccess == null) return java.util.Optional.empty();
+        return java.util.Optional.ofNullable(importAccess.nativeRun(principal, runId));
+    }
+
     /** Run 进入终态后删除同一可信主体和 runId 对应的 AgentScope 状态槽。 */
     private void deleteCheckpoint(PrincipalRef principal, RunRecord run) {
         checkpointRepository.deleteSession(
@@ -830,7 +900,8 @@ public class ToolApprovalService {
 
     private ToolApprovalView view(PrincipalRef principal, ToolApprovalRequest request) {
         // 来源可能在查询与视图组装间由空会话切换；返回任何审批明细前再按固定Run复核私有性。
-        if (importAccess != null) importAccess.run(principal, request.agentId(), request.runId());
+        if (request.agentId() == null) verifyNativeApproval(principal, request);
+        else if (importAccess != null) importAccess.run(principal, request.agentId(), request.runId());
         boolean canDecide = request.status() == ToolApprovalStatus.PENDING
                 && !request.isExpired(clock.instant())
                 && request.requestedBy().equals(principal.principalId())
@@ -949,7 +1020,7 @@ public class ToolApprovalService {
      * <p>该补偿不能回滚已经持久化的等待状态；关闭而非重试可确保 HIGH 工具不会在缺少可审计审批事实时恢复。</p>
      */
     public void failRunAfterApprovalCreationFailure(PrincipalRef principal, UUID agentId, UUID runId) {
-        RunRecord current = runRepository.findByTenantAndAgentAndId(principal.tenantId(), agentId, runId).orElse(null);
+        RunRecord current = findRun(principal, agentId, runId).orElse(null);
         if (current == null) {
             return;
         }

@@ -24,7 +24,9 @@ function harness(request) {
         loadChatMessages: async () => { loads++; state.activeChatRun = null; state.chatLoading = false; return true; }};
     context.$ = id => id === "chatMessageList" ? null : ({});
     const outcome = app.slice(app.indexOf("function showChatRunOutcome("), app.indexOf("function createChatRunFailure("));
-    vm.runInNewContext(`${outcome}\n${source};globalThis.actions={setActiveChatRun,stopChatRun};`, context);
+    context.consoleVersion = "v2";
+    const {chatContextSource} = require("./chat-context-fixture.cjs");
+    vm.runInNewContext(`${chatContextSource(app)}\n${outcome}\n${source};globalThis.actions={setActiveChatRun,stopChatRun};`, context);
     context.actions.setActiveChatRun({id: "run", status: "RUNNING"});
     return {state, requests, statuses, timers, actions: context.actions, loads: () => loads,
         logout: () => { session++; }};

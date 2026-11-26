@@ -17,6 +17,8 @@ import java.util.UUID;
  * @param createdBy 创建主体标识
  * @param createdAt 会话创建时间
  * @param updatedAt 最后活动时间，作为列表游标的第一排序键
+ * @param sourceKind 会话归属类型
+ * @param projectId 原生项目会话的项目标识，Agent 会话为空
  */
 public record Conversation(
         UUID id,
@@ -25,14 +27,22 @@ public record Conversation(
         String title,
         String createdBy,
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+        ChatSourceKind sourceKind,
+        UUID projectId
 ) {
     public static final String DEFAULT_TITLE = "新会话";
 
     public Conversation {
         Objects.requireNonNull(id, "id 不能为空");
         Objects.requireNonNull(tenantId, "tenantId 不能为空");
-        Objects.requireNonNull(agentId, "agentId 不能为空");
+        Objects.requireNonNull(sourceKind, "sourceKind 不能为空");
+        if (sourceKind == ChatSourceKind.AGENT) {
+            Objects.requireNonNull(agentId, "Agent 会话的 agentId 不能为空");
+            if (projectId != null) throw new IllegalArgumentException("Agent 会话不能包含 projectId");
+        } else if (agentId != null || projectId == null) {
+            throw new IllegalArgumentException("项目会话必须指定 projectId 且不能绑定 Agent");
+        }
         if (title == null || title.isBlank() || title.length() > 200) {
             throw new IllegalArgumentException("title 长度必须为 1 到 200");
         }
@@ -44,5 +54,11 @@ public record Conversation(
         if (updatedAt.isBefore(createdAt)) {
             throw new IllegalArgumentException("updatedAt 不能早于 createdAt");
         }
+    }
+
+    /** 历史会话沿用 Agent 身份，项目来源仍由原项目绑定核验。 */
+    public Conversation(UUID id, UUID tenantId, UUID agentId, String title, String createdBy,
+                        Instant createdAt, Instant updatedAt) {
+        this(id, tenantId, agentId, title, createdBy, createdAt, updatedAt, ChatSourceKind.AGENT, null);
     }
 }

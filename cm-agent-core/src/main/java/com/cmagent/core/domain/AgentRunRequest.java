@@ -16,8 +16,8 @@ import java.util.UUID;
  *
  * @param runId 运行唯一标识，同时作为无会话运行时的 sessionId
  * @param tenantId 运行归属租户，全部参与对象的租户一致性以此为基准
- * @param agent 被运行的 Agent 定义
- * @param modelConfig 本次运行使用的模型配置，须与 Agent 绑定一致
+ * @param agent 被运行的 Agent 定义；项目运行可为空
+ * @param modelConfig 本次运行使用的模型配置，须与可信运行参数一致
  * @param principal 发起运行的认证主体
  * @param input 用户输入文本
  * @param tools 预筛选后的授权工具集合，构造时逐个校验租户归属
@@ -29,6 +29,8 @@ import java.util.UUID;
  * @param projectContext 可选的可信项目Run及受保护工具标识；与旧参考快照互斥
  * @param localClientAuthorization 可选的本轮设备授权；旧调用默认没有本机客户端能力
  * @param projectModelDisclosure 本机项目模型发送边界，仅由运行宿主注入到当前项目 Run
+ * @param executionProfile 运行宿主固定的模型及推理参数；旧 Agent 调用自动派生
+ * @param credentialFingerprint 项目运行冻结的凭据密文摘要，由宿主提供，普通运行为空
  */
 public record AgentRunRequest(
         UUID runId,
@@ -45,8 +47,34 @@ public record AgentRunRequest(
         WorkspaceContextSnapshot workspaceContext,
         ProjectRuntimeContext projectContext,
         OperationAuthorizationSnapshot localClientAuthorization,
-        com.cmagent.core.runtime.ProjectModelDisclosureGateway projectModelDisclosure
+        com.cmagent.core.runtime.ProjectModelDisclosureGateway projectModelDisclosure,
+        RuntimeExecutionProfile executionProfile,
+        String credentialFingerprint
 ) {
+    /** 保留不携带凭据版本的嵌入式构造合同；生产项目运行始终附带服务端快照。 */
+    public AgentRunRequest(UUID runId, UUID tenantId, AgentDefinition agent, ModelConfig modelConfig,
+            PrincipalRef principal, String input, List<ToolDefinition> tools, UUID conversationId,
+            List<SkillVersionView> skills, Map<UUID, List<SkillDependencyResolution>> dependencies,
+            com.cmagent.core.runtime.RunCancellation cancellation, WorkspaceContextSnapshot workspaceContext,
+            ProjectRuntimeContext projectContext, OperationAuthorizationSnapshot localClientAuthorization,
+            com.cmagent.core.runtime.ProjectModelDisclosureGateway projectModelDisclosure,
+            RuntimeExecutionProfile executionProfile) {
+        this(runId, tenantId, agent, modelConfig, principal, input, tools, conversationId, skills,
+                dependencies, cancellation, workspaceContext, projectContext, localClientAuthorization,
+                projectModelDisclosure, executionProfile, null);
+    }
+
+    /** 保留原完整构造合同；历史 Agent 调用沿用其定义中的执行参数。 */
+    public AgentRunRequest(UUID runId, UUID tenantId, AgentDefinition agent, ModelConfig modelConfig,
+            PrincipalRef principal, String input, List<ToolDefinition> tools, UUID conversationId,
+            List<SkillVersionView> skills, Map<UUID, List<SkillDependencyResolution>> dependencies,
+            com.cmagent.core.runtime.RunCancellation cancellation, WorkspaceContextSnapshot workspaceContext,
+            ProjectRuntimeContext projectContext, OperationAuthorizationSnapshot localClientAuthorization,
+            com.cmagent.core.runtime.ProjectModelDisclosureGateway projectModelDisclosure) {
+        this(runId, tenantId, agent, modelConfig, principal, input, tools, conversationId, skills,
+                dependencies, cancellation, workspaceContext, projectContext, localClientAuthorization,
+                projectModelDisclosure, null);
+    }
     /** 保留设备授权调用合同，由当前运行编排按需接入模型发送边界。 */
     public AgentRunRequest(UUID runId, UUID tenantId, AgentDefinition agent, ModelConfig modelConfig,
             PrincipalRef principal, String input, List<ToolDefinition> tools, UUID conversationId,
@@ -123,12 +151,22 @@ public record AgentRunRequest(
         Objects.requireNonNull(cancellation, "cancellation 不能为空");
         Objects.requireNonNull(runId, "runId 不能为空");
         Objects.requireNonNull(tenantId, "tenantId 不能为空");
-        Objects.requireNonNull(agent, "agent 不能为空");
+        if (agent == null && projectContext == null) {
+            throw new IllegalArgumentException("没有 Agent 的运行必须绑定可信项目上下文");
+        }
+        if (credentialFingerprint != null && (agent != null || !credentialFingerprint.matches("[0-9a-f]{64}"))) {
+            throw new IllegalArgumentException("项目模型凭据版本格式无效");
+        }
+        if (agent != null) Objects.requireNonNull(agent.modelProviderId(), "Agent 模型配置 ID 不能为空");
+        if (executionProfile == null) executionProfile = RuntimeExecutionProfile.fromAgent(agent);
+        if (agent != null && !executionProfile.equals(RuntimeExecutionProfile.fromAgent(agent))) {
+            throw new IllegalArgumentException("运行参数与 Agent 定义不一致");
+        }
         Objects.requireNonNull(modelConfig, "modelConfig 不能为空");
         Objects.requireNonNull(principal, "principal 不能为空");
         Objects.requireNonNull(input, "input 不能为空");
         if (workspaceContext != null && (!tenantId.equals(workspaceContext.tenantId())
-                || !agent.id().equals(workspaceContext.agentId()) || !runId.equals(workspaceContext.runId())
+                || agent == null || !agent.id().equals(workspaceContext.agentId()) || !runId.equals(workspaceContext.runId())
                 || !principal.principalId().equals(workspaceContext.principalId()))) {
             throw new IllegalArgumentException("参考快照不属于当前可信运行主体或 Agent");
         }
@@ -139,7 +177,7 @@ public record AgentRunRequest(
         if (projectContext != null) {
             ProjectBinding fixed = projectContext.sourceBinding();
             if (workspaceContext != null || !tenantId.equals(fixed.tenantId()) || !runId.equals(fixed.runId())
-                    || !agent.id().equals(fixed.agentId()) || !Objects.equals(conversationId, fixed.conversationId())
+                    || !Objects.equals(agent == null ? null : agent.id(), fixed.agentId()) || !Objects.equals(conversationId, fixed.conversationId())
                     || !principal.principalId().equals(fixed.ownerId())
                     || !tools.stream().map(ToolDefinition::id).collect(java.util.stream.Collectors.toSet())
                         .containsAll(projectContext.protectedToolIds()))
@@ -151,7 +189,7 @@ public record AgentRunRequest(
             if (!tenantId.equals(authorization.tenantId())
                     || !principal.principalId().equals(authorization.principalId())
                     || !runId.equals(authorization.runId())
-                    || !agent.id().equals(authorization.agentId())
+                    || agent == null || !agent.id().equals(authorization.agentId())
                     || !authorization.conversationId().equals(conversationId)
                     || projectContext != null || workspaceContext != null) {
                 throw new IllegalArgumentException("本机客户端授权不属于当前运行或范围互斥");
@@ -159,17 +197,19 @@ public record AgentRunRequest(
         }
         skills = List.copyOf(Objects.requireNonNull(skills, "skills 不能为空"));
         skillDependencies = freezeDependencies(skillDependencies);
-        if (!tenantId.equals(agent.tenantId())) {
+        // 项目运行暂不继承 Agent 技能；技能网关依赖独立的 Agent 授权上下文。
+        if (agent == null && (!skills.isEmpty() || !skillDependencies.isEmpty())) {
+            throw new IllegalArgumentException("项目运行不能加载 Agent 技能");
+        }
+        if (agent != null && !tenantId.equals(agent.tenantId())) {
             throw new IllegalArgumentException("Agent 不属于当前租户");
         }
         if (!tenantId.equals(modelConfig.tenantId())) {
             throw new IllegalArgumentException("模型配置不属于当前租户");
         }
-        UUID agentModelProviderId = Objects.requireNonNull(
-                agent.modelProviderId(), "Agent 模型配置 ID 不能为空");
         UUID modelConfigId = Objects.requireNonNull(modelConfig.id(), "模型配置 ID 不能为空");
-        if (!agentModelProviderId.equals(modelConfigId)) {
-            throw new IllegalArgumentException("模型配置与 Agent 绑定不一致");
+        if (!executionProfile.modelConfigId().equals(modelConfigId)) {
+            throw new IllegalArgumentException(agent == null ? "模型配置与运行参数不一致" : "模型配置与 Agent 绑定不一致");
         }
         if (!tenantId.equals(principal.tenantId())) {
             throw new IllegalArgumentException("调用主体不属于当前租户");
@@ -195,7 +235,7 @@ public record AgentRunRequest(
 
     /** @return 当前运行绑定的 Agent 标识 */
     public UUID agentId() {
-        return agent.id();
+        return agent == null ? null : agent.id();
     }
 
     private static Map<UUID, List<SkillDependencyResolution>> freezeDependencies(

@@ -129,6 +129,8 @@ class JdbcLocalClientDeviceRepositoryTest {
 
         UUID model = UUID.randomUUID(), agent = UUID.randomUUID();
         seedAgent(jdbc, tenant, model, agent, now);
+        verifyBindingAfterRename(jdbc, transaction, device, agent, now);
+        verifyBindingAfterRename(jdbc, transaction, device, null, now);
         verifyClientProjectCommands(jdbc, transaction, device, agent, now);
         var conversation = new Conversation(UUID.randomUUID(), tenant, agent, "设备授权会话", "Owner", now, now);
         new JdbcConversationRepository(jdbc).save(tenant, conversation);
@@ -275,6 +277,79 @@ class JdbcLocalClientDeviceRepositoryTest {
                 releaseTransaction.countDown();
             }
         }
+    }
+
+    /** 历史及原生项目会话均保留原根和版本快照，展示名变化后仍能安全创建下一轮。 */
+    private void verifyBindingAfterRename(JdbcClient jdbc, TransactionTemplate tx,
+            LocalClientDevice originalDevice, UUID agent, Instant now) {
+        UUID tenant = originalDevice.tenantId(), projectId = UUID.randomUUID(), rootId = UUID.randomUUID();
+        var devices = new JdbcLocalClientDeviceRepository(jdbc, tx);
+        var device = new LocalClientDevice(UUID.randomUUID(), tenant, "Owner", "版本测试设备",
+                originalDevice.platform(), originalDevice.publicKey(), LocalClientDevice.State.ACTIVE, 1, now, now);
+        assertThat(devices.insert(device)).isTrue();
+        var projects = new JdbcClientProjectRepository(jdbc, tx);
+        var bindings = new JdbcClientProjectBindingRepository(jdbc, tx);
+        var conversations = new JdbcConversationRepository(jdbc);
+        var runs = new JdbcRunRepository(jdbc);
+        var project = new ClientProject(projectId, tenant, "Owner", device.id(), rootId,
+                "a".repeat(64), "原名称", ClientProject.State.ACTIVE, 1, now, now);
+        assertThat(projects.insert(project)).isTrue();
+        var conversation = agent == null
+                ? new Conversation(UUID.randomUUID(), tenant, null, "项目会话", "Owner", now, now,
+                        com.cmagent.core.domain.ChatSourceKind.CLIENT_PROJECT, projectId)
+                : new Conversation(UUID.randomUUID(), tenant, agent, "历史会话", "Owner", now, now);
+        conversations.saveWithWorkspaceProtocol(tenant, conversation, agent == null ? 5 : 0);
+        var fixed = new ClientProjectBinding(tenant, "Owner", projectId, agent, conversation.id(), null,
+                device.id(), rootId, project.rootIdentity(), 1, now);
+        assertThat(bindings.insertConversation(fixed)).isTrue();
+        assertThat(projects.rename(tenant, "Owner", projectId, 1, "新名称", now.plusSeconds(1))).isTrue();
+        var run = agent == null
+                ? new RunRecord(UUID.randomUUID(), tenant, null, "Owner", com.cmagent.core.domain.RunKind.NORMAL,
+                        com.cmagent.core.domain.RunStatus.RUNNING, "测试", "", "", now, null,
+                        com.cmagent.core.domain.ChatSourceKind.CLIENT_PROJECT, projectId)
+                : RunRecord.create(UUID.randomUUID(), tenant, agent, "Owner", "测试", now);
+        runs.saveWithWorkspaceProtocol(tenant, run, 5);
+        var runBinding = new ClientProjectBinding(tenant, "Owner", projectId, agent, conversation.id(), run.id(),
+                device.id(), rootId, project.rootIdentity(), 1, now);
+        assertThat(bindings.insertRun(new ClientProjectBinding(UUID.randomUUID(), "Owner", projectId, agent,
+                conversation.id(), run.id(), device.id(), rootId, project.rootIdentity(), 1, now))).isFalse();
+        assertThat(bindings.insertRun(new ClientProjectBinding(tenant, "owner", projectId, agent,
+                conversation.id(), run.id(), device.id(), rootId, project.rootIdentity(), 1, now))).isFalse();
+        assertThat(bindings.insertRun(new ClientProjectBinding(tenant, "Owner", projectId, agent,
+                conversation.id(), run.id(), UUID.randomUUID(), rootId, project.rootIdentity(), 1, now))).isFalse();
+        assertThat(bindings.insertRun(new ClientProjectBinding(tenant, "Owner", projectId, agent,
+                conversation.id(), run.id(), device.id(), UUID.randomUUID(), project.rootIdentity(), 1, now))).isFalse();
+        assertThat(bindings.insertRun(new ClientProjectBinding(tenant, "Owner", projectId, agent,
+                conversation.id(), run.id(), device.id(), rootId, "b".repeat(64), 1, now))).isFalse();
+        assertThat(bindings.insertRun(new ClientProjectBinding(tenant, "Owner", projectId, agent,
+                conversation.id(), run.id(), device.id(), rootId, project.rootIdentity(), 2, now))).isFalse();
+        // 撤销设备即使在同一事务内也不能用旧会话继续发送；回滚只用于复用该测试设备。
+        tx.executeWithoutResult(status -> {
+            assertThat(devices.revoke(tenant, "Owner", device.id(), 1, now.plusSeconds(1))).isTrue();
+            assertThat(bindings.insertRun(runBinding)).isFalse();
+            status.setRollbackOnly();
+        });
+        assertThat(bindings.insertRun(runBinding)).isTrue();
+        assertThat(bindings.run(tenant, "Owner", run.id())).contains(runBinding);
+        var staleConversation = agent == null
+                ? new Conversation(UUID.randomUUID(), tenant, null, "新会话", "Owner", now, now,
+                        com.cmagent.core.domain.ChatSourceKind.CLIENT_PROJECT, projectId)
+                : new Conversation(UUID.randomUUID(), tenant, agent, "新会话", "Owner", now, now);
+        conversations.saveWithWorkspaceProtocol(tenant, staleConversation, agent == null ? 5 : 0);
+        assertThat(bindings.insertConversation(new ClientProjectBinding(tenant, "Owner", projectId, agent,
+                staleConversation.id(), null, device.id(), rootId, project.rootIdentity(), 1, now))).isFalse();
+        assertThat(bindings.insertConversation(new ClientProjectBinding(tenant, "Owner", projectId, agent,
+                staleConversation.id(), null, device.id(), rootId, project.rootIdentity(), 2, now))).isTrue();
+        var archivedRun = agent == null
+                ? new RunRecord(UUID.randomUUID(), tenant, null, "Owner", com.cmagent.core.domain.RunKind.NORMAL,
+                        com.cmagent.core.domain.RunStatus.RUNNING, "测试", "", "", now, null,
+                        com.cmagent.core.domain.ChatSourceKind.CLIENT_PROJECT, projectId)
+                : RunRecord.create(UUID.randomUUID(), tenant, agent, "Owner", "测试", now);
+        runs.saveWithWorkspaceProtocol(tenant, archivedRun, 5);
+        assertThat(projects.archive(tenant, "Owner", projectId, 2, now.plusSeconds(2))).isTrue();
+        var afterArchive = new ClientProjectBinding(tenant, "Owner", projectId, agent, conversation.id(),
+                archivedRun.id(), device.id(), rootId, project.rootIdentity(), 1, now);
+        assertThat(bindings.insertRun(afterArchive)).isFalse();
     }
 
     /** 复用测试独占数据库验证协议 5 的首次来源、任务唯一领取、命令 CAS 与未知状态隔离。 */

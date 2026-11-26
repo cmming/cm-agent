@@ -9,7 +9,7 @@ import java.util.UUID;
  * @param tenantId 可信租户
  * @param ownerId 原创建者，必须与关联会话及运行发起者精确一致
  * @param projectId 项目标识
- * @param agentId 固定Agent
+ * @param agentId 历史会话固定智能体，原生项目会话为空
  * @param conversationId 固定会话
  * @param runId Run绑定时非空，会话绑定时为空
  * @param rootBindingId 固定根登记，不随当前显示名变化
@@ -27,7 +27,7 @@ public record LocalProjectBinding(UUID tenantId, String ownerId, UUID projectId,
     @Override public int protocol() { return PROTOCOL; }
 
     public LocalProjectBinding {
-        Objects.requireNonNull(tenantId); Objects.requireNonNull(projectId); Objects.requireNonNull(agentId);
+        Objects.requireNonNull(tenantId); Objects.requireNonNull(projectId);
         Objects.requireNonNull(conversationId); Objects.requireNonNull(rootBindingId); Objects.requireNonNull(createdAt);
         if (ownerId == null || ownerId.isBlank() || ownerId.length() > 200
                 || nodeId == null || nodeId.isBlank() || nodeId.length() > 200

@@ -9,7 +9,7 @@ import java.util.UUID;
  * 封装受治理工具调用所需的主体、Agent、运行和输入上下文。
  *
  * @param tenantId 调用归属租户，必须与主体租户一致
- * @param agentId 发起调用的 Agent 标识
+ * @param agentId 发起调用的 Agent 标识；原生项目运行为空并由网关另行核验来源
  * @param principal 发起调用的认证主体，来自认证上下文
  * @param runId 所属运行标识
  * @param toolCallId 本次工具调用的唯一标识，用于关联运行历史与审计
@@ -48,7 +48,6 @@ public record ToolInvocationRequest(
      */
     public ToolInvocationRequest {
         Objects.requireNonNull(tenantId, "tenantId 不能为空");
-        Objects.requireNonNull(agentId, "agentId 不能为空");
         Objects.requireNonNull(principal, "principal 不能为空");
         Objects.requireNonNull(runId, "runId 不能为空");
         Objects.requireNonNull(toolCallId, "toolCallId 不能为空");

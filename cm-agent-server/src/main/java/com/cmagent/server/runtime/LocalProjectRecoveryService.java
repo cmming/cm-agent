@@ -69,7 +69,11 @@ public final class LocalProjectRecoveryService {
     }
 
     private boolean recoverRun(LocalProjectBinding binding) {
-        var run = runs.findByTenantAndAgentAndId(binding.tenantId(), binding.agentId(), binding.runId()).orElseThrow();
+        // 原生项目运行按固定来源和所有者查找；历史运行继续走原 Agent 索引。
+        var run = (binding.agentId() == null
+                ? runs.findProjectRun(binding.tenantId(), binding.ownerId(),
+                    com.cmagent.core.domain.ChatSourceKind.LOCAL_PROJECT, binding.projectId(), binding.runId())
+                : runs.findByTenantAndAgentAndId(binding.tenantId(), binding.agentId(), binding.runId())).orElseThrow();
         if (!run.principalId().equals(binding.ownerId()) || run.kind() != RunKind.NORMAL
                 || runs.workspaceProtocol(binding.tenantId(), binding.agentId(), binding.runId()) != LocalProjectBinding.PROTOCOL)
             throw new IllegalStateException("失联运行来源不一致");
@@ -97,7 +101,7 @@ public final class LocalProjectRecoveryService {
 
     private static boolean sameRun(LocalProjectBinding binding, LocalProjectOperation operation) {
         return operation.tenantId().equals(binding.tenantId()) && operation.ownerId().equals(binding.ownerId())
-                && operation.projectId().equals(binding.projectId()) && operation.agentId().equals(binding.agentId())
+                && operation.projectId().equals(binding.projectId()) && java.util.Objects.equals(operation.agentId(), binding.agentId())
                 && operation.conversationId().equals(binding.conversationId()) && operation.runId().equals(binding.runId());
     }
 

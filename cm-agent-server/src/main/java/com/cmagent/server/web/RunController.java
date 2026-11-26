@@ -6,7 +6,9 @@ import com.cmagent.api.ApiPageRequest;
 import com.cmagent.api.ApiPageResponse;
 import com.cmagent.core.domain.AgentRunResult;
 import com.cmagent.core.domain.RunPageRequest;
+import com.cmagent.core.domain.RunQueryFilter;
 import com.cmagent.core.domain.RunRecord;
+import com.cmagent.core.domain.RunStatus;
 import com.cmagent.core.domain.RunToolCall;
 import com.cmagent.core.security.AuthorizationDecision;
 import com.cmagent.core.security.PermissionEvaluator;
@@ -244,42 +246,72 @@ public class RunController {
     }
 
     /**
-     * 按游标分页查询指定 Agent 的运行记录。
+     * 按游标与可选状态/关键词/时间范围分页查询指定 Agent 的运行记录。
      *
      * @param agentId        Agent 标识
      * @param limit          单页最大记录数
      * @param cursor         上一页返回的游标，可为空
+     * @param status         可选运行状态筛选
+     * @param query          可选关键字或运行编号筛选
+     * @param from           可选开始时间下界（ISO-8601 UTC 时间戳）
+     * @param to             可选开始时间上界（ISO-8601 UTC 时间戳）
      * @param authentication 当前请求认证信息
      * @return 当前页记录及下一页游标
-     * @throws ResponseStatusException 未认证、无权限或游标格式错误时抛出
+     * @throws ResponseStatusException 未认证、无权限或查询参数格式错误时抛出
      */
     @GetMapping
     public RunPageResponse list(
             @PathVariable("agentId") UUID agentId,
             @RequestParam(name = "limit", defaultValue = "20") int limit,
             @RequestParam(name = "cursor", required = false) String cursor,
+            @RequestParam(name = "status", required = false) String status,
+            @RequestParam(name = "query", required = false) String query,
+            @RequestParam(name = "from", required = false) String from,
+            @RequestParam(name = "to", required = false) String to,
             Authentication authentication
     ) {
         PrincipalRef principal = principal(authentication);
         authorize(principal, "agent:read", "AGENT", agentId.toString());
         CursorPosition position = decodeCursor(cursor);
+        RunQueryFilter filter = parseRunFilter(status, query, from, to);
         RunPageRequest pageRequest = new RunPageRequest(
                 limit,
                 position == null ? null : position.startedAt(),
                 position == null ? null : position.id()
         );
-        List<RunRecord> items = persistenceService.list(principal, agentId, pageRequest);
+        List<RunRecord> items = filter.isEmpty()
+                ? persistenceService.list(principal, agentId, pageRequest)
+                : persistenceService.list(principal, agentId, pageRequest, filter);
         String nextCursor = null;
         if (items.size() == limit && !items.isEmpty()) {
             RunRecord last = items.getLast();
-            boolean hasNext = !persistenceService.list(
-                    principal, agentId, new RunPageRequest(1, last.startedAt(), last.id())
-            ).isEmpty();
+            RunPageRequest probe = new RunPageRequest(1, last.startedAt(), last.id());
+            boolean hasNext = !(filter.isEmpty()
+                    ? persistenceService.list(principal, agentId, probe)
+                    : persistenceService.list(principal, agentId, probe, filter)).isEmpty();
             if (hasNext) {
                 nextCursor = encodeCursor(last);
             }
         }
         return new RunPageResponse(items, nextCursor);
+    }
+
+    /** 兼容无筛选条件的既有测试调用签名。 */
+    public RunPageResponse list(UUID agentId, int limit, String cursor, Authentication authentication) {
+        return list(agentId, limit, cursor, null, null, null, null, authentication);
+    }
+
+    private RunQueryFilter parseRunFilter(String status, String query, String from, String to) {
+        try {
+            RunStatus parsedStatus = status == null || status.isBlank()
+                    ? null
+                    : RunStatus.valueOf(status.trim().toUpperCase(java.util.Locale.ROOT));
+            Instant fromInstant = from == null || from.isBlank() ? null : Instant.parse(from.trim());
+            Instant toInstant = to == null || to.isBlank() ? null : Instant.parse(to.trim());
+            return new RunQueryFilter(parsedStatus, query, fromInstant, toInstant);
+        } catch (RuntimeException ignored) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求参数不合法");
+        }
     }
 
     /**

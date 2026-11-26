@@ -4,10 +4,11 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const {chatContextSource} = require("./chat-context-fixture.cjs");
 const core = require("../../main/resources/META-INF/resources/assets/console-core.js");
 
 // 执行真实审批控制器，以SSE终态驱动页面；不因完整拒绝没有assistant正文而保留等待提示。
-function harness(events, refresh = async () => {}) {
+function harness(events, refresh = async () => {}, unified = false) {
     const app = fs.readFileSync(path.join(__dirname, "../../main/resources/META-INF/resources/assets/app.js"), "utf8");
     const source = app.slice(app.indexOf("async function submitApprovalDecision("), app.indexOf("// 此操作只查询 GET"));
     const state = {selectedAgentId:"agent", selectedConversationId:"conversation", approvalSubmissions:new Set(),
@@ -15,7 +16,8 @@ function harness(events, refresh = async () => {}) {
     const statuses = [], requests = [];
     const approval = {approvalId:"approval", agentId:"agent", conversationId:"conversation", runId:"run",
         status:"PENDING", canDecide:true, version:1, items:[{itemId:"item"}]};
-    const context = {state, core, sessionEpoch:{capture:()=>1,isCurrent:()=>true},
+    const context = {state, core, consoleVersion:unified ? "v3" : "v2", sessionEpoch:{capture:()=>1,isCurrent:()=>true},
+        window: {CmAgentV3ConversationNavigation: require("../../main/resources/META-INF/resources/console/v3/assets/chat-navigation.js")},
         collectApprovalChoices:()=>[{itemId:"item",decision:"DENY"}],
         renderChatApprovals(){}, renderMarkdown(){}, renderChatProgress(){},
         $:id=>({id,focus(){}}), appendChatStreamingMessage:()=>({output:{},article:{remove(){}}}),
@@ -26,9 +28,19 @@ function harness(events, refresh = async () => {}) {
         api:{stream:async(url,options,accept)=>{requests.push({url,options});await events(accept);}}};
     const outcome = app.slice(app.indexOf("function showChatRunOutcome("), app.indexOf("function createChatRunFailure("));
     context.$ = id => id === "chatMessageList" ? null : ({id,focus(){}});
-    vm.runInNewContext(`${outcome}\n${source};globalThis.submit=submitApprovalDecision;`,context);
+    vm.runInNewContext(`${chatContextSource(app)}\n${outcome}\n${source};globalThis.submit=submitApprovalDecision;`,context);
     return {state,statuses,requests,submit:()=>context.submit(approval,{})};
 }
+
+test("V3 预选下一轮 Agent 后仍把决定发给原会话和原 Run", async () => {
+    const flow = harness(async accept => accept({type:"completed", data:{run:{runId:"run", status:"DENIED"}}}),
+        async () => {}, true);
+    flow.state.selectedAgentId = "next-agent";
+    await flow.submit();
+    assert.equal(flow.requests.length, 1);
+    assert.equal(flow.requests[0].url, "/api/conversations/conversation/runs/run/approvals/approval/decision/stream");
+    assert.match(flow.statuses.at(-1)?.message || "", /已拒绝/);
+});
 
 test("完整拒绝的SSE终态清除旧暂停提示并保留一次写入",async()=>{
     const flow=harness(async accept=>{

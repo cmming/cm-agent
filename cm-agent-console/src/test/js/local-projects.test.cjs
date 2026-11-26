@@ -558,3 +558,53 @@ test("搜索显示受限与覆盖预算提示，旧项目迟到结果丢弃，�
     await document.getElementById("projectSearchResults").children[0].click();
     assert.match(calls.at(-1), /\/b\/text\?/); assert.equal(document.getElementById("projectReferenceFile").disabled, false); page.dispose();
 });
+
+
+test("本机项目能力关闭时仍可从 V3 侧栏打开设备项目", async () => {
+    const document = dom(); document.body = {dataset: {consoleVersion: "v3"}};
+    let tree, selected, rendered;
+    const page = projects.createChatPage({document, getSessionEpoch: () => 1,
+        host: {...host(), CmAgentV3ProjectTree: {create(options) { tree = options; return {render(items) { rendered = items; }, dispose() {}}; }},
+            CmAgentClientProjects: {createClientProjectPage({onProjectsChanged, onConversationsChanged}) {
+                return {async mount() { onProjectsChanged([{id: "device-project", name: "设备项目"}]); },
+                    selectProject(id) { selected = id; onConversationsChanged([{id: "thread", title: "会话"}], "thread"); },
+                    dispose() {}};
+            }}},
+        api: {request: async url => {
+            if (url === "/api/projects/capabilities") return {enabled: false};
+            throw new Error(url);
+        }}});
+    await page.mount();
+    assert.equal(rendered[0].source, "client");
+    await tree.selectProject("device-project", "client");
+    assert.equal(selected, "device-project");
+    assert.equal(document.getElementById("clientProjectChatMount").hidden, false);
+    page.dispose();
+});
+
+test("切到设备项目后迟到的本机会话不能覆盖设备会话树", async () => {
+    const document = dom(); document.body = {dataset: {consoleVersion: "v3"}};
+    document.getElementById("chatProjectConversationTemplate").content = {cloneNode: () => document.createElement("section")};
+    let tree, localChanged, latest, disposed = false;
+    const page = projects.createChatPage({document, getSessionEpoch: () => 1,
+        host: {...host(), CmAgentV3ProjectTree: {create(options) { tree = options; return {render(items, id, conversations) { latest = {id, conversations}; }, dispose() {}}; }},
+            CmAgentProjectDevelopment: {create({onConversationsChanged}) { localChanged = onConversationsChanged; return {async mount() {}, dispose() { disposed = true; }}; }},
+            CmAgentClientProjects: {createClientProjectPage({onProjectsChanged, onConversationsChanged}) {
+                return {async mount() { onProjectsChanged([{id: "device", name: "设备项目"}]); },
+                    selectProject() { onConversationsChanged([{id: "device-thread"}], "device-thread"); }, dispose() {}};
+            }}},
+        api: {request: async url => {
+            if (url === "/api/projects/capabilities") return {enabled: true, conversations: true};
+            if (url.startsWith("/api/projects?")) return [{id: "local", name: "本机项目"}];
+            if (url === "/api/projects/local") return {id: "local", name: "本机项目", state: "ACTIVE"};
+            throw new Error(url);
+        }}});
+    await page.mount();
+    await tree.selectProject("local", "local");
+    await tree.selectProject("device", "client");
+    localChanged([{id: "stale-local-thread"}], "stale-local-thread");
+    assert.equal(disposed, true);
+    assert.equal(latest.id, "device");
+    assert.equal(latest.conversations[0].id, "device-thread");
+    page.dispose();
+});

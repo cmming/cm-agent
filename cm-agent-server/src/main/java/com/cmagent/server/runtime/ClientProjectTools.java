@@ -3,6 +3,8 @@ package com.cmagent.server.runtime;
 import com.cmagent.core.domain.ClientProject;
 import com.cmagent.core.domain.ClientProjectBinding;
 import com.cmagent.core.domain.ClientProjectTask;
+import com.cmagent.core.domain.ChatSourceKind;
+import com.cmagent.core.domain.LocalClientDevice;
 import com.cmagent.core.domain.RunRecord;
 import com.cmagent.core.domain.RunStatus;
 import com.cmagent.core.domain.ToolDefinition;
@@ -12,6 +14,7 @@ import com.cmagent.core.repository.ClientProjectBindingRepository;
 import com.cmagent.core.repository.ClientProjectOperationRepository;
 import com.cmagent.core.repository.ClientProjectRepository;
 import com.cmagent.core.repository.ClientProjectTaskRepository;
+import com.cmagent.core.repository.LocalClientDeviceRepository;
 import com.cmagent.core.repository.RunRepository;
 import com.cmagent.core.repository.ToolApprovalRepository;
 import com.cmagent.core.runtime.ToolInvocationInfrastructureException;
@@ -49,6 +52,8 @@ public final class ClientProjectTools {
     private final ClientProjectProperties properties;
     private final Clock clock;
     private final ClientProjectReadSnapshots snapshots;
+    /** 即使命中已冻结正文也必须复查设备撤销。 */
+    private final LocalClientDeviceRepository devices;
 
     public ClientProjectTools(RunRepository runs, ClientProjectRepository projects,
             ClientProjectBindingRepository bindings, ClientProjectOperationRepository operations,
@@ -57,7 +62,7 @@ public final class ClientProjectTools {
             ClientProjectToolCatalog catalog, ClientProjectService service,
             PermissionEvaluator permissions, AuditAppender audit, ObjectMapper json,
             ClientProjectProperties properties, Clock clock,
-            ClientProjectReadSnapshots snapshots) {
+            ClientProjectReadSnapshots snapshots, LocalClientDeviceRepository devices) {
         this.runs = Objects.requireNonNull(runs);
         this.projects = Objects.requireNonNull(projects);
         this.bindings = Objects.requireNonNull(bindings);
@@ -73,6 +78,7 @@ public final class ClientProjectTools {
         this.properties = Objects.requireNonNull(properties);
         this.clock = Objects.requireNonNull(clock);
         this.snapshots = Objects.requireNonNull(snapshots);
+        this.devices = Objects.requireNonNull(devices);
     }
 
     boolean handles(ToolInvocationRequest request) {
@@ -83,19 +89,22 @@ public final class ClientProjectTools {
         if (!permissions.check(request.principal(), "project:read").allowed()) {
             return ToolInvocationResult.deniedProtected("当前账号缺少设备项目读取权限");
         }
-        RunRecord run = runs.findByTenantAndAgentAndId(request.tenantId(), request.agentId(),
-                request.runId()).orElse(null);
+        ClientProjectBinding binding = bindings.run(request.tenantId(),
+                request.principal().principalId(), request.runId()).orElse(null);
+        if (binding == null || !Objects.equals(binding.agentId(), request.agentId())) {
+            return ToolInvocationResult.deniedProtected("设备项目运行来源缺失或不一致");
+        }
+        // 原生项目运行没有 Agent；必须用仓储中的项目绑定及认证主体交叉核验运行头和来源见证。
+        RunRecord run = request.agentId() == null
+                ? runs.findProjectRun(request.tenantId(), request.principal().principalId(),
+                        ChatSourceKind.CLIENT_PROJECT, binding.projectId(), request.runId()).orElse(null)
+                : runs.findByTenantAndAgentAndId(request.tenantId(), request.agentId(), request.runId()).orElse(null);
         if (run == null || !run.principalId().equals(request.principal().principalId())
                 || run.status() != RunStatus.RUNNING && run.status() != RunStatus.WAITING_APPROVAL
-                || runs.workspaceProtocol(request.tenantId(), request.agentId(), request.runId())
+                || request.agentId() != null && runs.workspaceProtocol(request.tenantId(), request.agentId(), request.runId())
                     != ClientProjectBinding.PROTOCOL
                 || !catalog.valid(tool)) {
             return ToolInvocationResult.deniedProtected("当前运行没有该设备项目工具的有效授权");
-        }
-        ClientProjectBinding binding = bindings.run(request.tenantId(),
-                request.principal().principalId(), request.runId()).orElse(null);
-        if (binding == null || !binding.agentId().equals(request.agentId())) {
-            return ToolInvocationResult.deniedProtected("设备项目运行来源缺失或不一致");
         }
         ClientProject project = projects.find(binding.tenantId(), binding.ownerId(),
                 binding.projectId()).orElse(null);
@@ -104,6 +113,10 @@ public final class ClientProjectTools {
                 || !project.clientRootId().equals(binding.clientRootId())
                 || !project.rootIdentity().equals(binding.rootIdentity())) {
             return ToolInvocationResult.deniedProtected("设备项目来源已变化或不可用");
+        }
+        // 设备 ID 只能来自已核验绑定，且租户与主体必须来自认证上下文；撤销后不能读取缓存正文。
+        if (!deviceActive(request, binding)) {
+            return ToolInvocationResult.deniedProtected("设备不存在或已撤销");
         }
         try {
             ClientProjectToolCatalog.Kind kind = ClientProjectToolCatalog
@@ -208,6 +221,11 @@ public final class ClientProjectTools {
                 snapshots.afterApply(request.principal(), binding,
                         service.changePreview(request.principal(), project.id(), operationId));
             }
+            // 读取缓存可能与撤销并发；交付正文之前再查一次，避免已观察到撤销仍交付结果。
+            if ((kind == ClientProjectToolCatalog.Kind.READ || kind == ClientProjectToolCatalog.Kind.SEARCH)
+                    && !deviceActive(request, binding)) {
+                return ToolInvocationResult.deniedProtected("设备不存在或已撤销");
+            }
             return ToolInvocationResult.succeededProtected(json.writeValueAsString(output),
                     "设备项目工具已完成，请在项目面板查看结果");
         } catch (LocalProjectAccessException failure) {
@@ -221,6 +239,14 @@ public final class ClientProjectTools {
         } catch (RuntimeException failure) {
             throw new ToolInvocationInfrastructureException("设备项目工具支撑设施不可用", failure);
         }
+    }
+
+    private boolean deviceActive(ToolInvocationRequest request, ClientProjectBinding binding) {
+        return devices.find(request.tenantId(), request.principal().principalId(), binding.deviceId())
+                .filter(device -> device.tenantId().equals(request.tenantId())
+                        && device.ownerId().equals(request.principal().principalId())
+                        && device.id().equals(binding.deviceId())
+                        && device.state() == LocalClientDevice.State.ACTIVE).isPresent();
     }
 
     private JsonNode await(com.cmagent.api.PrincipalRef principal,

@@ -6,6 +6,7 @@
 
 ## 2026-11-13 之后的工作包
 
+- [2026-11-25 Console V3 前端专项优化](progress/2026-11-25-console-v3-frontend-optimization-ledger.md)：含 `R0` 样式瘦身/交互与实屏视觉修复，以及 `R1` 二轮 `compatibility.css` 残留 V2 蓝灰清零、V1 样式渗漏隔离、项目页左栏短视口自适应与全站焦点/圆角令牌统一（不改后端与 V1/V2）。
 - [2026-11-20 本地项目页字阶与会话态收敛](progress/2026-11-20-projects-typeset-refresh-ledger.md)：固定产品字阶，重排真实会话，并把项目会话导航移到左侧项目列表下方。
 - [2026-11-20 本地项目页布局优化](progress/2026-11-20-projects-layout-refresh-ledger.md)：重组环境与来源控制带、项目列表/详情层级、窄屏单列和共享样式缓存版本。
 - [2026-11-18 桌面项目聊天实施](progress/2026-11-18-desktop-project-chat-delivery-ledger.md)承接 R2 设计，记录前后端实施、三档权限和 Windows x64 试装。

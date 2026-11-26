@@ -94,7 +94,7 @@ public class ApprovalExpiryScanner {
     private void diagnose(ToolApprovalRequest candidate, RuntimeException failure) {
         diagnostics.error(new DiagnosticContext(UUID.randomUUID().toString(), "APPROVAL_EXPIRY",
                 "APPROVAL_EXPIRY_FAILED", candidate == null ? null : candidate.tenantId().toString(),
-                "system:approval-expiry", candidate == null ? null : candidate.agentId().toString(),
+                "system:approval-expiry", candidate == null || candidate.agentId() == null ? null : candidate.agentId().toString(),
                 candidate == null ? null : candidate.runId().toString(), null, null,
                 candidate == null ? "operation=discover" : "operation=expire,approvalId=" + candidate.id()), failure);
     }

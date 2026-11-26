@@ -3,6 +3,7 @@ package com.cmagent.server.web;
 import com.cmagent.api.PrincipalRef;
 import com.cmagent.core.audit.AuditEvent;
 import com.cmagent.core.audit.AuditPageRequest;
+import com.cmagent.core.audit.AuditQueryFilter;
 import com.cmagent.core.audit.AuditEventRepository;
 import com.cmagent.core.security.AuthorizationDecision;
 import com.cmagent.core.security.PermissionEvaluator;
@@ -71,19 +72,31 @@ public class AuditController {
     }
 
     /**
-     * 按游标查询当前租户的审计事件。
+     * 按游标与可选条件筛选当前租户的审计事件。
      *
+     * @param authentication 当前请求认证信息
      * @param limit          单页最大事件数
      * @param cursor         上一页返回的游标，可为空
-     * @param authentication 当前请求认证信息
+     * @param status         可选事件状态筛选
+     * @param eventType      可选事件类型筛选
+     * @param principalId    可选操作主体标识筛选
+     * @param query          可选关键词或错误编号筛选
+     * @param from           可选开始时间（ISO-8601 UTC 时间戳）
+     * @param to             可选结束时间（ISO-8601 UTC 时间戳）
      * @return 审计事件分页结果
-     * @throws ResponseStatusException 未认证、无权限或游标格式错误时抛出
+     * @throws ResponseStatusException 未认证、无权限或查询参数格式错误时抛出
      */
     @GetMapping
     public AuditPage list(
             Authentication authentication,
             @RequestParam(name = "limit", defaultValue = "100") int limit,
-            @RequestParam(name = "cursor", required = false) String cursor
+            @RequestParam(name = "cursor", required = false) String cursor,
+            @RequestParam(name = "status", required = false) String status,
+            @RequestParam(name = "eventType", required = false) String eventType,
+            @RequestParam(name = "principalId", required = false) String principalId,
+            @RequestParam(name = "query", required = false) String query,
+            @RequestParam(name = "from", required = false) String from,
+            @RequestParam(name = "to", required = false) String to
     ) {
         if (limit < 1 || limit > 100) {
             throw invalidRequest();
@@ -94,22 +107,53 @@ public class AuditController {
         if (position != null && !auditEventRepository.supportsCursorPagination()) {
             throw invalidRequest();
         }
+        AuditQueryFilter filter = parseFilter(status, eventType, principalId, query, from, to);
+        if (!filter.isEmpty() && !auditEventRepository.supportsFiltering()) {
+            throw invalidRequest();
+        }
         AuditPageRequest pageRequest = new AuditPageRequest(
                 limit,
                 position == null ? null : position.createdAt(),
                 position == null ? null : position.id()
         );
-        List<AuditEvent> storedItems = auditEventRepository.listByTenant(principal.tenantId(), pageRequest);
+        List<AuditEvent> storedItems = filter.isEmpty()
+                ? auditEventRepository.listByTenant(principal.tenantId(), pageRequest)
+                : auditEventRepository.listByTenant(principal.tenantId(), pageRequest, filter);
         String nextCursor = null;
         if (auditEventRepository.supportsCursorPagination() && storedItems.size() == limit && !storedItems.isEmpty()) {
             AuditEvent last = storedItems.getLast();
-            boolean hasNext = !auditEventRepository.listByTenant(
-                    principal.tenantId(), new AuditPageRequest(1, last.createdAt(), last.id())).isEmpty();
+            AuditPageRequest probe = new AuditPageRequest(1, last.createdAt(), last.id());
+            boolean hasNext = !(filter.isEmpty()
+                    ? auditEventRepository.listByTenant(principal.tenantId(), probe)
+                    : auditEventRepository.listByTenant(principal.tenantId(), probe, filter)).isEmpty();
             if (hasNext) {
                 nextCursor = encodeCursor(last);
             }
         }
         return new AuditPage(storedItems.stream().map(this::redact).toList(), nextCursor);
+    }
+
+    /** 兼容无筛选条件的既有单元测试直接调用签名。 */
+    public AuditPage list(Authentication authentication, int limit, String cursor) {
+        return list(authentication, limit, cursor, null, null, null, null, null, null);
+    }
+
+    private AuditQueryFilter parseFilter(
+            String status, String eventType, String principalId, String query, String from, String to) {
+        try {
+            Instant fromInstant = parseOptionalInstant(from);
+            Instant toInstant = parseOptionalInstant(to);
+            return new AuditQueryFilter(status, eventType, principalId, query, fromInstant, toInstant);
+        } catch (RuntimeException ignored) {
+            throw invalidRequest();
+        }
+    }
+
+    private static Instant parseOptionalInstant(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        return Instant.parse(value.trim());
     }
 
     /**

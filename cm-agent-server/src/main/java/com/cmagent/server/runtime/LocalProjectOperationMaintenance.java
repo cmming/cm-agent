@@ -131,7 +131,11 @@ public final class LocalProjectOperationMaintenance {
         if (!binding.tenantId().equals(principal.tenantId()) || !binding.ownerId().equals(principal.principalId())
                 || !binding.projectId().equals(projectId) || !Objects.equals(binding.runId(), runId))
             throw denied("PROJECT_OPERATION_NOT_FOUND", 404, "项目操作不存在或不可访问");
-        var run = runs.findByTenantAndAgentAndId(principal.tenantId(), binding.agentId(), runId)
+        // 原生项目运行没有 Agent，必须以认证主体与固定项目来源定位。
+        var run = (binding.agentId() == null
+                ? runs.findProjectRun(principal.tenantId(), principal.principalId(),
+                    com.cmagent.core.domain.ChatSourceKind.LOCAL_PROJECT, binding.projectId(), runId)
+                : runs.findByTenantAndAgentAndId(principal.tenantId(), binding.agentId(), runId))
                 .orElseThrow(() -> denied("PROJECT_OPERATION_NOT_FOUND", 404, "项目操作不存在或不可访问"));
         if (!resources.run(principal, run).equals(binding))
             throw denied("PROJECT_OPERATION_NOT_FOUND", 404, "项目操作不存在或不可访问");
@@ -157,7 +161,7 @@ public final class LocalProjectOperationMaintenance {
     }
 
     private static void requireOrigin(LocalProjectBinding source, LocalProjectOperation value) {
-        if (!source.agentId().equals(value.agentId()) || !source.conversationId().equals(value.conversationId()))
+        if (!Objects.equals(source.agentId(), value.agentId()) || !source.conversationId().equals(value.conversationId()))
             throw denied("PROJECT_OPERATION_NOT_FOUND", 404, "项目操作不存在或不可访问");
     }
 

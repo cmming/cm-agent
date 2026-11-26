@@ -10,7 +10,7 @@ import java.util.UUID;
  * @param tenantId 可信租户
  * @param ownerId 精确原主体
  * @param projectId 固定设备项目
- * @param agentId 固定智能体
+ * @param agentId 历史会话固定智能体，原生项目会话为空
  * @param conversationId 固定会话
  * @param runId 当前 Run；会话绑定时为空
  * @param deviceId 固定执行设备
@@ -28,7 +28,6 @@ public record ClientProjectBinding(UUID tenantId, String ownerId, UUID projectId
     public ClientProjectBinding {
         Objects.requireNonNull(tenantId);
         Objects.requireNonNull(projectId);
-        Objects.requireNonNull(agentId);
         Objects.requireNonNull(conversationId);
         Objects.requireNonNull(deviceId);
         Objects.requireNonNull(clientRootId);

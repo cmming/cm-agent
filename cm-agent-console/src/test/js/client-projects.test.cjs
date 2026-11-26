@@ -250,3 +250,41 @@ function host() {
     return {crypto: {randomUUID: () => "request-1"},
         setTimeout(resolve) { resolve(); }, clearTimeout() {}};
 }
+
+
+test("V3 设备项目创建和消息使用项目会话路径", async () => {
+    const previousOption = global.Option;
+    global.Option = class { constructor(label, value) { this.label = label; this.value = value; } };
+    const document = dom(), calls = [];
+    document.body = {dataset: {consoleVersion: "v3"}};
+    const conversation = {id: "conversation", title: "项目会话"};
+    const page = projects.createClientProjectPage({document, host: host(), getSessionEpoch: () => 1,
+        api: {request: async (url, options) => {
+            calls.push([url, options]);
+            if (url.endsWith("/capabilities")) return {enabled: true};
+            if (url === "/api/local-client/devices") return [{deviceId: "device", state: "ACTIVE"}];
+            if (url.startsWith("/api/client-projects?")) return [{id: "project", deviceId: "device", state: "ACTIVE"}];
+            if (url.endsWith("/chat/conversations") && options?.method === "POST") return conversation;
+            if (url.includes("/chat/conversations?")) return [conversation];
+            if (url.endsWith("/queries")) return {requestId: "query", expiresAt: "2099-01-01T00:00:00Z"};
+            if (url.includes("/queries/")) return {requestId: "query", state: "SUCCEEDED", output: {entries: []}};
+            if (url.endsWith("/active-run")) return null;
+            if (url.endsWith("/messages") && options?.method === "POST") return {run: {status: "SUCCEEDED", finishedAt: "2026-11-21T00:00:00Z"}};
+            return {items: []};
+        }}});
+    try {
+        await page.mount();
+        await document.getElementById("clientProjectList").children[0].events.click();
+        await document.getElementById("clientProjectNewConversation").events.click();
+        const created = calls.find(([url, options]) => url.endsWith("/chat/conversations") && options?.method === "POST");
+        assert.deepEqual(Object.keys(JSON.parse(created[1].body)), ["requestId"]);
+        document.getElementById("clientProjectChatInput").value = "核对文件";
+        await document.getElementById("clientProjectChatForm").events.submit({preventDefault() {}});
+        assert.ok(calls.some(([url, options]) => url === "/api/client-projects/project/chat/conversations/conversation/messages" && options?.method === "POST"));
+        assert.equal(calls.some(([url]) => url.startsWith("/api/agents")), false);
+    } finally {
+        page.dispose();
+        if (previousOption === undefined) delete global.Option;
+        else global.Option = previousOption;
+    }
+});

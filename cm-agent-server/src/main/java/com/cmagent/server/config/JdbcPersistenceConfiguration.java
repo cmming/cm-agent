@@ -73,6 +73,11 @@ import java.time.Instant;
 @ConditionalOnProperty(prefix = "cm-agent.persistence", name = "mode", havingValue = "jdbc")
 /** JDBC 持久化条件配置，负责装配事务、Flyway 和 JDBC 访问所需组件。 */
 public class JdbcPersistenceConfiguration {
+    /** @param jdbc 项目统一数据源客户端 @return 与业务事务共用连接的项目聊天配置仓储 */
+    @Bean
+    com.cmagent.core.repository.ProjectChatConfigurationRepository jdbcProjectChatConfigurationRepository(JdbcClient jdbc) {
+        return new com.cmagent.persistence.JdbcProjectChatConfigurationRepository(jdbc);
+    }
     /** 设备配对、挑战、单轮授权和操作队列必须共用一个带短事务的 JDBC 实现。 */
     @Bean
     com.cmagent.persistence.JdbcLocalClientDeviceRepository jdbcLocalClientDeviceRepository(

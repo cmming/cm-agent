@@ -150,6 +150,51 @@ public class ModelConfigController {
         ));
     }
 
+    /**
+     * 使用未保存的草稿配置执行一次服务端模型连通性测试。
+     *
+     * @param request 草稿连接配置与临时 API Key
+     * @param authentication 当前可信认证会话
+     * @param servletRequest 当前 HTTP 请求，用于取得关联 errorId
+     * @return 结构化连通性探测结果
+     */
+    @PostMapping("/test-connection")
+    public ModelCatalogDiscoveryService.ModelConnectivityResult testDraftConnection(
+            @Valid @RequestBody ModelConnectivityTestRequest request,
+            Authentication authentication,
+            HttpServletRequest servletRequest
+    ) {
+        PrincipalRef principal = principal(authentication);
+        authorize(principal, "model:write", "test-draft");
+        return catalogDiscoveryService.testDraft(
+                principal, request.providerType(), request.baseUrl(), request.modelName(), request.apiKey(),
+                RequestCorrelationFilter.errorIdOf(servletRequest)
+        );
+    }
+
+    /**
+     * 使用当前租户已保存的模型配置与密文执行服务端连通性测试。
+     *
+     * <p>不接收客户端提供的地址或 Provider，防止已保存凭据被重定向到其他目标。</p>
+     *
+     * @param id 当前租户内的模型配置标识
+     * @param authentication 当前可信认证会话
+     * @param servletRequest 当前 HTTP 请求，用于取得关联 errorId
+     * @return 结构化连通性探测结果
+     */
+    @PostMapping("/{id}/test-connection")
+    public ModelCatalogDiscoveryService.ModelConnectivityResult testSavedConnection(
+            @PathVariable("id") UUID id,
+            Authentication authentication,
+            HttpServletRequest servletRequest
+    ) {
+        PrincipalRef principal = principal(authentication);
+        authorize(principal, "model:write", id.toString());
+        return catalogDiscoveryService.testSaved(
+                principal, id, RequestCorrelationFilter.errorIdOf(servletRequest)
+        );
+    }
+
     /** 删除未被 Agent 引用的模型配置。 */
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> delete(@PathVariable("id") UUID id, Authentication authentication) {
@@ -210,6 +255,22 @@ public class ModelConfigController {
     public record ModelCatalogDiscoveryRequest(
             @NotNull ModelProviderType providerType,
             @NotBlank @Size(max = 500) String baseUrl,
+            @NotBlank @Size(max = 2048) String apiKey
+    ) {
+    }
+
+    /**
+     * 模型配置草稿连通性测试请求。
+     *
+     * @param providerType 决定协议类型的供应商类别
+     * @param baseUrl 待测试的模型服务基础地址
+     * @param modelName 可选目标模型名称，若提供则在目录可用时核验是否存在
+     * @param apiKey 本次测试临时使用的 API Key，不会被保存或返回
+     */
+    public record ModelConnectivityTestRequest(
+            @NotNull ModelProviderType providerType,
+            @NotBlank @Size(max = 500) String baseUrl,
+            @Size(max = 160) String modelName,
             @NotBlank @Size(max = 2048) String apiKey
     ) {
     }

@@ -14,7 +14,7 @@ import java.util.UUID;
  * @param tenantId 可信租户
  * @param ownerId 精确原主体
  * @param projectId 固定设备项目
- * @param agentId 固定 Agent
+ * @param agentId 历史绑定的智能体，原生项目来源为空
  * @param conversationId 固定会话
  * @param runId 固定 Run
  * @param undoOf 条件撤销时的原成功操作；普通变更为空
@@ -57,7 +57,6 @@ public record ClientProjectOperation(UUID id, UUID tenantId, String ownerId, UUI
         Objects.requireNonNull(id, "操作编号不能为空");
         Objects.requireNonNull(tenantId, "租户不能为空");
         Objects.requireNonNull(projectId, "项目不能为空");
-        Objects.requireNonNull(agentId, "Agent 不能为空");
         Objects.requireNonNull(conversationId, "会话不能为空");
         Objects.requireNonNull(runId, "Run 不能为空");
         Objects.requireNonNull(state, "操作状态不能为空");

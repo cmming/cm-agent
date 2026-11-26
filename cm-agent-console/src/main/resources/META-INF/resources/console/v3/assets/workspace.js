@@ -5,12 +5,14 @@
     let mountedSidebar = null;
     let navigationOpen = false;
     let contextOpen = false;
+    let desktopContextPreference = null;
     let collapsed = false;
     let returnFocus = null;
 
     const byId = id => document.getElementById(id);
     const isV3 = () => document.body.dataset.consoleVersion === "v3";
     const isMobile = () => root.matchMedia("(max-width: 760px)").matches;
+    const isWide = () => root.matchMedia("(min-width: 1280px)").matches;
     const isContextOverlay = () => root.matchMedia("(max-width: 1050px)").matches;
 
     function visibleFocusables(region) {
@@ -68,17 +70,22 @@
         if (restore && wasOpen) byId("v3NavToggle")?.focus();
     }
 
-    function openContext() {
+    function focusContext() {
+        const panel = byId("v3ContextPanel");
+        (panel?.querySelector('[role="tab"][aria-selected="true"]') || byId("v3ContextClose"))?.focus();
+    }
+
+    function openContext({focus = true} = {}) {
         const panel = byId("v3ContextPanel");
         if (!isV3() || !panel) return;
         closeNavigation(false);
-        if (!contextOpen) returnFocus = document.activeElement;
+        if (!contextOpen) returnFocus = focus ? document.activeElement : null;
         contextOpen = true;
         panel.hidden = false;
         document.body.classList.add("v3-context-open");
         byId("v3ContextToggle")?.setAttribute("aria-expanded", "true");
         syncAccessibility();
-        if (isContextOverlay()) byId("v3ContextClose")?.focus();
+        if (focus && isContextOverlay() && !panel.contains(document.activeElement)) focusContext();
     }
 
     function closeContext(restore = true) {
@@ -88,12 +95,28 @@
         document.body.classList.remove("v3-context-open");
         byId("v3ContextToggle")?.setAttribute("aria-expanded", "false");
         syncAccessibility();
-        if (restore && wasOpen && returnFocus?.isConnected) returnFocus.focus();
+        if (restore && wasOpen) {
+            const target = returnFocus?.isConnected && returnFocus !== document.body && returnFocus.getClientRects().length
+                ? returnFocus : byId("v3ContextToggle");
+            target?.focus();
+        }
+        returnFocus = null;
+    }
+
+    function dismissContext() {
+        if (contextOpen && !isContextOverlay()) desktopContextPreference = false;
+        closeContext();
     }
 
     function onKeydown(event) {
+        // 原生对话框优先处理 Escape 与 Tab，避免底层侧栏或上下文抢占焦点。
+        if (event.defaultPrevented || document.querySelector("dialog[open]")) return;
         if (event.key === "Escape") {
-            if (contextOpen) closeContext();
+            const account = byId("v3AccountMenu");
+            if (account?.open) {
+                account.open = false;
+                account.querySelector("summary")?.focus();
+            } else if (contextOpen) dismissContext();
             else if (navigationOpen) closeNavigation();
             return;
         }
@@ -130,12 +153,13 @@
         const options = {signal: controller.signal};
         document.body.classList.toggle("v3-sidebar-collapsed", collapsed);
 
-        if (!byId("v3ContextScrim")) {
+        if (byId("v3ContextPanel") && !byId("v3ContextScrim")) {
             const scrim = document.createElement("button");
             scrim.id = "v3ContextScrim";
             scrim.type = "button";
             scrim.className = "v3-context-scrim";
-            scrim.setAttribute("aria-label", "关闭上下文");
+            scrim.setAttribute("aria-label", "关闭工作台");
+            scrim.tabIndex = -1;
             scrim.hidden = true;
             document.body.append(scrim);
         }
@@ -146,20 +170,37 @@
             else { collapsed = true; document.body.classList.add("v3-sidebar-collapsed"); byId("v3NavToggle")?.focus(); }
         });
         bind("v3NavScrim", () => closeNavigation());
-        bind("v3ContextToggle", () => contextOpen ? closeContext() : openContext());
-        bind("v3ContextClose", () => closeContext());
-        bind("v3ContextScrim", () => closeContext());
+        bind("v3ContextToggle", () => {
+            if (contextOpen) dismissContext();
+            else {
+                if (!isContextOverlay()) desktopContextPreference = true;
+                openContext();
+            }
+        });
+        bind("v3ContextClose", dismissContext);
+        bind("v3ContextScrim", dismissContext);
         sidebar.addEventListener("click", event => {
             if (event.target.closest("a.nav-item")) closeNavigation(false);
         }, options);
         document.addEventListener("keydown", onKeydown, options);
+        document.addEventListener("click", event => {
+            const account = byId("v3AccountMenu");
+            if (account?.open && !account.contains(event.target)) account.open = false;
+        }, options);
         root.addEventListener("resize", () => {
             if (!isMobile() && navigationOpen) closeNavigation(false);
+            const panel = byId("v3ContextPanel");
+            const needsFocus = contextOpen && isContextOverlay() && !panel?.contains(document.activeElement);
+            if (needsFocus) returnFocus = document.activeElement;
             syncAccessibility();
+            if (needsFocus) focusContext();
         }, options);
         const contextToggle = byId("v3ContextToggle");
         if (contextToggle) contextToggle.hidden = document.body.dataset.page !== "chatPage";
         root.CmAgentV3Chat?.mount();
+        if (document.body.dataset.page === "chatPage" && (desktopContextPreference ?? isWide()) && !isContextOverlay()) {
+            openContext({focus: false});
+        }
         syncAccessibility();
     }
 

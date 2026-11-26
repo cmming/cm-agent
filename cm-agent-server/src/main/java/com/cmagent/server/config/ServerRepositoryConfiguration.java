@@ -53,6 +53,13 @@ import java.util.UUID;
 @EnableConfigurationProperties(CmAgentPersistenceProperties.class)
 /** 按持久化模式选择 memory 或 JDBC Repository 实现。 */
 public class ServerRepositoryConfiguration {
+    /** @return 仅供本地和测试使用的项目聊天配置；重启恢复依赖 JDBC */
+    @Bean
+    @ConditionalOnMissingBean(com.cmagent.core.repository.ProjectChatConfigurationRepository.class)
+    @ConditionalOnProperty(prefix = "cm-agent.persistence", name = "mode", havingValue = "memory", matchIfMissing = true)
+    com.cmagent.core.repository.ProjectChatConfigurationRepository memoryProjectChatConfigurationRepository() {
+        return new com.cmagent.server.store.InMemoryProjectChatConfigurationRepository();
+    }
     /** memory 模式的设备、配对、单轮授权、挑战和操作队列共享一份同步状态。 */
     @Bean
     @ConditionalOnMissingBean
@@ -242,12 +249,14 @@ public class ServerRepositoryConfiguration {
      * 创建内存模型配置 Repository。
      *
      * @param store 内存平台存储
+     * @param projectConfigurations 本地测试用项目配置仓储，删除模型前须检查其引用
      * @return 模型配置 Repository
      */
     @Bean
     @ConditionalOnMissingBean(ModelConfigRepository.class)
     @ConditionalOnProperty(prefix = "cm-agent.persistence", name = "mode", havingValue = "memory", matchIfMissing = true)
-    public ModelConfigRepository memoryModelConfigRepository(InMemoryPlatformStore store) {
+    public ModelConfigRepository memoryModelConfigRepository(InMemoryPlatformStore store,
+            com.cmagent.core.repository.ProjectChatConfigurationRepository projectConfigurations) {
         return new ModelConfigRepository() {
             @Override
             public ModelConfig save(ModelConfig modelConfig) {
@@ -287,6 +296,11 @@ public class ServerRepositoryConfiguration {
             @Override
             public boolean isReferencedByAgent(UUID tenantId, UUID modelConfigId) {
                 return store.isModelConfigReferenced(tenantId, modelConfigId);
+            }
+
+            @Override
+            public boolean isReferencedByProject(UUID tenantId, UUID modelConfigId) {
+                return projectConfigurations.isReferencedByModel(tenantId, modelConfigId);
             }
 
             @Override

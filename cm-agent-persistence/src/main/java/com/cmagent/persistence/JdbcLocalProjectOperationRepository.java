@@ -65,14 +65,14 @@ public final class JdbcLocalProjectOperationRepository implements LocalProjectOp
                 .param("tenant", operation.tenantId().toString()).param("id", operation.id().toString()).query(Long.class).single() != 0) return false;
         var binding = new JdbcLocalProjectBindingRepository(jdbc, transaction)
                 .run(operation.tenantId(), operation.ownerId(), operation.runId()).orElse(null);
-        if (binding == null || !binding.projectId().equals(operation.projectId()) || !binding.agentId().equals(operation.agentId())
+        if (binding == null || !binding.projectId().equals(operation.projectId()) || !Objects.equals(binding.agentId(), operation.agentId())
                 || !binding.conversationId().equals(operation.conversationId())) return false;
             return jdbc.sql("""
                     INSERT INTO local_project_operations(id,tenant_id,owner_id,project_id,agent_id,conversation_id,run_id,
                       kind,manifest_digest,encrypted_payload,state,version,created_at,updated_at)
                     VALUES (:id,:tenant,:owner,:project,:agent,:conversation,:run,:kind,:digest,:payload,'PROPOSED',1,:created,:updated)
                     """).param("id", operation.id().toString()).param("tenant", operation.tenantId().toString()).param("owner", operation.ownerId())
-                    .param("project", operation.projectId().toString()).param("agent", operation.agentId().toString())
+                    .param("project", operation.projectId().toString()).param("agent", operation.agentId() == null ? null : operation.agentId().toString())
                     .param("conversation", operation.conversationId().toString()).param("run", operation.runId().toString())
                     .param("kind", operation.kind().name()).param("digest", operation.digest()).param("payload", operation.encryptedPayload())
                     .param("created", Timestamp.from(operation.createdAt())).param("updated", Timestamp.from(operation.updatedAt())).update() == 1;
@@ -86,10 +86,10 @@ public final class JdbcLocalProjectOperationRepository implements LocalProjectOp
     @Override public List<LocalProjectOperation> findRunningForRun(LocalProjectBinding binding, int limit) {
         if (binding == null || binding.runId() == null || limit < 1 || limit > 100) throw new IllegalArgumentException("失联操作发现参数无效");
         return jdbc.sql("SELECT * FROM local_project_operations WHERE tenant_id=:tenant AND " + owner
-                + " AND project_id=:project AND agent_id=:agent AND conversation_id=:conversation AND run_id=:run"
+                + " AND project_id=:project AND (agent_id=:agent OR (:native=1 AND agent_id IS NULL)) AND conversation_id=:conversation AND run_id=:run"
                 + " AND state='RUNNING' AND kind IN ('FILE_CHANGE','COMMAND') ORDER BY id LIMIT :limit")
                 .param("tenant", binding.tenantId().toString()).param("owner", binding.ownerId()).param("project", binding.projectId().toString())
-                .param("agent", binding.agentId().toString()).param("conversation", binding.conversationId().toString())
+                .param("agent", binding.agentId() == null ? null : binding.agentId().toString()).param("native", binding.agentId() == null ? 1 : 0).param("conversation", binding.conversationId().toString())
                 .param("run", binding.runId().toString()).param("limit", limit).query(this::map).list();
     }
 
@@ -172,7 +172,7 @@ public final class JdbcLocalProjectOperationRepository implements LocalProjectOp
 
     private LocalProjectOperation map(ResultSet row, int index) throws SQLException {
         return new LocalProjectOperation(UUID.fromString(row.getString("id")), UUID.fromString(row.getString("tenant_id")),
-                row.getString("owner_id"), UUID.fromString(row.getString("project_id")), UUID.fromString(row.getString("agent_id")),
+                row.getString("owner_id"), UUID.fromString(row.getString("project_id")), (row.getString("agent_id") == null ? null : UUID.fromString(row.getString("agent_id"))),
                 UUID.fromString(row.getString("conversation_id")), UUID.fromString(row.getString("run_id")),
                 LocalProjectOperation.Kind.valueOf(row.getString("kind")), row.getString("manifest_digest"),
                 row.getString("encrypted_payload"), LocalProjectOperation.State.valueOf(row.getString("state")),

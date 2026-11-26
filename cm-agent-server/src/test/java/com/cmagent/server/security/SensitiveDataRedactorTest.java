@@ -34,4 +34,23 @@ class SensitiveDataRedactorTest {
                 .contains("token=<已脱敏>", "apiKey=<已脱敏>")
                 .doesNotContain("tool-secret", "return-secret");
     }
+
+    @Test
+    /**
+     * 验证流式增量脱敏会保留独立换行、空格与代码缩进分片，同时对含敏感信息的分片继续执行完整脱敏。
+     */
+    void redactStreamDeltaPreservesWhitespaceChunksAndRedactsSecrets() {
+        SensitiveDataRedactor redactor = new SensitiveDataRedactor();
+
+        assertThat(redactor.redactStreamDelta(null)).isEmpty();
+        assertThat(redactor.redactStreamDelta("")).isEmpty();
+        assertThat(redactor.redactStreamDelta("\n")).isEqualTo("\n");
+        assertThat(redactor.redactStreamDelta("\n\n")).isEqualTo("\n\n");
+        assertThat(redactor.redactStreamDelta(" ")).isEqualTo(" ");
+        assertThat(redactor.redactStreamDelta("    ")).isEqualTo("    ");
+        assertThat(redactor.redactStreamDelta("\t")).isEqualTo("\t");
+        assertThat(redactor.redactStreamDelta("  apiKey=secret-chunk\n"))
+                .isEqualTo("  apiKey=<已脱敏>\n");
+        assertThat(redactor.redact("   \n")).isEmpty();
+    }
 }

@@ -49,12 +49,20 @@ test("每个V3入口预载相同的外观和真实业务脚本以支持body导�
     const directory = path.join(__dirname, "../../main/resources/META-INF/resources/console/v3");
     const pages = ["login", "overview", "agents", "model-configs", "tools", "skills", "projects", "local-client", "chat", "runs", "audit"];
     const scripts = ["/assets/console-core.js", "/console/v2/assets/project-development.js",
-        "/console/v2/assets/local-projects.js", "/console/v2/assets/client-projects.js",
-        "/console/v3/assets/workspace.js", "/console/v3/assets/chat-workspace.js", "/assets/app.js"];
+        "/console/v2/assets/local-projects.js", "/console/v2/assets/client-projects.js", "/console/v3/assets/project-tree.js", "/console/v3/assets/project-model-configuration.js",
+        "/console/v3/assets/workspace.js", "/console/v3/assets/chat-navigation.js", "/console/v3/assets/chat-workspace.js", "/assets/app.js"];
     let commonSources;
     for (const page of pages) {
         const html = fs.readFileSync(path.join(directory, `${page}.html`), "utf8");
         assert.match(html, /data-console-version="v3"/);
+        if (page !== "login") {
+            const sidebar = html.match(/<aside class="sidebar v3-sidebar" id="v3Sidebar"[\s\S]*?<\/aside>/)?.[0] || "";
+            const order = ["v3NewConversation", "v3FindConversation", "v3SidebarProjectsTitle", "v3SidebarOrdinaryTitle", "v3-platform-nav", "v3AccountMenu"];
+            assert.ok(order.every((marker, index) => sidebar.indexOf(marker) >= 0
+                && (!index || sidebar.indexOf(marker) > sidebar.indexOf(order[index - 1]))), `${page} 侧栏分组顺序不符`);
+            const management = sidebar.match(/<details class="v3-platform-nav"[\s\S]*?<\/details>/)?.[0] || "";
+            assert.match(management, /href="\/console\/v3\/projects\.html"[^>]*>.*?<span>项目管理<\/span>/);
+        }
         const sources = Array.from(html.matchAll(/<script\s+src="([^"]+)"/g), match => match[1]);
         commonSources ||= sources;
         assert.deepEqual(sources, commonSources, `${page} 必须预载同一组脚本`);

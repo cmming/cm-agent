@@ -162,6 +162,74 @@ class ChatStopFlowTest {
         }
     }
 
+    @Test
+    void 已有会话可以在原审批结束后用另一个Agent发起流式运行(CapturedOutput output) throws Exception {
+        var original = agents.findByTenantAndId(owner.tenantId(), agent).orElseThrow();
+        var nextAgent = agents.save(new AgentDefinition(UUID.randomUUID(), owner.tenantId(), "接续助手", "", "",
+                original.modelProviderId(), "controlled", 0.1, 5, true, List.of(),
+                owner.principalId(), owner.principalId())).id();
+        var waiting = seed(RunStatus.WAITING_APPROVAL);
+        var pending = approvals.create(owner, agent, conversation, waiting.id(), new RuntimePendingApproval("reply", List.of(
+                new RuntimePendingApproval.RuntimePendingToolCall("pending-call", UUID.randomUUID(), "待审批工具",
+                        ToolRiskLevel.HIGH, "旧工具审批摘要", "a".repeat(64)))));
+        messages.append(owner.tenantId(), new ConversationMessageDraft(UUID.randomUUID(), owner.tenantId(), conversation,
+                MessageRole.ASSISTANT, "原助手", List.of(MessageContentBlock.toolResult(
+                        "earlier-tool", RunStatus.SUCCEEDED, "不可转发的工具结果")), waiting.id(), Instant.now()));
+        String chat = "/api/conversations/" + conversation;
+        String nextMessage = "/api/agents/" + nextAgent + "/conversations/" + conversation + "/messages";
+        String body = """
+                {"input":"继续总结前面的内容","useSelectedAgent":true}
+                """;
+
+        var outsider = new PrincipalRef(UUID.randomUUID(), owner.principalId(), "另一租户", owner.permissions());
+        mvc.perform(get(chat + "/active-run").header("Authorization", token(outsider)))
+                .andExpect(status().isNotFound());
+        mvc.perform(post(nextMessage).header("Authorization", token(owner))
+                .contentType("application/json").content("{\"input\":\"仍按旧路由\"}"))
+                .andExpect(status().isNotFound());
+        mvc.perform(get(chat + "/active-run").header("Authorization", token(owner)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.agentId").value(agent.toString()))
+                .andExpect(jsonPath("$.id").value(waiting.id().toString()));
+        mvc.perform(get(chat + "/runs/" + waiting.id() + "/approvals").header("Authorization", token(owner)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].approvalId").value(pending.approvalId().toString()));
+        var denied = mvc.perform(post(nextMessage).header("Authorization", token(owner))
+                .contentType("application/json").content(body))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("RUN_CONTROL_CONFLICT"))
+                .andExpect(jsonPath("$.errorId").isNotEmpty()).andReturn().getResponse()
+                .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        String errorId = new com.fasterxml.jackson.databind.ObjectMapper().readTree(denied).get("errorId").asText();
+        assertThat(output.getAll()).contains("errorId=" + errorId, "RUN_CONTROL_CONFLICT");
+        assertThat(denied).doesNotContain("不可转发的工具结果", "java.lang");
+        assertThat(runtime.request).isNull();
+        mvc.perform(post(chat + "/runs/" + waiting.id() + "/cancel").header("Authorization", token(owner)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"));
+        runtime.quick = true;
+
+        var turn = mvc.perform(post(nextMessage + "/stream").header("Authorization", token(owner))
+                .contentType("application/json").content(body).accept("text/event-stream"))
+                .andExpect(request().asyncStarted()).andReturn();
+        // SSE 不设置服务端超时，MockMvc 需要显式等待模型替身发送最终事件。
+        turn.getAsyncResult(5_000);
+        var events = mvc.perform(asyncDispatch(turn)).andExpect(status().isOk()).andReturn().getResponse()
+                .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(events).contains("event:started", "event:completed", conversation.toString());
+        assertThat(runtime.request.agentId()).isEqualTo(nextAgent);
+        assertThat(runtime.request.conversationId()).isEqualTo(conversation);
+        assertThat(runtime.request.input()).contains("种子输入", "继续总结前面的内容")
+                .doesNotContain("旧工具审批摘要", "不可转发的工具结果");
+        mvc.perform(get(chat + "/runs/" + runtime.request.runId()).header("Authorization", token(owner)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.agentId").value(nextAgent.toString()));
+        mvc.perform(get(chat).header("Authorization", token(owner))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.conversation.id").value(conversation.toString()))
+                .andExpect(jsonPath("$.lastAgentId").value(nextAgent.toString()));
+        mvc.perform(get(chat + "/approvals/history").header("Authorization", token(owner)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].agentId").value(agent.toString()))
+                .andExpect(jsonPath("$.items[0].status").value("CANCELLED"));
+        mvc.perform(get(chat + "/messages").header("Authorization", token(owner)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(3))
+                .andExpect(jsonPath("$.runStatuses['" + runtime.request.runId() + "']").value("SUCCEEDED"));
+    }
+
     private RunRecord seed(RunStatus status) {
         var row = RunRecord.create(UUID.randomUUID(), owner.tenantId(), agent, owner.principalId(), "种子输入", Instant.now());
         runs.save(owner.tenantId(), row);

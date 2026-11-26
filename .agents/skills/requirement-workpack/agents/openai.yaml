@@ -1,4 +1,4 @@
 interface:
   display_name: "需求工作包"
-  short_description: "生成或迭代优化六份中文需求文档，保留差异与历史，支持默认及交互模式"
-  default_prompt: "使用 $requirement-workpack，根据我的需求生成或迭代优化六份一致的工作包文档；未指定模式时遵循技能默认规则，记录差异、假设与影响。"
+  short_description: "生成、迭代、归档或恢复中文工作包，以账本保存状态与证据"
+  default_prompt: "使用 $requirement-workpack，按当前规范生成或维护六份工作包；清单、提示词、设计、计划和实现说明保持固定职责，状态与证据只写入账本。归档、恢复及历史纠错按产物契约保留原路径和历史依据，分别核实实际行为与预期行为。未指定模式时遵循技能默认规则。"

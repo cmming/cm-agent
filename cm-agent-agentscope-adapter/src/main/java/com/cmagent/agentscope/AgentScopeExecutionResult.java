@@ -11,7 +11,7 @@ import java.util.Objects;
 /**
  * AgentScope 执行阶段与 CM Agent 领域结果之间的完成或待审批快照。
  *
- * <p>该类型仅在适配器内部流转：执行器负责把 AgentScope 事件和工具调用记录归并到此处，
+ * <p>该类型仅在适配器内部流转：执行器负责把 AgentScope 事件、工具调用记录和可选 Token 用量归并到此处，
  * {@link AgentScopeRuntimeAdapter} 再补充运行标识与起止时间，形成对外的领域结果。将中间表示限制在包内，
  * 可以避免 Core 模块依赖任何 AgentScope 类型。</p>
  *
@@ -21,6 +21,9 @@ import java.util.Objects;
  * @param errorMessage 可安全返回的错误说明；无错误时使用空字符串
  * @param assistantMessage 可选的最终 assistant 安全快照；没有最终消息时为空
  * @param pendingApproval 可选待审批安全快照；仅 WAITING_APPROVAL 时存在
+ * @param promptTokens 累计输入 Token 数，供应商未返回时为空
+ * @param completionTokens 累计输出 Token 数，供应商未返回时为空
+ * @param totalTokens 累计总 Token 数，供应商未返回时为空
  */
 record AgentScopeExecutionResult(
         RunStatus status,
@@ -28,7 +31,10 @@ record AgentScopeExecutionResult(
         List<ToolCallRecord> toolCalls,
         String errorMessage,
         AgentMessageSnapshot assistantMessage,
-        RuntimePendingApproval pendingApproval
+        RuntimePendingApproval pendingApproval,
+        Integer promptTokens,
+        Integer completionTokens,
+        Integer totalTokens
 ) {
 
     AgentScopeExecutionResult(
@@ -37,7 +43,7 @@ record AgentScopeExecutionResult(
             List<ToolCallRecord> toolCalls,
             String errorMessage
     ) {
-        this(status, output, toolCalls, errorMessage, null, null);
+        this(status, output, toolCalls, errorMessage, null, null, null, null, null);
     }
 
     /** 兼容既有带最终消息的终态构造方式。 */
@@ -48,7 +54,29 @@ record AgentScopeExecutionResult(
             String errorMessage,
             AgentMessageSnapshot assistantMessage
     ) {
-        this(status, output, toolCalls, errorMessage, assistantMessage, null);
+        this(status, output, toolCalls, errorMessage, assistantMessage, null, null, null, null);
+    }
+
+    /** 兼容未携带 Token 用量的 6 参数构造方式。 */
+    AgentScopeExecutionResult(
+            RunStatus status,
+            String output,
+            List<ToolCallRecord> toolCalls,
+            String errorMessage,
+            AgentMessageSnapshot assistantMessage,
+            RuntimePendingApproval pendingApproval
+    ) {
+        this(status, output, toolCalls, errorMessage, assistantMessage, pendingApproval, null, null, null);
+    }
+
+    /** 返回附加模型 Token 用量统计的新快照；用量字段全部为空时返回自身。 */
+    AgentScopeExecutionResult withUsage(Integer promptTokens, Integer completionTokens, Integer totalTokens) {
+        if (promptTokens == null && completionTokens == null && totalTokens == null) {
+            return this;
+        }
+        return new AgentScopeExecutionResult(
+                status, output, toolCalls, errorMessage, assistantMessage, pendingApproval,
+                promptTokens, completionTokens, totalTokens);
     }
 
     /**

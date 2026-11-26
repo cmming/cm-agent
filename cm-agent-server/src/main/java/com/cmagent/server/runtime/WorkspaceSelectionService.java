@@ -138,16 +138,43 @@ public final class WorkspaceSelectionService {
 
     /** 在首发事务内读取会话选择，已选目录失效必须阻止创建模型调用。 */
     public WorkspaceBinding forConversation(PrincipalRef principal, Conversation conversation, UUID runId) {
+        return forConversation(principal, conversation, conversation.agentId(), runId);
+    }
+
+    /**
+     * 按会话保存的资料选择为实际执行 Agent 生成快照。显式目录及导入批次必须在新 Agent 下重新授权，
+     * 默认选择改用新 Agent 的映射，不能把原 Agent 的资料权限带给新 Agent。
+     *
+     * @param principal 当前认证主体
+     * @param conversation 已核验归属的原会话
+     * @param agentId 本轮实际执行的 Agent
+     * @param runId 本轮编号
+     * @return 之后在本轮短事务保存的资料绑定
+     */
+    public WorkspaceBinding forConversation(PrincipalRef principal, Conversation conversation, UUID agentId, UUID runId) {
         var old = rows.conversation(principal.tenantId(),conversation.agentId(),conversation.id()).orElse(null);
         if(conversations.supportsWorkspaceProtocol() && conversations.workspaceProtocol(principal.tenantId(),conversation.agentId(),conversation.id())==3
                 && (old==null || old.selection().mode()!=WorkspaceSelection.Mode.IMPORTED))
             throw failure(principal,runId,ApiErrorCode.WORKSPACE_CONTEXT_SNAPSHOT_UNAVAILABLE,"原会话导入选择元数据缺失，不能回退默认资料",runId.toString());
         if (old != null && old.selection().mode() == WorkspaceSelection.Mode.SELECTED) requireCurrent(principal,old,runId.toString());
-        var result=make(principal,conversation.agentId(),runId,old == null ? null : old.selection(),null,1,true);
+        var result=make(principal,agentId,runId,old == null ? null : old.selection(),null,1,true);
         // 会话首发后不允许把原批次身份替换为同ID的其他清单；固定身份必须与绑定时一致。
         if(old!=null && old.selection().mode()==WorkspaceSelection.Mode.IMPORTED && !old.mappingDigest().equals(result.mappingDigest()))
             throw failure(principal,runId,ApiErrorCode.WORKSPACE_CONTEXT_REVOKED,"原导入资料身份已变化，请新建会话",runId.toString());
         return result;
+    }
+
+    /**
+     * 只有持久快照明确证明本轮没有目录或导入资料时，才允许把纯文本答复交给其他 Agent。
+     *
+     * @param run 已核验来源的原运行
+     * @return 确认没有参考资料时为 true，旧运行缺失快照时为 false
+     */
+    boolean hasNoReferenceData(RunRecord run) {
+        return rows.run(run.tenantId(), run.agentId(), run.id())
+                .filter(binding -> binding.selection().mode() != WorkspaceSelection.Mode.IMPORTED
+                        && binding.mappingDigest().isEmpty())
+                .isPresent();
     }
 
     /** 在启动审计/运行前固定选择元数据；存储异常向上抛出，不能降级无资料。 */

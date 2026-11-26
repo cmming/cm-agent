@@ -412,29 +412,69 @@ class ConsoleResourceTest {
     void v3各入口预载同一真实业务依赖并保留业务控件() throws IOException {
         String[] pages = {"login", "overview", "agents", "model-configs", "tools", "skills", "projects",
                 "local-client", "chat", "runs", "audit"};
+        // V3 聊天的统一项目树取代了 V2 的模式切换和按 Agent 搜索。其余共享绑定仍逐一检查。
+        var replacedChatBindings = java.util.Set.of("chatModeSwitch", "chatModeOrdinary", "chatModeProject",
+                "newChatConversationBtn", "chatConversationSearch", "chatConversationSearchHint");
         Pattern identifiers = Pattern.compile("\\bid=\"([^\"]+)\"");
         for (String page : pages) {
             String original = resource("META-INF/resources/console/v2/" + page + ".html");
             String workspace = resource("META-INF/resources/console/v3/" + page + ".html");
             assertThat(workspace).as("V3 页面 %s", page)
-                    .contains("data-console-version=\"v3\"", "/assets/console-core.js?v=2.0.20",
-                            "/assets/app.js?v=2.0.47", "/console/v2/assets/skills.js?v=2.1.2",
-                            "/console/v2/assets/project-development.js?v=1.2.2",
-                            "/console/v2/assets/local-projects.js?v=1.3.4",
-                            "/console/v2/assets/client-projects.js?v=1.2.3",
-                            "/console/v3/assets/workspace.js", "/console/v3/assets/chat-workspace.js")
-                    .doesNotContain("localStorage", "sessionStorage", "模拟回答", "示例预览");
-            for (String stylesheet : new String[]{"compatibility.css", "workspace.css", "chat-workspace.css"}) {
+                    .contains("data-console-version=\"v3\"", "/assets/console-core.js?v=2.0.23",
+                            "/assets/app.js?v=2.0.54", "/console/v2/assets/skills.js?v=2.1.2",
+                            "/console/v2/assets/project-development.js?v=1.3.1",
+                            "/console/v2/assets/local-projects.js?v=1.4.2",
+                            "/console/v2/assets/client-projects.js?v=1.3.2",
+                            "/console/v3/assets/workspace.js?v=3.2.1", "/console/v3/assets/chat-workspace.js",
+                            "/console/v3/assets/project-file-preview.js?v=3.6.0")
+                    .doesNotContain("localStorage", "sessionStorage", "模拟回答", "示例预览")
+                    .doesNotContain("/console/v2/assets/multipage.css", "/console/v2/assets/sandbox-endpoints.css",
+                            "/console/v2/assets/skill-artifacts.css", "/console/v2/assets/workbench.css",
+                            "/console/v2/assets/local-projects.css", "/console/v2/assets/local-client.css");
+            for (String stylesheet : new String[]{"compatibility.css", "workspace.css", "chat-workspace.css", "project-file-preview.css"}) {
                 int position = workspace.indexOf("/console/v3/assets/" + stylesheet);
                 assertThat(position).as("%s 的 %s 应在 head 预载", page, stylesheet)
                         .isGreaterThanOrEqualTo(0).isLessThan(workspace.indexOf("</head>"));
             }
+            if ("chat".equals(page)) {
+                assertThat(workspace).contains("id=\"v3UnifiedConversationNavigation\"", "id=\"v3NewConversation\"",
+                        "id=\"v3FindConversation\"", "id=\"v3ContextTabs\"", "id=\"v3WorkbenchNewTab\"",
+                        "id=\"v3ContextToggle\"", "id=\"v3ContextPanel\"");
+            } else if (!"login".equals(page)) {
+                assertThat(workspace).as("V3 非聊天页 %s 不保留无效工作台控件和静态头像", page)
+                        .doesNotContain("id=\"v3ContextToggle\"", "id=\"v3ContextPanel\"",
+                                "class=\"user-avatar\"");
+            }
+            if ("local-client".equals(page)) {
+                assertThat(workspace).doesNotContain("控制台服务已连接");
+            }
+            if ("projects".equals(page)) {
+                assertThat(workspace)
+                        .contains("当前工作区 <span aria-hidden=\"true\">/</span> <b>项目管理</b>")
+                        .contains(">操作前询问</option>", ">高风险时询问</option>", ">完全访问</option>")
+                        .doesNotContain("副作用前确认", "高风险前确认", "自动执行已授权操作");
+            }
             Matcher identifier = identifiers.matcher(original);
             while (identifier.find()) {
+                if ("chat".equals(page) && replacedChatBindings.contains(identifier.group(1))) {
+                    continue;
+                }
                 assertThat(workspace).as("%s 保留共享业务绑定 %s", page, identifier.group(1))
                         .contains("id=\"" + identifier.group(1) + "\"");
             }
         }
+    }
+
+    @Test
+    void v3项目操作方式位于会话输入栏() throws IOException {
+        String chat = resource("META-INF/resources/console/v3/chat.html");
+        int start = chat.indexOf("<form id=\"chatForm\"");
+        String composer = chat.substring(start, chat.indexOf("</form>", start));
+        assertThat(composer).contains("id=\"v3UnifiedProjectModeRow\"",
+                "for=\"v3UnifiedProjectMode\"", "id=\"v3UnifiedProjectMode\"",
+                "value=\"ASK_ON_EFFECT\"", "value=\"ASK_ON_RISK\" selected", "value=\"FULL_ACCESS\"");
+        assertThat(chat.indexOf("id=\"v3UnifiedProjectMode\""))
+                .isEqualTo(chat.lastIndexOf("id=\"v3UnifiedProjectMode\""));
     }
 
     @Test

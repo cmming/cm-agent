@@ -71,7 +71,7 @@ public final class JdbcClientProjectFencedTaskReader {
                 + " ON a.tenant_id=f.tenant_id AND a.run_id=f.run_id AND a.epoch=f.epoch"
                 + " AND a.device_id=t.device_id AND a.phase=o.phase"
                 + " JOIN client_project_runs b ON b.tenant_id=t.tenant_id AND b.run_id=t.run_id"
-                + " AND b.project_id=t.project_id AND b.agent_id=t.agent_id"
+                + " AND b.project_id=t.project_id AND (b.agent_id=t.agent_id OR (b.agent_id IS NULL AND t.agent_id IS NULL))"
                 + " AND b.conversation_id=t.conversation_id AND b.device_id=t.device_id"
                 + " WHERE t.tenant_id=:tenant AND t.device_id=:device"
                 + " AND t.state='PENDING' AND t.expires_at>:now"
@@ -106,10 +106,10 @@ public final class JdbcClientProjectFencedTaskReader {
         var current = findTask(device, value.taskId()).orElseThrow();
         long validSource = jdbc.sql("SELECT COUNT(*) FROM client_project_runs b WHERE b.tenant_id=:tenant"
                 + " AND b.run_id=:run AND b.device_id=:device AND b.project_id=:project"
-                + " AND b.agent_id=:agent AND b.conversation_id=:conversation AND " + bindingOwner)
+                + " AND (b.agent_id=:agent OR (:native=1 AND b.agent_id IS NULL)) AND b.conversation_id=:conversation AND " + bindingOwner)
                 .param("tenant", device.tenantId().toString()).param("run", value.runId().toString())
                 .param("device", device.id().toString()).param("project", current.projectId().toString())
-                .param("agent", current.agentId().toString()).param("conversation", current.conversationId().toString())
+                .param("agent", current.agentId() == null ? null : current.agentId().toString()).param("native", current.agentId() == null ? 1 : 0).param("conversation", current.conversationId().toString())
                 .param("owner", device.ownerId()).query(Long.class).single();
         if (validSource != 1) return Optional.empty();
         Timestamp now = jdbc.sql(clockQuery).query(Timestamp.class).single();
@@ -155,7 +155,7 @@ public final class JdbcClientProjectFencedTaskReader {
                 + " ON o.tenant_id=f.tenant_id AND o.run_id=f.run_id AND o.epoch=f.epoch"
                 + " AND o.instance_id=f.instance_id JOIN client_project_runs b"
                 + " ON b.tenant_id=t.tenant_id AND b.run_id=t.run_id AND b.project_id=t.project_id"
-                + " AND b.agent_id=t.agent_id AND b.conversation_id=t.conversation_id AND b.device_id=t.device_id"
+                + " AND (b.agent_id=t.agent_id OR (b.agent_id IS NULL AND t.agent_id IS NULL)) AND b.conversation_id=t.conversation_id AND b.device_id=t.device_id"
                 + " WHERE t.tenant_id=:tenant AND t.device_id=:device AND t.id=:task"
                 + " AND t.state='DISPATCHED' AND t.version=:version"
                 + " AND (o.phase='EXECUTING' OR o.phase='RECOVERING'"
@@ -189,7 +189,7 @@ public final class JdbcClientProjectFencedTaskReader {
                 + " AND EXISTS (SELECT 1 FROM client_project_runs b"
                 + " WHERE b.tenant_id=client_project_tasks.tenant_id AND b.run_id=client_project_tasks.run_id"
                 + " AND b.device_id=client_project_tasks.device_id AND b.project_id=client_project_tasks.project_id"
-                + " AND b.agent_id=client_project_tasks.agent_id AND b.conversation_id=client_project_tasks.conversation_id"
+                + " AND (b.agent_id=client_project_tasks.agent_id OR (b.agent_id IS NULL AND client_project_tasks.agent_id IS NULL)) AND b.conversation_id=client_project_tasks.conversation_id"
                 + " AND " + bindingOwner + ")")
                 .param("state", state.name()).param("result", encryptedResult == null ? "" : encryptedResult)
                 .param("error", safeError == null ? "" : safeError).param("now", now)

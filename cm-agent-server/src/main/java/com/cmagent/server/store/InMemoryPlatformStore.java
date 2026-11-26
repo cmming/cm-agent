@@ -2,10 +2,12 @@ package com.cmagent.server.store;
 
 import com.cmagent.core.audit.AuditEvent;
 import com.cmagent.core.audit.AuditPageRequest;
+import com.cmagent.core.audit.AuditQueryFilter;
 import com.cmagent.core.audit.AuditEventRepository;
 import com.cmagent.core.domain.AgentDefinition;
 import com.cmagent.core.domain.ModelConfig;
 import com.cmagent.core.domain.RunPageRequest;
+import com.cmagent.core.domain.RunQueryFilter;
 import com.cmagent.core.domain.RunRecord;
 import com.cmagent.core.domain.RunStatus;
 import com.cmagent.core.domain.RunToolCall;
@@ -38,6 +40,26 @@ public class InMemoryPlatformStore implements AuditEventRepository, RunRepositor
     @Override public boolean supportsWorkspaceProtocol(){return true;}
     /** 与Run首次保存同一监视器写入的不可变来源见证；终态/选择清理不删除。 */
     private final java.util.Map<UUID,Integer> workspaceProtocols=new java.util.HashMap<>();
+    /** 内存测试也保留固定范围，不能通过设备授权失效把原 Run 切换回项目执行。 */
+    private final java.util.Map<UUID, com.cmagent.core.domain.ConversationExecutionScope> conversationScopes =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 校验租户与活动态后只允许首次写入；与内存 Run 仓储共用监视器。 */
+    @Override
+    public synchronized void fixConversationExecutionScope(UUID tenantId, UUID runId,
+            com.cmagent.core.domain.ConversationExecutionScope scope) {
+        var run = findByTenantAndId(tenantId, runId).orElseThrow();
+        if (run.kind() != com.cmagent.core.domain.RunKind.NORMAL || run.status() != RunStatus.RUNNING || run.agentId() == null
+                || conversationScopes.putIfAbsent(runId, scope) != null) {
+            throw new IllegalStateException("无法固定本轮执行范围");
+        }
+    }
+
+    /** Run 仍须存在并属于认证租户。 */
+    @Override
+    public Optional<com.cmagent.core.domain.ConversationExecutionScope> conversationExecutionScope(UUID tenantId, UUID runId) {
+        return findByTenantAndId(tenantId, runId).map(run -> conversationScopes.get(run.id()));
+    }
     @Override public synchronized RunRecord saveWithWorkspaceProtocol(UUID tenant,RunRecord run,int protocol){
         if(protocol!=0 && protocol!=3)throw new IllegalArgumentException("工作区运行协议不合法");
         var saved=save(tenant,run);if(protocol==3)workspaceProtocols.put(run.id(),3);return saved;
@@ -48,7 +70,8 @@ public class InMemoryPlatformStore implements AuditEventRepository, RunRepositor
     }
     @Override public synchronized boolean visibleConversationFromWorkspace(com.cmagent.core.domain.Conversation conversation,String principal){
         if(workspaceConversations==null)throw new UnsupportedOperationException("当前内存仓储未装配导入会话来源见证");
-        return runs.values().stream().filter(r->r.tenantId().equals(conversation.tenantId()) && r.agentId().equals(conversation.agentId())
+        // 换 Agent 后，受限导入的证明仍依赖该 Run 属于原会话，而不是两个 Agent 相同。
+        return runs.values().stream().filter(r->r.tenantId().equals(conversation.tenantId())
                         && workspaceProtocol(r.tenantId(),r.agentId(),r.id())==3)
                 .filter(r->workspaceConversations.findByRun(r.tenantId(),r.id()).map(c->c.id().equals(conversation.id())).orElse(false))
                 .allMatch(r->principal.equals(r.principalId()) && principal.equals(conversation.createdBy()));
@@ -67,14 +90,21 @@ public class InMemoryPlatformStore implements AuditEventRepository, RunRepositor
         workspaceSelections = Objects.requireNonNull(selections); workspaceConversations = Objects.requireNonNull(conversations);
     }
     @Override public synchronized List<RunRecord> listVisible(UUID tenantId, UUID agentId, String principalId, RunPageRequest pageRequest) {
+        return listVisible(tenantId, agentId, principalId, pageRequest, RunQueryFilter.EMPTY);
+    }
+
+    @Override public synchronized List<RunRecord> listVisible(UUID tenantId, UUID agentId, String principalId,
+            RunPageRequest pageRequest, RunQueryFilter filter) {
         if (workspaceSelections == null) throw new UnsupportedOperationException("当前内存仓储未装配导入可见分页");
+        RunQueryFilter effective = filter == null ? RunQueryFilter.EMPTY : filter;
         return runs.values().stream().filter(r -> tenantId.equals(r.tenantId()) && agentId.equals(r.agentId()) && r.kind() == com.cmagent.core.domain.RunKind.NORMAL)
-                .filter(r -> workspaceProtocol(r.tenantId(),r.agentId(),r.id())!=3 || principalId.equals(r.principalId()))
+                .filter(r -> workspaceProtocol(r.tenantId(), r.agentId(), r.id()) != 3 || principalId.equals(r.principalId()))
                 .filter(r -> {
-                    var conversation=workspaceConversations.findByRun(tenantId,r.id()).orElse(null);
-                    return workspaceSelections.visibleRun(r,conversation,principalId)
-                            && (conversation==null || visibleConversationFromWorkspace(conversation,principalId));
+                    var conversation = workspaceConversations.findByRun(tenantId, r.id()).orElse(null);
+                    return workspaceSelections.visibleRun(r, conversation, principalId)
+                            && (conversation == null || visibleConversationFromWorkspace(conversation, principalId));
                 })
+                .filter(effective::matches)
                 .filter(r -> RunRepository.isStrictlyBeforeCursor(r, pageRequest)).sorted(RunRepository.keysetOrder()).limit(pageRequest.limit()).toList();
     }
     @Override
@@ -803,6 +833,12 @@ public class InMemoryPlatformStore implements AuditEventRepository, RunRepositor
     }
 
     @Override
+    /** 声明内存审计仓储支持条件筛选，保持与 JDBC 仓储一致的查询语义。 */
+    public boolean supportsFiltering() {
+        return true;
+    }
+
+    @Override
     /**
      * 按租户及方法声明的条件列出匹配记录。
      *
@@ -810,11 +846,19 @@ public class InMemoryPlatformStore implements AuditEventRepository, RunRepositor
      * @param pageRequest 分页查询参数，定义查询范围和游标。
      */
     public List<AuditEvent> listByTenant(UUID tenantId, AuditPageRequest pageRequest) {
+        return listByTenant(tenantId, pageRequest, AuditQueryFilter.EMPTY);
+    }
+
+    @Override
+    /** 在租户隔离内按筛选条件和复合游标列出审计事件。 */
+    public List<AuditEvent> listByTenant(UUID tenantId, AuditPageRequest pageRequest, AuditQueryFilter filter) {
         Objects.requireNonNull(tenantId, "tenantId 不能为空");
         Objects.requireNonNull(pageRequest, "pageRequest 不能为空");
+        AuditQueryFilter effective = filter == null ? AuditQueryFilter.EMPTY : filter;
         synchronized (auditEvents) {
             return auditEvents.stream()
                     .filter(event -> tenantId.equals(event.tenantId()))
+                    .filter(effective::matches)
                     .filter(event -> isBeforeAuditCursor(event, pageRequest))
                     .sorted(auditEventOrder())
                     .limit(pageRequest.limit())
@@ -890,11 +934,28 @@ public class InMemoryPlatformStore implements AuditEventRepository, RunRepositor
             String errorMessage,
             java.time.Instant finishedAt
     ) {
+        return complete(tenantId, runId, status, output, errorMessage, finishedAt, null, null, null);
+    }
+
+    @Override
+    /** 完成运行并保存可选的模型 Token 用量统计。 */
+    public RunRecord complete(
+            UUID tenantId,
+            UUID runId,
+            RunStatus status,
+            String output,
+            String errorMessage,
+            java.time.Instant finishedAt,
+            Integer promptTokens,
+            Integer completionTokens,
+            Integer totalTokens
+    ) {
         Objects.requireNonNull(tenantId, "tenantId 不能为空");
         Objects.requireNonNull(runId, "runId 不能为空");
         RunRecord existing = findByTenantAndId(tenantId, runId)
                 .orElseThrow(() -> new NoSuchElementException("Run 不存在"));
-        RunRecord completed = existing.complete(status, output, errorMessage, finishedAt);
+        RunRecord completed = existing.complete(
+                status, output, errorMessage, finishedAt, promptTokens, completionTokens, totalTokens);
         if (!runs.replace(runId, existing, completed)) {
             throw new NoSuchElementException("Run 不存在");
         }
@@ -929,11 +990,20 @@ public class InMemoryPlatformStore implements AuditEventRepository, RunRepositor
      * @param pageRequest 分页查询参数，定义查询范围和游标。
      */
     public List<RunRecord> listByTenantAndAgent(UUID tenantId, UUID agentId, RunPageRequest pageRequest) {
+        return listByTenantAndAgent(tenantId, agentId, pageRequest, RunQueryFilter.EMPTY);
+    }
+
+    @Override
+    /** 在租户与 Agent 边界内按筛选条件和复合游标列出运行记录。 */
+    public List<RunRecord> listByTenantAndAgent(
+            UUID tenantId, UUID agentId, RunPageRequest pageRequest, RunQueryFilter filter) {
         Objects.requireNonNull(tenantId, "tenantId 不能为空");
         Objects.requireNonNull(agentId, "agentId 不能为空");
         Objects.requireNonNull(pageRequest, "pageRequest 不能为空");
+        RunQueryFilter effective = filter == null ? RunQueryFilter.EMPTY : filter;
         return runs.values().stream()
                 .filter(run -> tenantId.equals(run.tenantId()) && agentId.equals(run.agentId()))
+                .filter(effective::matches)
                 .filter(run -> RunRepository.isStrictlyBeforeCursor(run, pageRequest))
                 .sorted(RunRepository.keysetOrder())
                 .limit(pageRequest.limit())
@@ -995,7 +1065,8 @@ public class InMemoryPlatformStore implements AuditEventRepository, RunRepositor
      * @param tenantId 当前租户标识，用于限定数据访问和隔离范围。
      * @param runId 目标运行记录标识，用于定位关联的执行数据。
      */
-    private Optional<RunRecord> findByTenantAndId(UUID tenantId, UUID runId) {
+    @Override
+    public Optional<RunRecord> findByTenantAndId(UUID tenantId, UUID runId) {
         RunRecord run = runs.get(runId);
         if (run == null || !tenantId.equals(run.tenantId())) {
             return Optional.empty();

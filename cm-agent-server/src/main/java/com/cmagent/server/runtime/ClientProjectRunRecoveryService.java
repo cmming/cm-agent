@@ -1,5 +1,8 @@
 package com.cmagent.server.runtime;
 
+import com.cmagent.api.ApiErrorCode;
+import com.cmagent.api.PrincipalRef;
+import com.cmagent.core.domain.ChatSourceKind;
 import com.cmagent.core.domain.ClientProjectBinding;
 import com.cmagent.core.domain.ClientProjectRunOwnership;
 import com.cmagent.core.domain.RunRecord;
@@ -13,7 +16,9 @@ import com.cmagent.server.diagnostic.ErrorDiagnosticLogger;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -24,8 +29,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * 设备项目 Run 的租约心跳、过期接管和已确认恢复收口。
  *
  * <p>过期只允许进入 RECOVERING，旧任务在同一事务隔离为 CANCELLED/UNKNOWN。只有设备对相同
- * 实例和代次完成签名确认后，Run 才能收口为 FAILED；这不证明设备进程已停止，命令与文件变更的
- * UNKNOWN 状态及项目根隔离继续保留。普通 Run 终态则在同一持久事务关闭当前归属。</p>
+ * 实例和代次完成签名确认后，才在同一事务收口 Run、取消待审批并撤销临时运行授权。
+ * 设备进程的命令与文件变更仍以自身回执核对，UNKNOWN 状态及项目根隔离继续保留。</p>
  */
 public final class ClientProjectRunRecoveryService {
     private static final int BATCH = 100;
@@ -36,6 +41,8 @@ public final class ClientProjectRunRecoveryService {
     private final RunRepository runs;
     private final ClientProjectRuntimeIdentity identity;
     private final TransactionTemplate transaction;
+    /** 调度时获取审批服务，该服务正常执行时也需要本组件核对执行归属。 */
+    private final Supplier<ToolApprovalService> approvals;
     private final AuditAppender audit;
     private final ErrorDiagnosticLogger diagnostics;
     private final Clock clock;
@@ -47,7 +54,8 @@ public final class ClientProjectRunRecoveryService {
      * @param bindings 可信 Run 来源
      * @param runs Run 状态仓储
      * @param identity 当前 Server 随机实例
-     * @param transaction 全部归属、Run 和审计共享的短事务
+     * @param transaction 归属、审批、Run、检查点和审计共享的短事务
+     * @param approvals 运行时获取既有审批收口逻辑，避免应用启动时循环创建 Bean
      * @param audit 严格恢复审计
      * @param diagnostics 安全失败诊断
      * @param clock 服务端时钟
@@ -57,7 +65,8 @@ public final class ClientProjectRunRecoveryService {
             JdbcClientProjectRunRecoveryRepository recovery,
             ClientProjectBindingRepository bindings, RunRepository runs,
             ClientProjectRuntimeIdentity identity, TransactionTemplate transaction,
-            AuditAppender audit, ErrorDiagnosticLogger diagnostics, Clock clock,
+            Supplier<ToolApprovalService> approvals, AuditAppender audit,
+            ErrorDiagnosticLogger diagnostics, Clock clock,
             ClientProjectProperties properties) {
         this.ownership = Objects.requireNonNull(ownership);
         this.recovery = Objects.requireNonNull(recovery);
@@ -65,6 +74,7 @@ public final class ClientProjectRunRecoveryService {
         this.runs = Objects.requireNonNull(runs);
         this.identity = Objects.requireNonNull(identity);
         this.transaction = Objects.requireNonNull(transaction);
+        this.approvals = Objects.requireNonNull(approvals);
         this.audit = Objects.requireNonNull(audit);
         this.diagnostics = Objects.requireNonNull(diagnostics);
         this.clock = Objects.requireNonNull(clock);
@@ -95,9 +105,11 @@ public final class ClientProjectRunRecoveryService {
     }
 
     /**
-     * 在 Run 状态写入的调用方事务内核对当前实例执行许可。
+     * 在 Run 状态写入的调用方事务内核对当前实例的执行代次。
+     * 设备确认的恢复代次只允许调度器隔离和收口旧任务，不能用于批准或继续原运行。
      *
      * @param run 可信仓储读取的 Run
+     * @throws RunControlException 执行归属已过期、属于其他实例或已转入恢复阶段
      */
     public void requireCurrentOwnership(RunRecord run) {
         if (!TransactionSynchronizationManager.isActualTransactionActive()) {
@@ -107,7 +119,9 @@ public final class ClientProjectRunRecoveryService {
                 != ClientProjectBinding.PROTOCOL) return;
         ownership.lockCurrentForInstance(run.tenantId(), run.principalId(), run.id(),
                         identity.instanceId())
-                .orElseThrow(() -> new IllegalStateException("CLIENT_PROJECT_EXECUTION_FENCE_LOST"));
+                .filter(value -> value.phase() == ClientProjectRunOwnership.Phase.EXECUTING)
+                .orElseThrow(() -> new RunControlException(ApiErrorCode.RUN_CONTROL_UNAVAILABLE,
+                        "当前实例无法继续此设备项目运行，请刷新核对状态。若原实例已失联，请等待设备确认恢复后再发起新一轮。"));
     }
 
     /**
@@ -153,11 +167,19 @@ public final class ClientProjectRunRecoveryService {
         if (binding == null || binding.protocol() != ClientProjectBinding.PROTOCOL) {
             throw new IllegalStateException("恢复 Run 来源缺失");
         }
-        RunRecord run = runs.findByTenantAndAgentAndId(candidate.tenantId(), binding.agentId(),
-                candidate.runId()).orElse(null);
+        // 恢复调度器只能使用持久绑定给出的来源。原生设备项目按租户、原发起人和项目识别 Run。
+        RunRecord run = (binding.agentId() == null
+                ? runs.findProjectRun(candidate.tenantId(), candidate.ownerId(),
+                        ChatSourceKind.CLIENT_PROJECT, binding.projectId(), candidate.runId())
+                : runs.findByTenantAndAgentAndId(candidate.tenantId(), binding.agentId(), candidate.runId())).orElse(null);
         if (run == null || !run.principalId().equals(candidate.ownerId()) || !run.status().isActive()) {
             return false;
         }
+        // 已确认的恢复代次行锁排斥旧执行者。先撤销该 Run 的待审批及检查点，
+        // 再条件写入终态，避免过期扫描与恢复分别按相反顺序锁定审批和 Run。
+        var actor = new PrincipalRef(run.tenantId(), "system:client-project-recovery",
+                "设备项目恢复任务", Set.of());
+        approvals.get().cancelWaiting(actor, run, binding.conversationId());
         Instant now = clock.instant();
         if (!runs.failClientProjectRecovered(run, now)) {
             throw new IllegalStateException("恢复 Run 终态竞争失败");
@@ -168,7 +190,7 @@ public final class ClientProjectRunRecoveryService {
                 candidate.runId(), identity.instanceId())) {
             throw new IllegalStateException("恢复 Run 归属无法关闭");
         }
-        audit.appendControlled(candidate.tenantId(), "system:client-project-recovery",
+        audit.appendControlled(actor.tenantId(), actor.principalId(),
                 "CLIENT_PROJECT_RUN_RECOVERY_ACK", "CLIENT_PROJECT_RUN",
                 candidate.runId().toString(), "FAILED", "epoch=" + candidate.epoch());
         return true;

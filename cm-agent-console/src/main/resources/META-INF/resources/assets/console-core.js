@@ -7,6 +7,20 @@
         root.CmAgentConsoleCore = api;
     }
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
+    const OPERATION_AUTHORIZATION_LABELS = Object.freeze({
+        ASK_ON_EFFECT: "操作前询问",
+        ASK_ON_RISK: "高风险时询问",
+        FULL_ACCESS: "完全访问"
+    });
+
+    function operationAuthorizationLabel(mode) {
+        return OPERATION_AUTHORIZATION_LABELS[mode] || OPERATION_AUTHORIZATION_LABELS.ASK_ON_RISK;
+    }
+
+    // Spring 默认错误响应常直接返回英文状态短语；在 401/5xx 场景下改写为可读中文提示，保留后端错误码与错误编号。
+    const RAW_SERVER_ERROR_PHRASES = /^(internal server error|bad gateway|service unavailable|gateway timeout)$/i;
+    const RAW_UNAUTHORIZED_PHRASES = /^unauthorized$/i;
+
     function formatError(status, body, fallbackText) {
         // 沙箱及导入受控拒绝有恢复动作和关联编号，保留服务端安全说明。
         const sandboxFailure = typeof body?.code === "string" && (body.code.startsWith("SKILL_SANDBOX_") || body.code.startsWith("WORKSPACE_IMPORT_"));
@@ -28,10 +42,13 @@
                 body.errorId ? `错误编号：${body.errorId}` : ""
             ].filter(Boolean)
             : [];
-        if (status >= 500 && !readableMessage) {
-            return `请求失败(${status})：服务暂时不可用，请稍后重试。`;
-        }
         const diagnosticSuffix = diagnosticDetails.length ? `（${diagnosticDetails.join("，")}）` : "";
+        if (status === 401 && (!readableMessage || RAW_UNAUTHORIZED_PHRASES.test(String(readableMessage).trim()))) {
+            return `请求失败(401)：认证失败，请核对用户名和密码或重新登录${diagnosticSuffix}`;
+        }
+        if (status >= 500 && (!readableMessage || RAW_SERVER_ERROR_PHRASES.test(String(readableMessage).trim()))) {
+            return `请求失败(${status})：服务暂时不可用，请稍后重试${diagnosticSuffix || "。"}`;
+        }
         return readableMessage
             ? `请求失败(${status})：${readableMessage}${diagnosticSuffix}`
             : `请求失败(${status})：服务器未返回可读错误信息`;
@@ -150,6 +167,189 @@
         const limitParameter = `limit=${encodeURIComponent(String(limit))}`;
         const cursorParameter = cursor ? `&cursor=${encodeURIComponent(cursor)}` : "";
         return `${basePath}${separator}${limitParameter}${cursorParameter}`;
+    }
+
+    function normalizeFilterInstant(value) {
+        const raw = String(value || "").trim();
+        if (!raw) return "";
+        const date = new Date(raw);
+        return Number.isNaN(date.getTime()) ? "" : date.toISOString();
+    }
+
+    function buildAuditQueryPath({
+        limit = 20,
+        cursor = "",
+        status = "",
+        eventType = "",
+        principalId = "",
+        query = "",
+        from = "",
+        to = ""
+    } = {}) {
+        const params = new URLSearchParams();
+        params.set("limit", String(limit));
+        if (cursor) params.set("cursor", String(cursor));
+        if (String(status || "").trim()) params.set("status", String(status).trim());
+        if (String(eventType || "").trim()) params.set("eventType", String(eventType).trim());
+        if (String(principalId || "").trim()) params.set("principalId", String(principalId).trim());
+        if (String(query || "").trim()) params.set("query", String(query).trim());
+        const fromIso = normalizeFilterInstant(from);
+        const toIso = normalizeFilterInstant(to);
+        if (fromIso) params.set("from", fromIso);
+        if (toIso) params.set("to", toIso);
+        return `/api/audit-events?${params.toString()}`;
+    }
+
+    function buildRunQueryPath(agentId, {
+        limit = 20,
+        cursor = "",
+        status = "",
+        query = "",
+        from = "",
+        to = ""
+    } = {}) {
+        const params = new URLSearchParams();
+        params.set("limit", String(limit));
+        if (cursor) params.set("cursor", String(cursor));
+        if (String(status || "").trim()) params.set("status", String(status).trim());
+        if (String(query || "").trim()) params.set("query", String(query).trim());
+        const fromIso = normalizeFilterInstant(from);
+        const toIso = normalizeFilterInstant(to);
+        if (fromIso) params.set("from", fromIso);
+        if (toIso) params.set("to", toIso);
+        return `/api/agents/${encodeURIComponent(String(agentId || ""))}/runs?${params.toString()}`;
+    }
+
+    function formatDuration(durationMillis) {
+        const value = Number(durationMillis);
+        if (durationMillis === null || durationMillis === undefined || durationMillis === "" || !Number.isFinite(value) || value < 0) {
+            return "—";
+        }
+        if (value < 1000) return `${Math.round(value)} ms`;
+        if (value < 60_000) return `${(value / 1000).toFixed(value < 10_000 ? 2 : 1)} s`;
+        const totalSeconds = Math.round(value / 1000);
+        const minutes = Math.floor(totalSeconds / 60);
+        const seconds = totalSeconds % 60;
+        return `${minutes}m ${seconds}s`;
+    }
+
+    function formatTokenUsage(run) {
+        if (!run || typeof run !== "object") return "—";
+        const prompt = Number.isInteger(run.promptTokens) ? run.promptTokens : null;
+        const completion = Number.isInteger(run.completionTokens) ? run.completionTokens : null;
+        const total = Number.isInteger(run.totalTokens) ? run.totalTokens
+            : (prompt !== null && completion !== null ? prompt + completion : null);
+        if (total === null && prompt === null && completion === null) return "—";
+        const parts = [];
+        if (prompt !== null) parts.push(`输入 ${prompt.toLocaleString("zh-CN")}`);
+        if (completion !== null) parts.push(`输出 ${completion.toLocaleString("zh-CN")}`);
+        if (total !== null) {
+            return parts.length ? `${total.toLocaleString("zh-CN")}（${parts.join(" / ")}）` : total.toLocaleString("zh-CN");
+        }
+        return parts.join(" / ");
+    }
+
+    function summarizeRunMetrics(runs) {
+        const list = Array.isArray(runs) ? runs : [];
+        if (!list.length) {
+            return {
+                count: 0,
+                terminalCount: 0,
+                succeededCount: 0,
+                successRateText: "暂无",
+                avgDurationMillis: null,
+                totalTokens: 0,
+                hasTokenData: false
+            };
+        }
+        let terminalCount = 0;
+        let succeededCount = 0;
+        let durationSum = 0;
+        let durationCount = 0;
+        let totalTokens = 0;
+        let hasTokenData = false;
+        for (const run of list) {
+            if (!run) continue;
+            if (["SUCCEEDED", "FAILED", "DENIED", "CANCELLED"].includes(run.status)) {
+                terminalCount += 1;
+                if (run.status === "SUCCEEDED") succeededCount += 1;
+            }
+            const duration = Number(run.durationMillis);
+            if (run.durationMillis !== null && run.durationMillis !== undefined && Number.isFinite(duration) && duration >= 0) {
+                durationSum += duration;
+                durationCount += 1;
+            }
+            if (Number.isInteger(run.totalTokens)) {
+                totalTokens += run.totalTokens;
+                hasTokenData = true;
+            }
+        }
+        const rate = terminalCount > 0 ? `${Math.round((succeededCount / terminalCount) * 100)}%` : "运行中";
+        return {
+            count: list.length,
+            terminalCount,
+            succeededCount,
+            successRateText: rate,
+            avgDurationMillis: durationCount > 0 ? Math.round(durationSum / durationCount) : null,
+            totalTokens,
+            hasTokenData
+        };
+    }
+
+    // 导出 CSV 时中和表格公式注入前缀，避免 Excel/WPS 打开审计导出文件时执行单元格公式。
+    function escapeCsvCell(value) {
+        let text = value === null || value === undefined ? "" : String(value);
+        if (/^[=+\-@\t\r]/.test(text)) {
+            text = `'${text}`;
+        }
+        if (/[",\r\n]/.test(text)) {
+            return `"${text.replace(/"/g, "\"\"")}"`;
+        }
+        return text;
+    }
+
+    function exportAuditToCsv(events) {
+        const header = ["事件ID", "事件类型", "资源类型", "资源标识", "状态", "主体", "消息", "时间"];
+        const rows = (Array.isArray(events) ? events : []).map((event) => [
+            event?.id || "",
+            event?.eventType || "",
+            event?.resourceType || "",
+            event?.resourceId || "",
+            event?.status || "",
+            event?.principalId || "",
+            event?.message || "",
+            event?.createdAt || ""
+        ].map(escapeCsvCell).join(","));
+        return `\uFEFF${header.map(escapeCsvCell).join(",")}\r\n${rows.join("\r\n")}`;
+    }
+
+    function formatConversationMarkdown({title = "会话记录", scopeLabel = "", exportedAt = "", messages = []} = {}) {
+        const lines = [`# ${String(title || "会话记录").trim()}`];
+        if (scopeLabel) lines.push("", `- 归属：${scopeLabel}`);
+        if (exportedAt) lines.push(`- 导出时间：${exportedAt}`);
+        lines.push("");
+        for (const message of Array.isArray(messages) ? messages : []) {
+            if (!message) continue;
+            const roleLabel = message.role === "USER" ? "用户" : (message.senderName || "Agent");
+            const time = message.createdAt ? `（${formatDateTime(message.createdAt)}）` : "";
+            lines.push(`## ${roleLabel}${time}`, "");
+            const blocks = Array.isArray(message.contentBlocks) ? message.contentBlocks : [];
+            const textParts = [];
+            const tools = [];
+            for (const block of blocks) {
+                if (!block) continue;
+                if (block.type === "TEXT" && block.text) {
+                    textParts.push(String(block.text));
+                } else if (block.type === "TOOL_USE" && block.toolName) {
+                    tools.push(`\`${block.toolName}\``);
+                }
+            }
+            if (tools.length) {
+                lines.push(`> 调用工具：${tools.join("、")}`, "");
+            }
+            lines.push(textParts.length ? textParts.join("\n\n") : "（无正文内容）", "");
+        }
+        return lines.join("\n").trimEnd() + "\n";
     }
 
     function parseJsonField(value, fieldName) {
@@ -493,7 +693,7 @@
         return {request, stream};
 
         async function request(path, options = {}) {
-            const {responseType, ...fetchOptions} = options;
+            const {responseType, skipUnauthorizedHandler = false, ...fetchOptions} = options;
             const headers = new Headers(options.headers || {});
             // FormData 的边界由浏览器生成；手工设置 JSON 或 multipart Content-Type 都会破坏 ZIP 上传。
             const isMultipart = typeof FormData !== "undefined" && options.body instanceof FormData;
@@ -552,7 +752,8 @@
             }
 
             if (!response.ok) {
-                if (response.status === 401) {
+                // 登录提交主动校验凭据时返回 401 只代表本次认证未通过，不能触发全局注销并令提交按钮锁死。
+                if (response.status === 401 && !skipUnauthorizedHandler) {
                     if (token === getToken() && sessionEpoch === getSessionEpoch()) {
                         onUnauthorized();
                     }
@@ -581,6 +782,7 @@
             if (typeof onEvent !== "function") {
                 throw new Error("流式响应处理器必须是函数。");
             }
+            const {skipUnauthorizedHandler = false, ...fetchOptions} = options;
             const headers = new Headers(options.headers || {});
             headers.set("Content-Type", "application/json");
             headers.set("Accept", "text/event-stream");
@@ -589,7 +791,7 @@
             if (token) {
                 headers.set("Authorization", `Bearer ${token}`);
             }
-            const response = await fetchImpl(path, {...options, headers, credentials: "same-origin"});
+            const response = await fetchImpl(path, {...fetchOptions, headers, credentials: "same-origin"});
             if (!response.ok) {
                 const rawBody = await response.text();
                 let body = null;
@@ -598,7 +800,7 @@
                 } catch {
                     body = rawBody;
                 }
-                if (response.status === 401) {
+                if (response.status === 401 && !skipUnauthorizedHandler) {
                     if (token === getToken() && sessionEpoch === getSessionEpoch()) {
                         onUnauthorized();
                     }
@@ -637,11 +839,11 @@
     }
 
     // 历史与待办分离；即使服务端错误标记 canDecide，历史视图也不能生成新的决定操作。
-    function mergeApprovalHistory(current, incoming, agentId, conversationId) {
+    function mergeApprovalHistory(current, incoming, agentId, conversationId, allAgents = false) {
         const terminal = new Set(["APPROVED", "PARTIALLY_APPROVED", "DENIED", "EXPIRED", "CANCELLED"]);
         const merged = new Map();
         for (const item of [...(current || []), ...(incoming || [])]) {
-            if (!item?.approvalId || !item.runId || item.agentId !== agentId || item.conversationId !== conversationId
+            if (!item?.approvalId || !item.runId || (!allAgents && item.agentId !== agentId) || item.conversationId !== conversationId
                     || !terminal.has(item.status) || !Number.isFinite(Date.parse(item.decidedAt))) continue;
             const previous = merged.get(item.approvalId);
             if (previous && previous.version > item.version) continue;
@@ -1094,6 +1296,13 @@
         mergeApprovalHistory,
         groupApprovalHistory,
         buildCursorPath,
+        buildAuditQueryPath,
+        buildRunQueryPath,
+        formatDuration,
+        formatTokenUsage,
+        summarizeRunMetrics,
+        exportAuditToCsv,
+        formatConversationMarkdown,
         parseJsonField,
         canDebugTool,
         formatToolDebugFailure,
@@ -1117,6 +1326,8 @@
         formatDateTime,
         statusMeta,
         chatRunOutcome,
-        formatSkillLoadState
+        formatSkillLoadState,
+        OPERATION_AUTHORIZATION_LABELS,
+        operationAuthorizationLabel
     };
 });

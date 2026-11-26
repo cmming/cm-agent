@@ -38,7 +38,9 @@ function flow({conversation = '', postFails = false, found = false, delay = fals
         }},
         loadConversations: async () => {}, loadChatMessages: async () => {}, renderNativeWorkspaceImport() {}, renderChatConversations() {},
         element: () => node('generated'), createChatConversation: async () => {}, setStatus() {}}
-    vm.createContext(context); vm.runInContext(bindSource, context); context.bindWorkspaceChoice();
+    context.consoleVersion = "v2";
+    const {chatContextSource} = require("./chat-context-fixture.cjs");
+    vm.createContext(context); vm.runInContext(chatContextSource(app) + "\n" + bindSource, context); context.bindWorkspaceChoice();
     return {context, calls, node, finish: () => finish(), cancel: () => node('chatWorkspaceCancel').listeners.click(),
         submit: () => node('chatWorkspaceForm').listeners.submit({preventDefault() {}}), check: () => node('chatNativeCheck').listeners.click()};
 }

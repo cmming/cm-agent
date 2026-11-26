@@ -128,6 +128,12 @@ public final class ClientProjectToolCatalog {
         });
     }
 
+    /** 仅把语义、启用状态与固定目录一致的已安装读取工具视为可用。 */
+    boolean hasProjectReadTool(UUID tenant) {
+        return List.of(Kind.LIST, Kind.READ, Kind.SEARCH).stream()
+                .anyMatch(kind -> tools.findByTenantAndId(tenant, id(tenant, kind)).filter(this::valid).isPresent());
+    }
+
     List<ToolDefinition> select(UUID tenantId, List<ToolDefinition> authorized) {
         return authorized.stream().filter(tool -> kind(tenantId, tool.id())
                 .map(value -> matches(tool, definition(tenantId, value))).orElse(false)).toList();

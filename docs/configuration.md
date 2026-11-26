@@ -706,6 +706,26 @@ V26 新增 `local_project_roots`、`local_projects`、`local_project_conversatio
 
 `/api/projects` API 在认证后默认要求真实连接两端均为回环地址；显式开启 `allow-non-loopback` 才放宽连接地址限制。两种模式均要求 Host 精确匹配和 `X-CM-Agent-Local-Project: 1`；Origin 存在时必须精确匹配，Fetch Metadata 存在时须符合允许值；拒绝 `Forwarded`、`X-Forwarded-For`、`X-Forwarded-Host`、`X-Real-IP`，不能依靠转发头通过反向代理或隧道绕过检查。原生选择窗口始终在 Server 所在桌面打开，不会选择远程浏览器所在电脑的目录。核心入口包括能力查询、原生选择请求/轮询、消费票据登记项目、项目/会话列表、文件树/文本/搜索、工具登记、精确审批、操作历史、归档及 UNKNOWN 核对。正文响应不缓存；项目来源协议固定为 4，独立见证防止来源头损坏后回退到 DEFAULT 或旧导入入口。
 
+### V3 项目聊天配置
+
+两类项目分别使用 `/api/projects/{projectId}/chat` 和 `/api/client-projects/{projectId}/chat`。在 V3 的项目区域选择同租户中已启用的模型，配置读取需要 `model:read`，保存还需要 `project:manage`。保存采用版本条件，已归档项目只能读取。V32 新增项目模型配置表，V33 为会话、运行、审批及派生项目数据增加原生项目来源支持。
+
+项目会话集合接收 `requestId` 并在原认证主体和项目范围内去重。使用 `conversations/{conversationId}` 下的消息、运行及审批资源操作。服务端从认证主体和固定项目绑定复核运行来源，继续要求对应的 `project:read`、`agent:read`、`agent:run` 和 `agent:approve` 权限。首次建立租户固定工具目录需要 `project:manage` 与 `tool:grant`，已有目录可复用。设备项目仍限定为 `ASK_ON_EFFECT`。
+
+本轮加密快照固定模型配置版本、凭据密文版本及项目工具集合。审批在有效期限内使用原 Run，模型、凭据或授权失效时按冲突或失败收口，请在检查项目配置后发起新一轮。历史项目会话和在途运行继续按原绑定读取、发送和审批，V2 使用原有接口。
+
+配对设备项目在原执行实例可用时继续同一个待审批 Run。实例失联后，新实例等待设备签名确认恢复代次，在同一事务中终结旧 Run、取消待审批并撤销临时授权。会话及审批历史仍可查询，确认恢复后可在原会话发起新一轮。已派发且结果未知的操作继续隔离，需核对设备端结果。
+
+### 在已有会话中选择本轮 Agent
+
+普通同步或流式发送可以在请求体携带 `"useSelectedAgent": true`。请求路径 `/api/agents/{agentId}/conversations/{conversationId}/messages` 的 `agentId` 指定本轮执行者，流式发送在路径末尾加 `/stream`。服务端按原会话核验可见性，按所选 Agent 核验本轮运行。项目会话仍依据原项目、目录和项目请求头授权。会话存在活动运行或待审批操作时，必须先处理原运行。
+
+V3 的「会话聊天」统一展示项目与独立会话。独立会话通过 `GET /api/conversations` 跨 Agent 分页。创建服务端本机项目会话时，普通创建请求带已登记的 `projectId` 和幂等 `requestId`，项目根从服务端读取。项目文件浏览继续走原项目接口。历史会话保留原编号，已有设备项目继续使用原绑定设备。
+
+使用 `/api/conversations/{conversationId}/messages` 和 `/api/conversations/{conversationId}/active-run` 恢复会话状态。通过同一前缀下的 `/runs/{runId}/cancel` 停止，或通过 `/runs/{runId}/approvals` 读取该轮待审批，再提交该运行下的 `/approvals/{approvalId}/decision/stream`。运行和审批使用原 Run 的 Agent，与准备发送的下一轮选择无关。
+
+Flyway V34 为 MySQL 与 PostgreSQL 保存本轮执行范围。服务端本机项目中的下一轮可以使用原项目目录，也可以选择已配对设备。选择配对设备后，本轮不加载项目工具，设备授权失效时停止原恢复流程。原项目的会话及目录归属不变。项目工具继续使用原有目录范围与审批，Agent 的普通工具和技能使用选定 Agent 的既有授权。
+
 ### 当前固定预算
 
 单个可读 UTF-8 文件最多 1 MiB，每次文本读取最多 64 KiB；一个 Run 最多固定 32 个文件、合计 2 MiB 的首次脱敏全文，审批恢复继续使用原快照，不重新加载外部新正文。浏览器文件预览为实时内容；引用附带相对路径、SHA256 和范围，不能把引用当作文件正文已上传。目录单页最多 200 项；浏览器实时搜索最多 100 条，扫描预算 8 MiB/5 秒；模型正文搜索复用 Run 冻结全文并受 32 文件/2 MiB 累计预算约束，已冻结文件不因外部更新或删除而隐式改版。搜索返回 partial 时不能视为全项目扫描。

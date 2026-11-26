@@ -41,6 +41,14 @@ public interface LocalProjectBindingRepository {
     boolean insertRun(LocalProjectBinding binding);
 
     /**
+     * 在已有项目会话内保存该轮实际 Agent 的绑定。调用方须先校验原项目、主体和选定 Agent。
+     *
+     * @param binding 使用已保存 Run 的 Agent，目录、节点和会话仍来自原绑定
+     * @return 原子保存绑定和来源见证成功时为 true
+     */
+    default boolean insertSelectedAgentRun(LocalProjectBinding binding) { return false; }
+
+    /**
      * 项目专用会话页；tenant/精确owner/项目及来源4一致性必须在LIMIT之前过滤。
      * @param tenantId 可信租户
      * @param ownerId 认证主体

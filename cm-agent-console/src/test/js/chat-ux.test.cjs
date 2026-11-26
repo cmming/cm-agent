@@ -25,7 +25,8 @@ function harness({version = "v2", clipboard = async () => {}} = {}) {
         nodes.set(id, result);
         return result;
     }
-    ["chatConversationSearch", "chatMessageList", "chatLatestBtn", "chatInput", "chatForm", "chatFormStatus"].forEach(node);
+    ["chatMessageList", "chatLatestBtn", "chatInput", "chatForm", "chatFormStatus"].forEach(node);
+    if (version === "v2") node("chatConversationSearch");
     const document = {body: {dataset: {consoleVersion: version}}, getElementById: id => nodes.get(id)};
     const window = {navigator: {clipboard: {writeText: clipboard}}, MutationObserver: class {
         constructor(callback) { observer = callback; } observe() {} disconnect() { observer = null; }
@@ -86,6 +87,25 @@ test("V3复用输入法保护快捷键与草稿隔离且未知版本不启用", 
     unknown.nodes.get("chatInput").value = "不支持的版本";
     unknown.nodes.get("chatInput").emit("keydown", {key:"Enter"});
     assert.equal(unknown.nodes.get("chatForm").submits, 0);
+});
+
+test("V3 草稿随首次发送迁到持久会话，回到新会话不会重新带出原输入", () => {
+    const h = harness({version: "v3"}), input = h.nodes.get("chatInput");
+    h.setKey("draft:local:project-a");
+    h.controller.activate();
+    input.value = "尚未发送的内容";
+    input.emit("input");
+
+    h.controller.forgetDraft();
+    h.setKey("conversation-a");
+    h.controller.rememberDraft();
+
+    h.setKey("draft:local:project-a");
+    h.controller.activate();
+    assert.equal(input.value, "");
+    h.setKey("conversation-a");
+    h.controller.activate();
+    assert.equal(input.value, "尚未发送的内容");
 });
 
 test("上翻暂停delta和异步文件跟随，回到最新恢复", () => {

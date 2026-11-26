@@ -9,6 +9,8 @@ import com.cmagent.core.domain.ConversationMessage;
 import com.cmagent.core.domain.ConversationPageRequest;
 import com.cmagent.core.domain.ConversationRunResult;
 import com.cmagent.core.domain.MessagePageRequest;
+import com.cmagent.core.domain.RunRecord;
+import com.cmagent.core.domain.RunStatus;
 import com.cmagent.core.security.AuthorizationDecision;
 import com.cmagent.core.security.OperationAuthorizationMode;
 import com.cmagent.core.security.PermissionEvaluator;
@@ -31,7 +33,9 @@ import jakarta.validation.constraints.PositiveOrZero;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.dao.DataAccessException;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -71,6 +75,13 @@ public class ConversationController {
     private final TaskExecutor streamExecutor;
     private final ErrorDiagnosticLogger diagnosticLogger;
     private final ToolApprovalService approvalService;
+    /** 项目创建复用原生目录入口的可信请求验证，旧调用没有项目上下文。 */
+    private org.springframework.beans.factory.ObjectProvider<LocalProjectController> localProjectController;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void configureLocalProjectController(org.springframework.beans.factory.ObjectProvider<LocalProjectController> provider) {
+        localProjectController = provider;
+    }
     /** SSE 已提交后同样必须脱敏业务层原因，不能直接复制异常消息。 */
     private final com.cmagent.server.security.SensitiveDataRedactor redactor;
 
@@ -97,14 +108,27 @@ public class ConversationController {
      * 创建指定 Agent 的空会话，需要 {@code agent:run} 权限。
      */
     public Conversation create(@PathVariable("agentId") UUID agentId,
-            @RequestBody(required = false) CreateConversationRequest request, Authentication authentication) {
+            @RequestBody(required = false) CreateConversationRequest request, Authentication authentication,
+            HttpServletRequest servletRequest) {
         PrincipalRef principal = principal(authentication);
         authorize(principal, "agent:run", "AGENT", agentId.toString());
+        if (request != null && request.projectId() != null) {
+            if (request.requestId() == null || request.workspaceSelection() != null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "创建项目会话需要请求编号，资料范围来自绑定目录");
+            }
+            return localProjectController.getObject().createSelectedAgentChat(authentication, servletRequest,
+                    request.projectId(), agentId, request.requestId());
+        }
         return conversationService.create(principal, agentId, request == null ? null : request.workspaceSelection());
     }
 
-    /** @param workspaceSelection 可省略，省略保持旧 Agent 映射 */
-    public record CreateConversationRequest(com.cmagent.core.domain.WorkspaceSelection workspaceSelection) {}
+    /**
+     * @param workspaceSelection 可选独立会话资料选择，省略沿用旧 Agent 映射
+     * @param projectId 可选已登记本机项目，目录由服务端读取
+     * @param requestId 创建项目会话的幂等编号
+     */
+    public record CreateConversationRequest(com.cmagent.core.domain.WorkspaceSelection workspaceSelection,
+                                            UUID projectId, UUID requestId) {}
 
     @GetMapping
     /**
@@ -174,6 +198,11 @@ public class ConversationController {
     ) {
         PrincipalRef principal = principal(authentication);
         authorize(principal, "agent:run", "CONVERSATION", conversationId.toString());
+        if (request.useSelectedAgent()) {
+            verifySelectedAgentRequest(principal, agentId, conversationId, request);
+            return conversationService.sendWithSelectedAgent(principal, agentId, conversationId, request.input(),
+                    request.localClient(), request.projectAuthorizationMode(), ignored -> {}, ignored -> {}, ignored -> {});
+        }
         if (request.projectId() != null) {
             conversationService.verifyProjectRequest(principal, agentId, conversationId, request.projectId());
         }
@@ -220,14 +249,14 @@ public class ConversationController {
         PrincipalRef principal = principal(authentication);
         controlDiagnostic(request, principal, agentId, conversationId, runId);
         authorize(principal, "agent:read", "RUN", runId.toString());
-        OperationAuthorizationMode mode = conversationService.projectAuthorizationMode(
-                principal, agentId, conversationId, runId);
+        return authorizationResponse(conversationService.projectAuthorizationMode(principal, agentId, conversationId, runId));
+    }
+
+    private ResponseEntity<ProjectRunAuthorization> authorizationResponse(OperationAuthorizationMode mode) {
         if (mode == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "项目运行授权方式不存在");
         }
-        return org.springframework.http.ResponseEntity.ok()
-                .cacheControl(org.springframework.http.CacheControl.noStore())
-                .body(new ProjectRunAuthorization(mode));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new ProjectRunAuthorization(mode));
     }
 
     /** 恢复刷新或 started 丢失后的活动运行，空结果表示当前会话没有活动运行。 */
@@ -243,13 +272,110 @@ public class ConversationController {
                 : org.springframework.http.ResponseEntity.ok(run);
     }
 
+    /**
+     * 项目入口已核验路由类型、项目归属和认证主体。以下重载仅供同包项目 Controller 调用，
+     * 会话运行仍要求现有读取、运行或审批权限，并以服务端解析的会话作为来源。
+     */
+    MessagePage messages(Conversation source, int limit, long afterSequence, Authentication authentication) {
+        var principal = principal(authentication);
+        authorize(principal, "agent:read", "CONVERSATION", source.id().toString());
+        var items = conversationService.messagesProject(principal, source, new MessagePageRequest(limit, afterSequence));
+        Long nextSequence = items.size() == limit ? items.getLast().sequence() : null;
+        return new MessagePage(items, nextSequence, conversationService.runStatusesProject(principal, source, items));
+    }
+
+    ConversationRunResult send(Conversation source, SendMessageRequest request, Authentication authentication,
+            HttpServletRequest servletRequest) {
+        var principal = principal(authentication);
+        controlDiagnostic(servletRequest, principal, null, source.id(), null);
+        authorizeProjectSend(principal, source, request);
+        return conversationService.sendProject(principal, source, request.input(), request.projectAuthorizationMode(),
+                ignored -> {}, ignored -> {}, ignored -> {});
+    }
+
+    SseEmitter stream(Conversation source, SendMessageRequest request, Authentication authentication,
+            HttpServletRequest servletRequest) {
+        var principal = principal(authentication);
+        authorizeProjectSend(principal, source, request);
+        controlDiagnostic(servletRequest, principal, null, source.id(), null);
+        String errorId = RequestCorrelationFilter.errorIdOf(servletRequest);
+        var emitter = new SseEmitter(0L);
+        streamExecutor.execute(() -> executeStream(emitter, principal, null, source.id(), request.input(),
+                null, request.projectAuthorizationMode(), errorId, source, false));
+        return emitter;
+    }
+
+    /** 项目绑定由服务端决定，项目会话不能临时替换工作目录或叠加独立客户端授权。 */
+    private void authorizeProjectSend(PrincipalRef principal, Conversation source, SendMessageRequest request) {
+        authorize(principal, "agent:run", "CONVERSATION", source.id().toString());
+        if (request.localClient() != null || (request.projectId() != null && !source.projectId().equals(request.projectId()))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "项目会话不能指定其他项目或本机客户端授权");
+        }
+    }
+
+    ResponseEntity<RunRecord> activeRun(Conversation source, Authentication authentication, HttpServletRequest request) {
+        var principal = principal(authentication);
+        controlDiagnostic(request, principal, null, source.id(), null);
+        authorize(principal, "agent:read", "CONVERSATION", source.id().toString());
+        var run = conversationService.activeProjectRun(principal, source);
+        return run == null ? ResponseEntity.noContent().build() : ResponseEntity.ok(run);
+    }
+
+    RunRecord run(Conversation source, UUID runId, Authentication authentication, HttpServletRequest request) {
+        var principal = principal(authentication);
+        controlDiagnostic(request, principal, null, source.id(), runId);
+        authorize(principal, "agent:read", "RUN", runId.toString());
+        return conversationService.runProject(principal, source, runId);
+    }
+
+    ResponseEntity<RunRecord> cancel(Conversation source, UUID runId, Authentication authentication,
+            HttpServletRequest request) {
+        var principal = principal(authentication);
+        controlDiagnostic(request, principal, null, source.id(), runId);
+        authorize(principal, "agent:run", "RUN", runId.toString());
+        var run = conversationService.cancelProject(principal, source, runId);
+        return ResponseEntity.status(run.status().isActive() ? HttpStatus.ACCEPTED : HttpStatus.OK).body(run);
+    }
+
+    ResponseEntity<ProjectRunAuthorization> projectAuthorizationMode(Conversation source, UUID runId,
+            Authentication authentication, HttpServletRequest request) {
+        var principal = principal(authentication);
+        controlDiagnostic(request, principal, null, source.id(), runId);
+        authorize(principal, "agent:read", "RUN", runId.toString());
+        return authorizationResponse(conversationService.projectAuthorizationMode(principal, source, runId));
+    }
+
+    ApprovalPage approvals(Conversation source, String status, Authentication authentication) {
+        var principal = principal(authentication);
+        authorize(principal, "agent:read", "CONVERSATION", source.id().toString());
+        return pendingApprovals(principal, null, source.id(), status);
+    }
+
+    ApprovalHistoryPage approvalHistory(Conversation source, int limit, String cursor,
+            Authentication authentication, HttpServletRequest request) {
+        var principal = principal(authentication);
+        prepareApprovalHistory(request, principal, null, source.id());
+        return readApprovalHistory(principal, null, source.id(), limit, cursor);
+    }
+
+    ToolApprovalService.ToolApprovalView approval(Conversation source, UUID approvalId, Authentication authentication) {
+        var principal = principal(authentication);
+        authorize(principal, "agent:read", "TOOL_APPROVAL", approvalId.toString());
+        return approvalService.get(principal, null, source.id(), approvalId);
+    }
+
+    SseEmitter decideApproval(Conversation source, UUID approvalId, ApprovalDecisionRequest request,
+            Authentication authentication, HttpServletRequest servletRequest) {
+        return startApprovalStream(null, source.id(), approvalId, request, authentication, servletRequest);
+    }
+
     /** 路由标识仅供定位，tenant/主体取认证上下文；诊断器会脱敏并统一关联 errorId。 */
-    private void controlDiagnostic(HttpServletRequest request, PrincipalRef principal, UUID agentId,
+    void controlDiagnostic(HttpServletRequest request, PrincipalRef principal, UUID agentId,
                                    UUID conversationId, UUID runId) {
         request.setAttribute(ErrorDiagnosticLogger.DiagnosticContext.class.getName(),
                 new ErrorDiagnosticLogger.DiagnosticContext(RequestCorrelationFilter.errorIdOf(request),
                         "CONVERSATION_RUN_CONTROL", ApiErrorCode.INTERNAL_ERROR.name(), principal.tenantId().toString(),
-                        principal.principalId(), agentId.toString(), runId == null ? "-" : runId.toString(),
+                        principal.principalId(), java.util.Objects.toString(agentId, "-"), runId == null ? "-" : runId.toString(),
                         "-", "-", "CONVERSATION:" + conversationId));
     }
 
@@ -272,12 +398,26 @@ public class ConversationController {
         String errorId = RequestCorrelationFilter.errorIdOf(servletRequest);
         if (request.projectId() != null) controlDiagnostic(servletRequest, principal, agentId, conversationId, null);
         // SSE工作线程不会继承原始Servlet连接上下文，本机项目必须在提交响应前检查真实来源。
-        conversationService.verifyProjectRequest(principal, agentId, conversationId, request.projectId());
+        if (request.useSelectedAgent()) {
+            controlDiagnostic(servletRequest, principal, agentId, conversationId, null);
+            verifySelectedAgentRequest(principal, agentId, conversationId, request);
+        } else {
+            conversationService.verifyProjectRequest(principal, agentId, conversationId, request.projectId());
+        }
         SseEmitter emitter = new SseEmitter(0L);
         streamExecutor.execute(() -> executeStream(
                 emitter, principal, agentId, conversationId, request.input(), request.localClient(),
-                request.projectAuthorizationMode(), errorId));
+                request.projectAuthorizationMode(), errorId, null, request.useSelectedAgent()));
         return emitter;
+    }
+
+    /** 显式选择只改变本轮 Agent；项目归属必须由服务端解析，不能从请求体切换来源。 */
+    private void verifySelectedAgentRequest(PrincipalRef principal, UUID agentId, UUID conversationId,
+            SendMessageRequest request) {
+        if (request.projectId() != null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "本轮项目从原会话读取，请移除请求中的项目编号");
+        }
+        conversationService.verifySelectedAgent(principal, agentId, conversationId);
     }
 
     /**
@@ -291,23 +431,29 @@ public class ConversationController {
             String input,
             com.cmagent.server.runtime.LocalClientRunSelection localClient,
             com.cmagent.core.security.OperationAuthorizationMode projectAuthorizationMode,
-            String errorId
+            String errorId,
+            Conversation project,
+            boolean selectedAgent
     ) {
         AtomicReference<String> replyId = new AtomicReference<>();
+        java.util.function.Consumer<ConversationService.ConversationRunStarted> started =
+                event -> send(emitter, "started", event);
+        java.util.function.Consumer<AgentTextDelta> delta = event -> sendDelta(emitter, replyId, event);
+        java.util.function.Consumer<AgentProgressEvent> progress = event -> send(emitter, "progress", event);
         try {
-            ConversationRunResult result = conversationService.send(
-                    principal,
-                    agentId,
-                    conversationId,
-                    input,
-                    localClient,
-                    projectAuthorizationMode,
-                    started -> send(emitter, "started", started),
-                    delta -> sendDelta(emitter, replyId, delta),
-                    progress -> send(emitter, "progress", progress));
-            if (result.run().status() == com.cmagent.core.domain.RunStatus.WAITING_APPROVAL) {
-                ToolApprovalService.ToolApprovalView approval = approvalService.listPending(
-                                principal, agentId, conversationId).stream()
+            ConversationRunResult result = selectedAgent
+                    ? conversationService.sendWithSelectedAgent(principal, agentId, conversationId, input, localClient, projectAuthorizationMode,
+                            started, delta, progress)
+                    : project == null
+                    ? conversationService.send(principal, agentId, conversationId, input, localClient,
+                            projectAuthorizationMode, started, delta, progress)
+                    : conversationService.sendProject(principal, project, input, projectAuthorizationMode, started, delta, progress);
+            if (result.run().status() == RunStatus.WAITING_APPROVAL) {
+                var pending = selectedAgent
+                        ? approvalService.listPendingForConversationRun(principal, conversationId,
+                            conversationService.runById(principal, conversationId, result.run().runId()))
+                        : approvalService.listPending(principal, agentId, conversationId);
+                ToolApprovalService.ToolApprovalView approval = pending.stream()
                         .filter(item -> item.runId().equals(result.run().runId()))
                         .findFirst()
                         .orElseThrow(() -> new IllegalStateException("等待审批 Run 缺少审批请求"));
@@ -332,10 +478,14 @@ public class ConversationController {
     ) {
         PrincipalRef principal = principal(authentication);
         authorize(principal, "agent:read", "CONVERSATION", conversationId.toString());
+        conversationService.get(principal, agentId, conversationId);
+        return pendingApprovals(principal, agentId, conversationId, status);
+    }
+
+    private ApprovalPage pendingApprovals(PrincipalRef principal, UUID agentId, UUID conversationId, String status) {
         if (!"PENDING".equals(status)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "第一版仅支持查询 PENDING 审批");
         }
-        conversationService.get(principal, agentId, conversationId);
         return new ApprovalPage(approvalService.listPending(principal, agentId, conversationId));
     }
 
@@ -363,21 +513,50 @@ public class ConversationController {
             HttpServletRequest servletRequest
     ) {
         PrincipalRef principal = principal(authentication);
-        servletRequest.setAttribute(ErrorDiagnosticLogger.DiagnosticContext.class.getName(),
-                new ErrorDiagnosticLogger.DiagnosticContext(RequestCorrelationFilter.errorIdOf(servletRequest),
-                        "APPROVAL_HISTORY", ApiErrorCode.INTERNAL_ERROR.name(), principal.tenantId().toString(),
-                        principal.principalId(), agentId.toString(), "-", "-", "-", "CONVERSATION:" + conversationId));
-        authorize(principal, "agent:read", "CONVERSATION", conversationId.toString());
+        prepareApprovalHistory(servletRequest, principal, agentId, conversationId);
         conversationService.get(principal, agentId, conversationId);
+        return readApprovalHistory(principal, agentId, conversationId, limit, cursor);
+    }
+
+    /** 审批读取沿用统一诊断编号，项目会话以全局会话标识关联审批。 */
+    private void prepareApprovalHistory(HttpServletRequest request, PrincipalRef principal, UUID agentId,
+            UUID conversationId) {
+        request.setAttribute(ErrorDiagnosticLogger.DiagnosticContext.class.getName(),
+                new ErrorDiagnosticLogger.DiagnosticContext(RequestCorrelationFilter.errorIdOf(request),
+                        "APPROVAL_HISTORY", ApiErrorCode.INTERNAL_ERROR.name(), principal.tenantId().toString(),
+                        principal.principalId(), java.util.Objects.toString(agentId, "-"), "-", "-", "-", "CONVERSATION:" + conversationId));
+        authorize(principal, "agent:read", "CONVERSATION", conversationId.toString());
+    }
+
+    private ApprovalHistoryPage readApprovalHistory(PrincipalRef principal, UUID agentId, UUID conversationId,
+            int limit, String cursor) {
         ToolApprovalHistoryPageRequest page = decodeApprovalHistoryCursor(agentId, conversationId, limit, cursor);
-        List<ToolApprovalService.ToolApprovalView> items = approvalService.listHistory(principal, agentId, conversationId, page);
+        var items = approvalService.listHistory(principal, agentId, conversationId, page);
+        return finishApprovalPage(agentId, conversationId, limit, items,
+                tail -> approvalService.listHistory(principal, agentId, conversationId, tail));
+    }
+
+    /** 在可信会话范围内使用同一终态游标，实际 Agent 从每个 Run 定位。 */
+    ApprovalHistoryPage approvalHistoryById(UUID conversationId, int limit, String cursor,
+            Authentication authentication, HttpServletRequest request) {
+        var principal = principal(authentication);
+        prepareApprovalHistory(request, principal, null, conversationId);
+        conversationService.getById(principal, conversationId);
+        ToolApprovalHistoryPageRequest page = decodeApprovalHistoryCursor(null, conversationId, limit, cursor);
+        var items = approvalService.listHistoryByConversation(principal, conversationId, page);
+        return finishApprovalPage(null, conversationId, limit, items,
+                tail -> approvalService.listHistoryByConversation(principal, conversationId, tail));
+    }
+
+    private ApprovalHistoryPage finishApprovalPage(UUID agentId, UUID conversationId, int limit,
+            List<ToolApprovalService.ToolApprovalView> items,
+            java.util.function.Function<ToolApprovalHistoryPageRequest, List<ToolApprovalService.ToolApprovalView>> load) {
         String nextCursor = null;
         if (items.size() == limit) {
             var last = items.getLast();
             // 探测一条更旧记录，不返回看似可翻页但实际为空的游标。
-            if (!approvalService.listHistory(principal, agentId, conversationId,
-                    new ToolApprovalHistoryPageRequest(1, last.decidedAt(), last.approvalId())).isEmpty()) {
-                String value = "1|" + agentId + "|" + conversationId + "|" + last.decidedAt() + "|" + last.approvalId();
+            if (!load.apply(new ToolApprovalHistoryPageRequest(1, last.decidedAt(), last.approvalId())).isEmpty()) {
+                String value = "1|" + java.util.Objects.toString(agentId, "project") + "|" + conversationId + "|" + last.decidedAt() + "|" + last.approvalId();
                 nextCursor = Base64.getUrlEncoder().withoutPadding().encodeToString(value.getBytes(StandardCharsets.UTF_8));
             }
         }
@@ -390,7 +569,7 @@ public class ConversationController {
             if (cursor == null) return new ToolApprovalHistoryPageRequest(limit, null, null);
             if (cursor.isBlank() || cursor.length() > 256) throw new IllegalArgumentException();
             String[] fields = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8).split("\\|", -1);
-            if (fields.length != 5 || !"1".equals(fields[0]) || !agentId.toString().equals(fields[1])
+            if (fields.length != 5 || !"1".equals(fields[0]) || !java.util.Objects.toString(agentId, "project").equals(fields[1])
                     || !conversationId.toString().equals(fields[2])) throw new IllegalArgumentException();
             Instant decidedAt = Instant.parse(fields[3]);
             if (decidedAt.isBefore(Instant.EPOCH) || decidedAt.isAfter(Instant.parse("9999-12-31T23:59:59Z"))) {
@@ -429,6 +608,12 @@ public class ConversationController {
             Authentication authentication,
             HttpServletRequest servletRequest
     ) {
+        return startApprovalStream(agentId, conversationId, approvalId, request, authentication, servletRequest);
+    }
+
+    /** 在生成 SSE 响应前检查可信主体的双权限与审批版本，拒绝请求仍返回正常 HTTP 状态。 */
+    SseEmitter startApprovalStream(UUID agentId, UUID conversationId, UUID approvalId,
+            ApprovalDecisionRequest request, Authentication authentication, HttpServletRequest servletRequest) {
         PrincipalRef principal = principal(authentication);
         authorize(principal, "agent:approve", "TOOL_APPROVAL", approvalId.toString());
         // 审批权限不能恢复已失去运行权限的主体；两项权限必须取自本次认证结果。
@@ -506,7 +691,7 @@ public class ConversationController {
             // 资料治理已经记录同一Run诊断；已提交的SSE只转发安全原因，避免重复记录堆栈。
             if (workspaceFailure.claimDiagnostic()) diagnosticLogger.error(new ErrorDiagnosticLogger.DiagnosticContext(
                     workspaceFailure.errorId(), "CONVERSATION_STREAM", workspaceFailure.code().name(), principal.tenantId().toString(),
-                    principal.principalId(), agentId.toString(), workspaceFailure.errorId(), "-", "-", "CONVERSATION:" + conversationId), failure);
+                    principal.principalId(), java.util.Objects.toString(agentId, "-"), workspaceFailure.errorId(), "-", "-", "CONVERSATION:" + conversationId), failure);
             return new ConversationStreamError(workspaceFailure.code(), workspaceFailure.getMessage(), workspaceFailure.errorId(), conversationId);
         } else if (failure instanceof SkillAccessException skillFailure) {
             code = skillFailure.code();
@@ -536,7 +721,7 @@ public class ConversationController {
                             ? ApiErrorCode.TOOL_APPROVAL_CONFLICT
                             : ApiErrorCode.VALIDATION_FAILED;
                 message = status == HttpStatus.NOT_FOUND.value()
-                        ? "会话或 Agent 不存在"
+                        ? (agentId == null ? "项目会话不存在或不可访问" : "会话或 Agent 不存在")
                         : statusFailure.getReason() == null || statusFailure.getReason().isBlank()
                             ? "请求参数不合法"
                             : statusFailure.getReason();
@@ -561,7 +746,7 @@ public class ConversationController {
         } else {
             diagnosticLogger.error(new ErrorDiagnosticLogger.DiagnosticContext(
                     errorId, "CONVERSATION_STREAM", code.name(), principal.tenantId().toString(),
-                    principal.principalId(), agentId.toString(), "-", "-", "-", "CONVERSATION:" + conversationId), failure);
+                    principal.principalId(), java.util.Objects.toString(agentId, "-"), "-", "-", "-", "CONVERSATION:" + conversationId), failure);
         }
         return new ConversationStreamError(code, safeMessage, errorId, conversationId);
     }
@@ -584,7 +769,7 @@ public class ConversationController {
         }
     }
 
-    private PrincipalRef principal(Authentication authentication) {
+    PrincipalRef principal(Authentication authentication) {
         if (authentication == null || !authentication.isAuthenticated()
                 || !(authentication.getPrincipal() instanceof JwtService.JwtSession session)) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "未登录或令牌无效");
@@ -593,7 +778,7 @@ public class ConversationController {
                 session.tenantId(), session.principalId(), session.displayName(), Set.copyOf(session.permissions()));
     }
 
-    private void authorize(
+    void authorize(
             PrincipalRef principal, String permission, String resourceType, String resourceId) {
         AuthorizationDecision decision = permissionEvaluator.check(principal, permission);
         if (!decision.allowed()) {
@@ -605,7 +790,7 @@ public class ConversationController {
     /**
      * 解码不透明游标；格式错误统一按请求参数错误处理，不泄露解析细节。
      */
-    private ConversationCursor decodeConversationCursor(String cursor) {
+    ConversationCursor decodeConversationCursor(String cursor) {
         if (cursor == null) {
             return null;
         }
@@ -621,7 +806,7 @@ public class ConversationController {
         }
     }
 
-    private String encodeConversationCursor(Conversation conversation) {
+    String encodeConversationCursor(Conversation conversation) {
         String value = conversation.updatedAt() + "|" + conversation.id();
         return Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(value.getBytes(StandardCharsets.UTF_8));
@@ -635,11 +820,13 @@ public class ConversationController {
      * @param localClient 普通会话可选的单轮设备授权
      * @param projectAuthorizationMode 本轮项目操作模式，缺省时同机项目采用高风险询问
      * @param projectId 可选的同机项目一致性检查，不能改变会话绑定
+     * @param useSelectedAgent 显式使用路径 Agent 开始下一轮，原会话归属由服务端独立校验
      */
     public record SendMessageRequest(@NotBlank String input,
                                      com.cmagent.server.runtime.LocalClientRunSelection localClient,
                                      com.cmagent.core.security.OperationAuthorizationMode projectAuthorizationMode,
-                                     UUID projectId) {
+                                     UUID projectId,
+                                     boolean useSelectedAgent) {
         /** 保留旧 input-only 请求，未携带设备选择即没有本机客户端能力。 */
         public SendMessageRequest(String input) { this(input, null, null); }
 
@@ -652,6 +839,12 @@ public class ConversationController {
         public SendMessageRequest(String input, com.cmagent.server.runtime.LocalClientRunSelection localClient,
                                   com.cmagent.core.security.OperationAuthorizationMode projectAuthorizationMode) {
             this(input, localClient, projectAuthorizationMode, null);
+        }
+
+        /** 现有会话入口仍按固定 Agent 路由；新调用须显式声明本轮 Agent。 */
+        public SendMessageRequest(String input, com.cmagent.server.runtime.LocalClientRunSelection localClient,
+                com.cmagent.core.security.OperationAuthorizationMode projectAuthorizationMode, UUID projectId) {
+            this(input, localClient, projectAuthorizationMode, projectId, false);
         }
     }
 
@@ -760,6 +953,7 @@ public class ConversationController {
     ) {
     }
 
-    private record ConversationCursor(Instant updatedAt, UUID id) {
+    /** @param updatedAt 最后一条会话的活动时间 @param id 同活动时间内的稳定会话编号 */
+    record ConversationCursor(Instant updatedAt, UUID id) {
     }
 }

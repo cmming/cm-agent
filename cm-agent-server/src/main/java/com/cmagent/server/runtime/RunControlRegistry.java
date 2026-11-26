@@ -87,7 +87,10 @@ final class RunControlRegistry {
 
         boolean belongsTo(RunRecord expected, UUID conversation) {
             return run.tenantId().equals(expected.tenantId()) && run.principalId().equals(expected.principalId())
-                    && run.agentId().equals(expected.agentId()) && conversationId.equals(conversation);
+                    && java.util.Objects.equals(run.agentId(), expected.agentId())
+                    && run.sourceKind() == expected.sourceKind()
+                    && java.util.Objects.equals(run.projectId(), expected.projectId())
+                    && conversationId.equals(conversation);
         }
 
         synchronized void append(String delta) {

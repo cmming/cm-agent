@@ -4,6 +4,7 @@ import com.cmagent.api.PrincipalRef;
 import com.cmagent.core.domain.AgentRunResult;
 import com.cmagent.core.domain.RunKind;
 import com.cmagent.core.domain.RunPageRequest;
+import com.cmagent.core.domain.RunQueryFilter;
 import com.cmagent.core.domain.RunRecord;
 import com.cmagent.core.domain.RunStatus;
 import com.cmagent.core.domain.RunToolCall;
@@ -47,8 +48,28 @@ public class RunPersistenceService {
     }
     /** @return 在仓储分页截断前过滤私有来源，不改变原三态可见范围 */
     public List<RunRecord> list(PrincipalRef principal, UUID agent, RunPageRequest page) {
-        return importAccess == null ? list(principal.tenantId(), agent, page)
-                : runRepository.listVisible(principal.tenantId(), agent, principal.principalId(), page).stream().map(this::redactRun).toList();
+        return list(principal, agent, page, RunQueryFilter.EMPTY);
+    }
+
+    /**
+     * 在私有来源可见性过滤与游标截断前应用状态、关键词及时间筛选条件。
+     *
+     * @param principal 当前可信认证主体
+     * @param agent 目标 Agent 标识
+     * @param page 复合游标分页参数
+     * @param filter 可选运行筛选条件
+     * @return 已脱敏且当前主体可见的运行记录页
+     */
+    public List<RunRecord> list(PrincipalRef principal, UUID agent, RunPageRequest page, RunQueryFilter filter) {
+        RunQueryFilter effective = filter == null ? RunQueryFilter.EMPTY : filter;
+        if (importAccess == null) {
+            return list(principal.tenantId(), agent, page, effective);
+        }
+        // 无筛选条件时沿用旧签名，保持对既有仓储实现与 Mockito 桩的兼容。
+        List<RunRecord> rows = effective.isEmpty()
+                ? runRepository.listVisible(principal.tenantId(), agent, principal.principalId(), page)
+                : runRepository.listVisible(principal.tenantId(), agent, principal.principalId(), page, effective);
+        return rows.stream().map(this::redactRun).toList();
     }
     /** 登记停止和严格审计共用短事务；调用方须持有本实例运行锁且已校验主体归属。 */
     RunRecord requestCancellation(PrincipalRef principal, RunRecord snapshot) {
@@ -150,6 +171,37 @@ public class RunPersistenceService {
      */
     public RunRecord start(PrincipalRef principal, UUID agentId, String input, UUID runId, RunKind kind) {
         return start(principal,agentId,input,runId,kind,0);
+    }
+
+    /**
+     * 在项目首发短事务中创建原生项目 Run；调用方必须在同一事务保存项目绑定和用户消息。
+     * @param principal 已认证的项目所有者
+     * @param conversation 已验证项目来源与所有者的会话
+     * @param input 待脱敏输入
+     * @param runId 服务端生成的运行标识
+     * @return 含固定项目来源的新 Run
+     */
+    public RunRecord startProject(PrincipalRef principal, com.cmagent.core.domain.Conversation conversation,
+            String input, UUID runId) {
+        Objects.requireNonNull(principal, "principal 不能为空");
+        Objects.requireNonNull(conversation, "conversation 不能为空");
+        Objects.requireNonNull(runId, "runId 不能为空");
+        if (transactionTemplate == null || !org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
+            throw new IllegalStateException("项目运行必须与绑定和消息在同一数据库事务内创建");
+        if (!principal.tenantId().equals(conversation.tenantId())
+                || !principal.principalId().equals(conversation.createdBy())
+                || conversation.sourceKind() == com.cmagent.core.domain.ChatSourceKind.AGENT
+                || conversation.agentId() != null || conversation.projectId() == null)
+            throw new IllegalArgumentException("项目会话不属于当前可信主体");
+        int protocol = conversation.sourceKind() == com.cmagent.core.domain.ChatSourceKind.LOCAL_PROJECT
+                ? com.cmagent.core.domain.LocalProjectBinding.PROTOCOL
+                : com.cmagent.core.domain.ClientProjectBinding.PROTOCOL;
+        var pending = new RunRecord(runId, principal.tenantId(), null, principal.principalId(), RunKind.NORMAL,
+                RunStatus.RUNNING, redactor.redact(input), "", "", Instant.now(), null,
+                conversation.sourceKind(), conversation.projectId());
+        var saved = runRepository.saveWithWorkspaceProtocol(principal.tenantId(), pending, protocol);
+        appendAudit(principal, saved, RunStatus.RUNNING, "项目运行已启动");
+        return saved;
     }
 
     /**
@@ -269,20 +321,20 @@ public class RunPersistenceService {
             );
             if (transactionTemplate == null) {
                 appendAudit(principal, runningRun, status, completionMessage(status));
-                RunRecord saved = runRepository.complete(
-                        principal.tenantId(), runningRun.id(), status, output, errorMessage, finishedAt
+                RunRecord saved = completeRunRecord(
+                        principal.tenantId(), runningRun.id(), status, output, errorMessage, finishedAt, result
                 );
                 toolCallRepository.saveAll(principal.tenantId(), new RunToolCallBatch(principal.tenantId(), toolCalls));
                 if(artifacts!=null)artifacts.finalizeRun(saved);
-                log.info("Agent 运行完成。runId={}, tenantId={}, agentId={}, status={}, toolCallCount={}",
-                        saved.id(), saved.tenantId(), saved.agentId(), status, toolCalls.size());
+                log.info("Agent 运行完成。runId={}, tenantId={}, agentId={}, status={}, toolCallCount={}, totalTokens={}",
+                        saved.id(), saved.tenantId(), saved.agentId(), status, toolCalls.size(), saved.totalTokens());
                 return saved;
             }
             final String persistedError = errorMessage;
             RunRecord completedRow = requireResult(transactionTemplate.execute(transactionStatus -> {
                 requireClientProjectOwnership(runningRun);
-                RunRecord row = runRepository.complete(
-                        principal.tenantId(), runningRun.id(), status, output, persistedError, finishedAt
+                RunRecord row = completeRunRecord(
+                        principal.tenantId(), runningRun.id(), status, output, persistedError, finishedAt, result
                 );
                 toolCallRepository.saveAll(principal.tenantId(), new RunToolCallBatch(principal.tenantId(), toolCalls));
                 appendAudit(principal, row, status, completionMessage(status));
@@ -290,7 +342,8 @@ public class RunPersistenceService {
                 if (clientProjectRecovery != null) clientProjectRecovery.closeAfterTerminal(row);
                 return row;
             }));
-            log.info("Agent 运行完成。runId={}, tenantId={}, agentId={}, status={}, toolCallCount={}", completedRow.id(), completedRow.tenantId(), completedRow.agentId(), status, toolCalls.size());
+            log.info("Agent 运行完成。runId={}, tenantId={}, agentId={}, status={}, toolCallCount={}, totalTokens={}",
+                    completedRow.id(), completedRow.tenantId(), completedRow.agentId(), status, toolCalls.size(), completedRow.totalTokens());
             return completedRow;
         } catch (RuntimeException completionFailure) {
             try {
@@ -375,13 +428,45 @@ public class RunPersistenceService {
      * @throws IllegalArgumentException 分页参数不合法时抛出
      */
     public List<RunRecord> list(UUID tenantId, UUID agentId, RunPageRequest pageRequest) {
-        return runRepository.listByTenantAndAgent(tenantId, agentId, pageRequest).stream()
+        return list(tenantId, agentId, pageRequest, RunQueryFilter.EMPTY);
+    }
+
+    /**
+     * 无 Token 统计时回退到既有 6 参完成接口，兼容只实现或打桩旧签名的仓储及测试；
+     * 存在任一 Token 计数字段时写入完整统计。
+     */
+    private RunRecord completeRunRecord(
+            UUID tenantId,
+            UUID runId,
+            RunStatus status,
+            String output,
+            String errorMessage,
+            Instant finishedAt,
+            AgentRunResult result
+    ) {
+        if (result.promptTokens() == null && result.completionTokens() == null && result.totalTokens() == null) {
+            return runRepository.complete(tenantId, runId, status, output, errorMessage, finishedAt);
+        }
+        return runRepository.complete(
+                tenantId, runId, status, output, errorMessage, finishedAt,
+                result.promptTokens(), result.completionTokens(), result.totalTokens()
+        );
+    }
+
+    /** 按筛选条件与游标分页查询指定租户和 Agent 的运行记录。 */
+    public List<RunRecord> list(UUID tenantId, UUID agentId, RunPageRequest pageRequest, RunQueryFilter filter) {
+        RunQueryFilter effective = filter == null ? RunQueryFilter.EMPTY : filter;
+        // 无筛选条件时沿用旧签名，保持对既有仓储实现与 Mockito 桩的兼容。
+        List<RunRecord> rows = effective.isEmpty()
+                ? runRepository.listByTenantAndAgent(tenantId, agentId, pageRequest)
+                : runRepository.listByTenantAndAgent(tenantId, agentId, pageRequest, effective);
+        return rows.stream()
                 .map(this::redactRun)
                 .toList();
     }
 
     /**
-     * 脱敏运行记录中的输入、输出和错误信息。
+     * 脱敏运行记录中的输入、输出和错误信息，并完整保留 Token 统计与归属元数据。
      *
      * @param run 当前处理的运行记录。
      */
@@ -389,7 +474,8 @@ public class RunPersistenceService {
         return new RunRecord(
                 run.id(), run.tenantId(), run.agentId(), run.principalId(), run.kind(), run.status(),
                 redactor.redact(run.input()), redactor.redact(run.output()), redactor.redact(run.errorMessage()),
-                run.startedAt(), run.finishedAt()
+                run.startedAt(), run.finishedAt(), run.sourceKind(), run.projectId(),
+                run.promptTokens(), run.completionTokens(), run.totalTokens()
         );
     }
 

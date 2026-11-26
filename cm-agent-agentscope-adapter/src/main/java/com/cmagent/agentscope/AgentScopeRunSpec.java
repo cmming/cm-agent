@@ -46,7 +46,7 @@ public record AgentScopeRunSpec(AgentRunRequest request) {
      * @return 当前运行的 Agent 标识
      */
     public UUID agentId() {
-        return request.agent().id();
+        return request.agentId();
     }
 
     /**

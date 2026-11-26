@@ -38,7 +38,9 @@ function harness({stream, request, refresh} = {}) {
     const localClient = app.slice(app.indexOf("function selectedLocalClient("), app.indexOf("function renderChatConversations("));
     const sender = app.slice(app.indexOf("async function sendChatMessage("), app.indexOf("// 轮询只查询权威状态"));
     const streamError = app.slice(app.indexOf("function streamEventError("), app.indexOf("function shortIdentifier("));
-    vm.runInNewContext(`${streamError}\n${renderer}\n${localClient}\n${sender};globalThis.actions={renderChatMessages,createChatRunFailure,showChatRunOutcome,sendChatMessage};`,context);
+    context.consoleVersion = "v2";
+    const {chatContextSource} = require("./chat-context-fixture.cjs");
+    vm.runInNewContext(`${chatContextSource(app)}\n${streamError}\n${renderer}\n${localClient}\n${sender};globalThis.actions={renderChatMessages,createChatRunFailure,showChatRunOutcome,sendChatMessage};`,context);
     return {state,nodes,statuses,requests,actions:context.actions,logout:()=>epoch++};
 }
 

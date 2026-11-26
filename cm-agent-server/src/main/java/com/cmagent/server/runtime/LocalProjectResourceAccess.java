@@ -29,7 +29,9 @@ public final class LocalProjectResourceAccess {
         requireLocalRequest(principal, conversation.id());
         var binding = bindings.conversation(principal.tenantId(), principal.principalId(), conversation.id()).orElse(null);
         if (binding == null || !principal.tenantId().equals(conversation.tenantId()) || !principal.principalId().equals(conversation.createdBy())
-                || !binding.agentId().equals(conversation.agentId()) || binding.runId() != null
+                || !Objects.equals(binding.agentId(), conversation.agentId()) || binding.runId() != null
+                || binding.agentId() == null && (conversation.sourceKind() != ChatSourceKind.LOCAL_PROJECT
+                    || !binding.projectId().equals(conversation.projectId()))
                 || conversations.workspaceProtocol(conversation.tenantId(), conversation.agentId(), conversation.id()) != LocalProjectBinding.PROTOCOL)
             throw missing(principal, conversation.id());
         LocalProject project = access.project(principal, binding.projectId(), "project:read");
@@ -42,10 +44,20 @@ public final class LocalProjectResourceAccess {
         requireLocalRequest(principal, run.id());
         var binding = bindings.run(principal.tenantId(), principal.principalId(), run.id()).orElse(null);
         if (binding == null || !principal.tenantId().equals(run.tenantId()) || !principal.principalId().equals(run.principalId())
-                || !binding.agentId().equals(run.agentId()) || !Objects.equals(binding.runId(), run.id())
+                || !Objects.equals(binding.agentId(), run.agentId()) || !Objects.equals(binding.runId(), run.id())
+                || binding.agentId() == null && (run.sourceKind() != ChatSourceKind.LOCAL_PROJECT
+                    || !binding.projectId().equals(run.projectId()))
                 || runs.workspaceProtocol(run.tenantId(), run.agentId(), run.id()) != LocalProjectBinding.PROTOCOL)
             throw missing(principal, run.id());
-        var origin = conversations.findByTenantAndAgentAndId(principal.tenantId(), run.agentId(), binding.conversationId()).orElse(null);
+        // 原生模式保留严格的原项目定位；按轮选择 Agent 时，用持久消息关联定位原会话。
+        // 切换只改变 Run 的 Agent，不能把同一租户下其他项目的 Run 或历史带进来。
+        var origin = binding.agentId() == null
+                ? conversations.findProjectConversation(principal.tenantId(), principal.principalId(),
+                    ChatSourceKind.LOCAL_PROJECT, binding.projectId(), binding.conversationId()).orElse(null)
+                : conversations.findByTenantAndAgentAndId(principal.tenantId(), run.agentId(), binding.conversationId())
+                    .or(() -> runs.conversationExecutionScope(principal.tenantId(), run.id())
+                            .flatMap(scope -> conversations.findByRun(principal.tenantId(), run.id()))
+                            .filter(candidate -> binding.conversationId().equals(candidate.id()))).orElse(null);
         if (origin == null) throw missing(principal, run.id());
         var source = conversation(principal, origin);
         if (!source.projectId().equals(binding.projectId()) || !source.rootBindingId().equals(binding.rootBindingId())

@@ -75,14 +75,14 @@ public final class JdbcClientProjectRunOwnershipRepository implements ClientProj
         // 先锁不可变来源行：不同实例不能分别检查不存在后同时插入首代。
         var source = jdbc.sql("SELECT p.run_id FROM client_project_runs p JOIN runs r"
                 + " ON r.tenant_id=p.tenant_id AND r.id=p.run_id WHERE p.tenant_id=:tenant"
-                + " AND p.run_id=:run AND p.project_id=:project AND p.agent_id=:agent"
+                + " AND p.run_id=:run AND p.project_id=:project AND (p.agent_id=:agent OR (:native=1 AND p.agent_id IS NULL))"
                 + " AND p.conversation_id=:conversation AND p.device_id=:device AND p.client_root_id=:root"
                 + " AND p.root_identity=:identity AND p.project_version=:version"
-                + " AND r.agent_id=:agent AND r.workspace_protocol=5 AND r.run_kind='NORMAL' AND r.status='RUNNING'"
+                + " AND (r.agent_id=:agent OR (:native=1 AND r.agent_id IS NULL AND r.source_kind='CLIENT_PROJECT' AND r.project_id=p.project_id)) AND r.workspace_protocol=5 AND r.run_kind='NORMAL' AND r.status='RUNNING'"
                 + " AND " + bindingOwner + " AND " + runOwner + " FOR UPDATE")
                 .param("tenant", binding.tenantId().toString()).param("run", binding.runId().toString())
                 .param("owner", binding.ownerId()).param("project", binding.projectId().toString())
-                .param("agent", binding.agentId().toString()).param("conversation", binding.conversationId().toString())
+                .param("agent", binding.agentId() == null ? null : binding.agentId().toString()).param("native", binding.agentId() == null ? 1 : 0).param("conversation", binding.conversationId().toString())
                 .param("device", binding.deviceId().toString()).param("root", binding.clientRootId().toString())
                 .param("identity", binding.rootIdentity()).param("version", binding.projectVersion())
                 .query(String.class).optional();

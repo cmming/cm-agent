@@ -98,6 +98,17 @@ public interface ModelConfigRepository {
     boolean isReferencedByAgent(UUID tenantId, UUID modelConfigId);
 
     /**
+     * 判断项目聊天配置是否仍引用同租户模型。未提供项目配置功能的实现返回 false。
+     *
+     * @param tenantId 可信租户标识
+     * @param modelConfigId 待检查的模型配置标识
+     * @return 项目配置引用时为 true
+     */
+    default boolean isReferencedByProject(UUID tenantId, UUID modelConfigId) {
+        return false;
+    }
+
+    /**
      * 删除当前租户内的模型配置。
      *
      * @param tenantId 当前租户标识

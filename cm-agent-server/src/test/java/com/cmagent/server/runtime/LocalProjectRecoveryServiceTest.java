@@ -44,8 +44,7 @@ class LocalProjectRecoveryServiceTest {
         when(runs.failInterrupted(any(), any())).thenAnswer(call -> {
             RunRecord old = call.getArgument(0); Instant finished = call.getArgument(1);
             if (runRows.get(old.id()).status() != old.status()) return false;
-            runRows.put(old.id(), new RunRecord(old.id(), old.tenantId(), old.agentId(), old.principalId(), old.kind(), RunStatus.FAILED,
-                    old.input(), "", RunRepository.INTERRUPTED_FAILURE_MESSAGE, old.startedAt(), finished)); return true;
+            runRows.put(old.id(), old.complete(RunStatus.FAILED, "", RunRepository.INTERRUPTED_FAILURE_MESSAGE, finished)); return true;
         });
         var transaction = new TransactionTemplate(new PlatformTransactionManager() {
             private Map<UUID,RunRecord> savedRuns;
@@ -104,6 +103,46 @@ class LocalProjectRecoveryServiceTest {
         doNothing().when(state).requireHeld(); when(runs.workspaceProtocol(any(), any(), any())).thenReturn(0);
         assertThatThrownBy(service::recover).isInstanceOf(LocalProjectRecoveryService.RecoveryFailure.class);
         assertThat(runRows.get(binding.runId()).status()).isEqualTo(RunStatus.RUNNING);
+        verify(runs, never()).failInterrupted(any(), any());
+    }
+
+    @Test void 原生项目失联运行按项目来源恢复且操作归属仍须一致() {
+        UUID tenant = UUID.randomUUID(), project = UUID.randomUUID(), id = UUID.randomUUID();
+        var binding = new LocalProjectBinding(tenant, "Owner", project, null, UUID.randomUUID(), id,
+                UUID.randomUUID(), "a".repeat(64), "node", 1, now.minusSeconds(60));
+        var run = new RunRecord(id, tenant, null, "Owner", RunKind.NORMAL, RunStatus.RUNNING,
+                "输入", "", "", now.minusSeconds(60), null, ChatSourceKind.LOCAL_PROJECT, project);
+        bindingRows.add(binding);
+        runRows.put(id, run);
+        var operation = operation(binding, LocalProjectOperation.Kind.FILE_CHANGE, LocalProjectOperation.State.RUNNING);
+        when(runs.findProjectRun(tenant, "Owner", ChatSourceKind.LOCAL_PROJECT, project, id)).thenReturn(Optional.of(run));
+        when(runs.workspaceProtocol(tenant, null, id)).thenReturn(4);
+        assertThat(service.recover()).isEqualTo(1);
+        assertThat(operationRows.get(operation.id()).state()).isEqualTo(LocalProjectOperation.State.UNKNOWN);
+        assertThat(runRows.get(id).sourceKind()).isEqualTo(ChatSourceKind.LOCAL_PROJECT);
+        verify(runs, never()).findByTenantAndAgentAndId(eq(tenant), isNull(), eq(id));
+    }
+
+    @Test void 原生项目恢复时拒绝操作项目来源不一致并回滚() {
+        UUID tenant = UUID.randomUUID(), project = UUID.randomUUID(), id = UUID.randomUUID();
+        var binding = new LocalProjectBinding(tenant, "Owner", project, null, UUID.randomUUID(), id,
+                UUID.randomUUID(), "a".repeat(64), "node", 1, now.minusSeconds(60));
+        var run = new RunRecord(id, tenant, null, "Owner", RunKind.NORMAL, RunStatus.RUNNING,
+                "输入", "", "", now.minusSeconds(60), null, ChatSourceKind.LOCAL_PROJECT, project);
+        bindingRows.add(binding);
+        runRows.put(id, run);
+        var original = operation(binding, LocalProjectOperation.Kind.FILE_CHANGE, LocalProjectOperation.State.RUNNING);
+        var mismatched = new LocalProjectOperation(original.id(), tenant, "Owner", UUID.randomUUID(), null,
+                binding.conversationId(), id, original.kind(), original.digest(), original.encryptedPayload(),
+                original.state(), original.version(), original.createdAt(), original.updatedAt());
+        operationRows.put(original.id(), mismatched);
+        when(runs.findProjectRun(tenant, "Owner", ChatSourceKind.LOCAL_PROJECT, project, id)).thenReturn(Optional.of(run));
+        when(runs.workspaceProtocol(tenant, null, id)).thenReturn(4);
+
+        assertThatThrownBy(service::recover).isInstanceOf(LocalProjectRecoveryService.RecoveryFailure.class);
+        assertThat(rollback).isTrue();
+        assertThat(runRows.get(id)).isEqualTo(run);
+        assertThat(operationRows.get(original.id())).isEqualTo(mismatched);
         verify(runs, never()).failInterrupted(any(), any());
     }
 

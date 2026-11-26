@@ -64,7 +64,7 @@
             && Number.isSafeInteger(value.maxOutputBytes) && value.maxOutputBytes > 0;
     }
 
-    function createClientProjectPage({api, document, host = globalThis, getSessionEpoch}) {
+    function createClientProjectPage({api, document, host = globalThis, getSessionEpoch, onProjectsChanged = () => {}, onConversationsChanged = () => {}}) {
         const $ = id => document.getElementById(id);
         const text = (tag, content, className) => {
             const node = document.createElement(tag);
@@ -74,8 +74,12 @@
         };
         let active = true, epoch = getSessionEpoch(), capability = null, devices = [];
         let items = [], selected = null, path = "", cursor = "", preview = null;
-        let lastCommand = null;
-        let agents = [], conversation = null, messages = [], activeRunId = null;
+        let lastCommand = null, modelConfiguration = null;
+        const projectChat = document.body?.dataset.consoleVersion === "v3";
+        let agents = [], conversation = null, messages = [], activeRunId = null, conversationItems = [];
+        const conversationsBase = () => `/api/client-projects/${encodeURIComponent(selected.id)}/${projectChat ? "chat/" : ""}conversations`;
+        const conversationBase = () => projectChat ? `${conversationsBase()}/${encodeURIComponent(conversation.id)}`
+            : `/api/agents/${encodeURIComponent(conversation.agentId)}/conversations/${encodeURIComponent(conversation.id)}`;
         let conversationRequestId = null;
         let activeRunStatus = null, approvalPending = true, runPollTimer = null, runPollAttempts = 0;
         let approvalRenderSignature = null;
@@ -181,6 +185,7 @@
         }
 
         function renderList() {
+            onProjectsChanged(items);
             const list = $("clientProjectList");
             list.replaceChildren();
             if (!items.length) {
@@ -262,8 +267,16 @@
 
         async function select(project) {
             treeRevision++; textRevision++; searchRevision++; detailRevision++;
+            modelConfiguration?.dispose(); modelConfiguration = null;
             conversationRevision++;
             selected = project;
+            if (projectChat && host.CmAgentV3ProjectModelConfiguration) {
+                const stamp = detailRevision;
+                modelConfiguration = host.CmAgentV3ProjectModelConfiguration.create({document,
+                    container: $("clientProjectChatHeading").parentNode, request,
+                    isCurrent: () => valid() && stamp === detailRevision, project, kind: "client"});
+                void modelConfiguration.load();
+            }
             conversationRequestId = null;
             conversation = null;
             messages = [];
@@ -284,9 +297,13 @@
             $("clientProjectSearchResults").replaceChildren();
             $("clientProjectChatBody").hidden = true;
             if (project.state === "ACTIVE") {
-                if (!agents.length) await loadAgents();
+                if (!projectChat && !agents.length) await loadAgents();
+                if (projectChat) $("clientProjectNewConversation").disabled = false;
                 await listConversations();
                 await loadTree("");
+            } else if (projectChat) {
+                $("clientProjectNewConversation").disabled = true;
+                await listConversations();
             } else {
                 $("clientProjectConversationList").replaceChildren(text("p", "归档项目仅供查看历史接口预留，当前只读页面不开放新运行。", "field-help"));
             }
@@ -299,15 +316,17 @@
             const select = $("clientProjectAgent");
             select.replaceChildren();
             agents.forEach(agent => select.append(new Option(agent.name, agent.id)));
-            $("clientProjectNewConversation").disabled = selected?.state !== "ACTIVE" || !agents.length;
+            $("clientProjectNewConversation").disabled = selected?.state !== "ACTIVE" || (!projectChat && !agents.length);
         }
 
         async function listConversations() {
             if (!selected) return;
             const projectId = selected.id;
-            const result = await request(`/api/client-projects/${encodeURIComponent(projectId)}/conversations?limit=50`);
+            const result = await request(`${conversationsBase()}?limit=50`);
             if (!valid() || selected?.id !== projectId) return;
             if (!Array.isArray(result)) throw new Error("设备项目会话列表格式无效。");
+            conversationItems = result;
+            onConversationsChanged(result, conversation?.id || "");
             const target = $("clientProjectConversationList");
             target.replaceChildren();
             for (const item of result) {
@@ -317,11 +336,19 @@
                 target.append(button);
             }
             if (!result.length) target.append(text("p", "尚无设备项目会话。", "field-help"));
+            if (projectChat && !conversation) {
+                let remembered;
+                try { remembered = host.sessionStorage?.getItem(`cm-agent-client-project-conversation:${selected.id}`); } catch {}
+                const match = result.find(item => item.id === remembered);
+                if (match) await selectConversation(match);
+            }
         }
 
         async function selectConversation(value) {
             const selectionRevision = ++conversationRevision;
             conversation = value;
+            onConversationsChanged(conversationItems, value.id);
+            if (projectChat) { try { host.sessionStorage?.setItem(`cm-agent-client-project-conversation:${selected.id}`, value.id); } catch {} }
             messages = [];
             runPollAttempts = 0;
             $("clientProjectChatBody").hidden = false;
@@ -335,7 +362,7 @@
             if (!conversation) return;
             const conversationId = conversation.id, agentId = conversation.agentId;
             const selectionRevision = conversationRevision;
-            const page = await request(`/api/agents/${encodeURIComponent(agentId)}/conversations/${encodeURIComponent(conversationId)}/messages?limit=50`);
+            const page = await request(`${conversationBase()}/messages?limit=50`);
             if (!valid() || conversation?.id !== conversationId
                     || selectionRevision !== conversationRevision) return;
             messages = page.items || [];
@@ -363,7 +390,7 @@
 
         async function refreshActiveRun() {
             if (!conversation) return;
-            const run = await request(`/api/agents/${encodeURIComponent(conversation.agentId)}/conversations/${encodeURIComponent(conversation.id)}/active-run`);
+            const run = await request(`${conversationBase()}/active-run`);
             activeRunId = run?.id || null;
             activeRunStatus = run?.status || null;
             $("clientProjectRunStop").hidden = !activeRunId;
@@ -374,7 +401,7 @@
             if (!conversation) return;
             const agentId = conversation.agentId, conversationId = conversation.id;
             const stamp = conversationRevision;
-            const page = await request(`/api/agents/${encodeURIComponent(agentId)}/conversations/${encodeURIComponent(conversationId)}/approvals`);
+            const page = await request(`${conversationBase()}/approvals`);
             if (!valid() || conversation?.id !== conversationId || stamp !== conversationRevision) return;
             const pending = (page.items || []).filter(item => item.status === "PENDING");
             approvalPending = pending.length > 0;
@@ -463,7 +490,7 @@
                     submit.disabled = true;
                     card.querySelectorAll?.("button,select,input").forEach(control => control.disabled = true);
                     try {
-                        const outcome = await submitDecision(`/api/agents/${encodeURIComponent(agentId)}/conversations/${encodeURIComponent(conversationId)}/approvals/${encodeURIComponent(approval.approvalId)}/decision/stream`, {
+                        const outcome = await submitDecision(`${conversationBase()}/approvals/${encodeURIComponent(approval.approvalId)}/decision/stream`, {
                             expectedVersion: approval.version,
                                 decisions: (approval.items || []).map(item => ({itemId: item.itemId,
                                     decision: choices.get(item.itemId)}))
@@ -497,7 +524,7 @@
 
         function scheduleRunPoll() {
             clearRunPoll();
-            if (!valid() || !conversation || runPollAttempts >= 30) return;
+            if (!valid() || !conversation || selected?.state !== "ACTIVE" || runPollAttempts >= 30) return;
             if (!approvalPending && !["RUNNING", "WAITING_APPROVAL", "CANCELLING"].includes(activeRunStatus)) return;
             runPollTimer = host.setTimeout(async () => {
                 runPollTimer = null;
@@ -512,25 +539,31 @@
 
         async function refreshConversation() {
             if (!conversation) return;
-            await Promise.all([loadMessages(), refreshActiveRun(), loadApprovals()]);
+            if (selected?.state === "ARCHIVED" && projectChat) {
+                await loadMessages();
+                $("clientProjectRunStop").hidden = true;
+                $("clientProjectApprovalItems").replaceChildren();
+            } else {
+                await Promise.all([loadMessages(), refreshActiveRun(), loadApprovals()]);
+            }
             updateSendState();
         }
 
         async function createConversation() {
             if (!selected || selected.state !== "ACTIVE") return;
             const agentId = $("clientProjectAgent").value;
-            if (!agentId) throw new Error("请选择 Agent。");
+            if (!projectChat && !agentId) throw new Error("请选择 Agent。");
             $("clientProjectNewConversation").disabled = true;
             try {
-                const result = await request(`/api/client-projects/${encodeURIComponent(selected.id)}/conversations`, {
+                const result = await request(conversationsBase(), {
                     method: "POST",
-                    body: JSON.stringify({requestId: conversationRequestId ||= createRequestId(host.crypto), agentId})
+                    body: JSON.stringify(projectChat ? {requestId: conversationRequestId ||= createRequestId(host.crypto)} : {requestId: conversationRequestId ||= createRequestId(host.crypto), agentId})
                 });
                 conversationRequestId = null;
                 await listConversations();
                 await selectConversation(result);
             } finally {
-                $("clientProjectNewConversation").disabled = selected?.state !== "ACTIVE" || !agents.length;
+                $("clientProjectNewConversation").disabled = selected?.state !== "ACTIVE" || (!projectChat && !agents.length);
             }
         }
 
@@ -543,7 +576,7 @@
             $("clientProjectRunStop").hidden = true;
             status("clientProjectChatStatus", "正在执行设备项目会话…");
             try {
-                const outcome = await request(`/api/agents/${encodeURIComponent(conversation.agentId)}/conversations/${encodeURIComponent(conversation.id)}/messages`, {
+                const outcome = await request(`${conversationBase()}/messages`, {
                     method: "POST",
                     body: JSON.stringify({input, projectAuthorizationMode: "ASK_ON_EFFECT"})
                 });
@@ -564,7 +597,7 @@
         async function stopRun() {
             if (!conversation) return;
             try {
-                const active = await request(`/api/agents/${encodeURIComponent(conversation.agentId)}/conversations/${encodeURIComponent(conversation.id)}/active-run`);
+                const active = await request(`${conversationBase()}/active-run`);
                 if (!active?.id) {
                     activeRunId = null;
                 activeRunStatus = null;
@@ -572,7 +605,7 @@
                     status("clientProjectChatStatus", "当前没有活动运行。");
                     return;
                 }
-                await request(`/api/agents/${encodeURIComponent(conversation.agentId)}/conversations/${encodeURIComponent(conversation.id)}/runs/${encodeURIComponent(active.id)}/cancel`, {
+                await request(`${conversationBase()}/runs/${encodeURIComponent(active.id)}/cancel`, {
                     method: "POST"
                 });
                 activeRunId = active.id;
@@ -792,6 +825,16 @@
                 if (result.enabled === true) {
                     await loadDevices();
                     await reload();
+                    const linkedProject = document.body.dataset.consoleVersion === "v3"
+                        ? new URLSearchParams(host.location?.search || "").get("clientProjectId") : null;
+                    if (linkedProject && valid()) {
+                        const project = items.find(item => item.id === linkedProject)
+                            || await request(`/api/client-projects/${encodeURIComponent(linkedProject)}`);
+                        if (valid()) {
+                            await switchSource("client");
+                            await select(project);
+                        }
+                    }
                 } else {
                     $("clientProjectAddBtn").disabled = true;
                 }
@@ -802,8 +845,11 @@
 
         return {
             mount,
+            selectProject(id) { const project = items.find(item => item.id === id); if (project) return select(project); },
+            selectConversation(id) { const item = conversationItems.find(entry => entry.id === id); if (item) return selectConversation(item); },
+            newConversation: createConversation,
             dispose() {
-                active = false;
+                active = false; modelConfiguration?.dispose();
                 listRevision++; detailRevision++; treeRevision++; textRevision++; searchRevision++;
                 conversationRevision++;
                 clearRunPoll();

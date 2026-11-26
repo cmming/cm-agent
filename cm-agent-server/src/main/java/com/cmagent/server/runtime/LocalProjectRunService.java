@@ -43,13 +43,18 @@ final class LocalProjectRunService {
         this.reads=reads;
     }
 
-    /** 首发前在事务外核对本机根；返回原会话来源，不因重命名或当前选择改变Agent/根。 */
+    /** 旧入口在事务外核对本机根，继续使用会话原 Agent 和目录。 */
     LocalProjectBinding preflight(PrincipalRef principal, Conversation conversation, UUID runId) {
+        return preflight(principal, conversation, conversation.agentId(), runId);
+    }
+
+    /** 核验原会话和目录后，Run 只替换本轮实际 Agent，项目和节点仍来自原绑定。 */
+    LocalProjectBinding preflight(PrincipalRef principal, Conversation conversation, UUID selectedAgentId, UUID runId) {
         var binding = bindings.conversation(principal.tenantId(), principal.principalId(), conversation.id()).orElse(null);
         if (binding == null) {if(resources.applies(conversation))resources.conversation(principal,conversation);return null;}
         var source = resources.conversation(principal, conversation);
         requireActiveRoot(principal, conversation, source);
-        return new LocalProjectBinding(source.tenantId(), source.ownerId(), source.projectId(), source.agentId(), source.conversationId(), runId,
+        return new LocalProjectBinding(source.tenantId(), source.ownerId(), source.projectId(), selectedAgentId, source.conversationId(), runId,
                 source.rootBindingId(), source.rootIdentity(), source.nodeId(), source.projectVersion(), clock.instant());
     }
 
@@ -86,6 +91,12 @@ final class LocalProjectRunService {
             throw new IllegalStateException("项目运行来源无法原子保存");
     }
 
+    /** 与正式 Run 和首条用户消息同事务保存选定 Agent，不改写原会话绑定。 */
+    void saveSelectedAgent(LocalProjectBinding binding) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive() || !bindings.insertSelectedAgentRun(binding))
+            throw new IllegalStateException("项目运行来源无法原子保存");
+    }
+
     /** 首次建立工具集合；恢复只取旧密文，缺失、过期、授权撤销和固定定义变化均拒绝。 */
     ProjectRuntimeContext prepare(PrincipalRef principal, RunRecord run, UUID conversationId,
             List<ToolDefinition> authorized, boolean resume) {
@@ -118,6 +129,10 @@ final class LocalProjectRunService {
             Snapshot snapshot;
             if (row == null) {
                 if (resume) throw new IllegalStateException("项目恢复快照缺失");
+                if (run.agentId() == null && allowed.isEmpty()) {
+                    throw access.reject(principal, run.id(), "PROJECT_CHAT_TOOLS_UNAVAILABLE", 409,
+                            "项目工具不可用，请联系项目管理员检查固定工具目录");
+                }
                 snapshot = new Snapshot(binding,
                         allowed.stream().map(ToolDefinition::id).collect(java.util.stream.Collectors.toUnmodifiableSet()),
                         clock.instant(), requestedMode == null ? OperationAuthorizationMode.ASK_ON_RISK : requestedMode);

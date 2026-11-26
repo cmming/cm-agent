@@ -97,6 +97,12 @@ public final class LocalProjectToolCatalog {
         } catch (RuntimeException failure) { throw access.infrastructure(principal, null, "PROJECT_TOOLS_INSTALL", failure); }
     }
 
+    /** 仅把语义、启用状态与固定目录一致的已安装读取工具视为可用。 */
+    boolean hasProjectReadTool(UUID tenant) {
+        return List.of(Kind.LIST, Kind.READ, Kind.SEARCH).stream()
+                .anyMatch(kind -> tools.findByTenantAndId(tenant, id(tenant, kind)).filter(this::valid).isPresent());
+    }
+
     /** @return 仅保留当前已授权且固定语义仍一致的目录工具；新增grant不会改变已经冻结的Run集合 */
     List<ToolDefinition> select(UUID tenant, List<ToolDefinition> authorized) {
         return authorized.stream().filter(tool -> kind(tenant, tool.id()).map(kind -> matches(tool, definition(tenant, kind))).orElse(false)).toList();

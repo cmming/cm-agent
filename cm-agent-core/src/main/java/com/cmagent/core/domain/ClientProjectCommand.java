@@ -15,7 +15,7 @@ import java.util.UUID;
  * @param tenantId 可信租户
  * @param ownerId 精确原主体
  * @param projectId 固定设备项目
- * @param agentId 固定 Agent
+ * @param agentId 历史绑定的智能体，原生项目来源为空
  * @param conversationId 固定会话
  * @param runId 固定 Run
  * @param planDigest 完整客户端执行清单摘要
@@ -70,7 +70,6 @@ public record ClientProjectCommand(UUID id, UUID tenantId, String ownerId, UUID 
         Objects.requireNonNull(id, "命令标识不能为空");
         Objects.requireNonNull(tenantId, "租户不能为空");
         Objects.requireNonNull(projectId, "项目不能为空");
-        Objects.requireNonNull(agentId, "Agent 不能为空");
         Objects.requireNonNull(conversationId, "会话不能为空");
         Objects.requireNonNull(runId, "Run 不能为空");
         Objects.requireNonNull(encryptedPlan, "加密命令清单不能为空");

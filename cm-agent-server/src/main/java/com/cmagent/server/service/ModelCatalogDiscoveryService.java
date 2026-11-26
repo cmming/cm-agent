@@ -42,8 +42,10 @@ import java.util.Set;
  */
 @Service
 public class ModelCatalogDiscoveryService {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(ModelCatalogDiscoveryService.class);
     private static final String RESOURCE_TYPE = "MODEL_CONFIG";
     private static final String EVENT_TYPE = "MODEL_CONFIG_MODEL_DISCOVERY";
+    private static final String TEST_EVENT_TYPE = "MODEL_CONFIG_TEST_CONNECTION";
     private static final String SOURCE = "MODEL_CATALOG_DISCOVERY";
 
     private final ModelConfigRepository repository;
@@ -132,6 +134,178 @@ public class ModelCatalogDiscoveryService {
                     HttpStatus.BAD_GATEWAY, "已保存的模型凭据不可用，请重新填写 API Key", exception);
         }
         return discover(principal, modelConfigId.toString(), config.providerType(), config.baseUrl(), credential.apiKey(), errorId);
+    }
+
+    /**
+     * 使用表单草稿连接信息执行一次服务端模型连通性测试。
+     *
+     * <p>复用与目录发现相同的 {@link HttpToolUrlPolicy} 阻止内网/环回 SSRF 探测，临时 API Key 只用于
+     * 本次受控出站请求，绝不持久化、不回显且不写入日志或审计详情。</p>
+     *
+     * @param principal 当前认证主体，提供可信 tenant 与审计身份
+     * @param providerType 模型供应商协议类型
+     * @param baseUrl 待测试的服务基础地址
+     * @param modelName 可选目标模型名称，用于在目录接口可用时检查是否存在
+     * @param apiKey 本次测试使用的临时 API Key
+     * @param errorId 与前端展示和后台日志关联的错误编号
+     * @return 结构化连通性探测结果，失败时也返回安全脱敏说明而非暴露底层堆栈或上游原始报文
+     */
+    public ModelConnectivityResult testDraft(
+            PrincipalRef principal,
+            ModelProviderType providerType,
+            String baseUrl,
+            String modelName,
+            String apiKey,
+            String errorId
+    ) {
+        return probeConnectivity(principal, "draft", providerType, baseUrl, modelName, apiKey, errorId);
+    }
+
+    /**
+     * 使用当前租户内已保存的模型配置和加密凭据执行服务端连通性测试。
+     *
+     * <p>该方法不接受客户端传入的 {@code baseUrl} 或 {@code providerType}，防止调用方把已保存凭据
+     * 重定向发送至其他主机；跨租户或不存在的配置统一抛出 404。</p>
+     *
+     * @param principal 当前认证主体
+     * @param modelConfigId 已保存的模型配置标识
+     * @param errorId 与前端展示和后台日志关联的错误编号
+     * @return 结构化连通性探测结果
+     */
+    public ModelConnectivityResult testSaved(PrincipalRef principal, java.util.UUID modelConfigId, String errorId) {
+        ModelConfig config = repository.findByTenantAndId(principal.tenantId(), modelConfigId)
+                .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND, "模型配置不存在"));
+        if (credentialProvider == null) {
+            auditTestFailure(principal, modelConfigId.toString(), ApiErrorCode.MODEL_DISCOVERY_AUTH_FAILED);
+            log.warn("模型连通性测试失败：当前模式不支持读取已保存凭据。errorId={}, operation=MODEL_CONNECTIVITY_TEST, errorCode={}, tenantId={}, principalId={}, resourceType=MODEL_CONFIG, resourceId={}",
+                    errorId, ApiErrorCode.MODEL_DISCOVERY_AUTH_FAILED.name(), principal.tenantId(), principal.principalId(), modelConfigId);
+            return new ModelConnectivityResult(
+                    false, "AUTH_FAILED", "当前持久化模式不支持读取已保存的模型凭据，请重新填写 API Key 测试",
+                    0L, null, null, ApiErrorCode.MODEL_DISCOVERY_AUTH_FAILED.name(), errorId);
+        }
+        ModelCredential credential;
+        try {
+            credential = credentialProvider.resolve(principal.tenantId(), modelConfigId);
+        } catch (RuntimeException exception) {
+            auditTestFailure(principal, modelConfigId.toString(), ApiErrorCode.MODEL_DISCOVERY_AUTH_FAILED);
+            log.warn("模型连通性测试失败：已保存凭据不可用。errorId={}, operation=MODEL_CONNECTIVITY_TEST, errorCode={}, tenantId={}, principalId={}, resourceType=MODEL_CONFIG, resourceId={}, exceptionType={}",
+                    errorId, ApiErrorCode.MODEL_DISCOVERY_AUTH_FAILED.name(), principal.tenantId(), principal.principalId(),
+                    modelConfigId, exception.getClass().getName());
+            return new ModelConnectivityResult(
+                    false, "AUTH_FAILED", "已保存的模型凭据不可用，请重新填写 API Key 测试",
+                    0L, null, null, ApiErrorCode.MODEL_DISCOVERY_AUTH_FAILED.name(), errorId);
+        }
+        return probeConnectivity(principal, modelConfigId.toString(), config.providerType(),
+                config.baseUrl(), config.modelName(), credential.apiKey(), errorId);
+    }
+
+    private ModelConnectivityResult probeConnectivity(
+            PrincipalRef principal,
+            String resourceId,
+            ModelProviderType providerType,
+            String baseUrl,
+            String modelName,
+            String apiKey,
+            String errorId
+    ) {
+        Objects.requireNonNull(principal, "principal 不能为空");
+        long startedNanos = System.nanoTime();
+        String trimmedModel = modelName == null ? "" : modelName.trim();
+        try {
+            URI endpoint = urlPolicy.validate(modelsEndpoint(baseUrl));
+            CatalogHttpResponse response = transport.get(endpoint, apiKey, properties.getTimeout(), properties.getMaxResponseBytes());
+            long latencyMillis = Math.max(0L, (System.nanoTime() - startedNanos) / 1_000_000L);
+            if (response.statusCode() == 404 || response.statusCode() == 405) {
+                auditAppender.append(principal.tenantId(), principal.principalId(), TEST_EVENT_TYPE, RESOURCE_TYPE, resourceId,
+                        "SUCCEEDED", "模型服务可达，但未开放模型目录接口，耗时 " + latencyMillis + " ms");
+                return new ModelConnectivityResult(
+                        true, "UNSUPPORTED_CATALOG",
+                        "已连通模型服务，但当前服务未开放 /models 目录接口（耗时 " + latencyMillis + " ms），无法自动核验模型名称",
+                        latencyMillis, null, null, ApiErrorCode.MODEL_DISCOVERY_UNSUPPORTED.name(), null);
+            }
+            List<String> names = parseResponse(providerType, response);
+            Boolean targetFound = trimmedModel.isEmpty() ? null : names.contains(trimmedModel);
+            String status;
+            String message;
+            if (Boolean.TRUE.equals(targetFound)) {
+                status = "CONNECTED";
+                message = "连接成功，已验证目标模型“" + trimmedModel + "”可用（共 " + names.size() + " 个模型，耗时 " + latencyMillis + " ms）";
+            } else if (Boolean.FALSE.equals(targetFound)) {
+                status = "MODEL_NOT_IN_CATALOG";
+                message = "服务连接与认证正常，但目录中未列出模型“" + trimmedModel + "”（共 " + names.size() + " 个模型，耗时 " + latencyMillis + " ms）；请确认模型名称无误";
+            } else {
+                status = "CONNECTED";
+                message = "连接成功，共发现 " + names.size() + " 个模型（耗时 " + latencyMillis + " ms）";
+            }
+            auditAppender.append(principal.tenantId(), principal.principalId(), TEST_EVENT_TYPE, RESOURCE_TYPE, resourceId,
+                    "SUCCEEDED", "模型服务连通性测试通过，耗时 " + latencyMillis + " ms，目录项 " + names.size());
+            return new ModelConnectivityResult(true, status, message, latencyMillis, names.size(), targetFound, null, null);
+        } catch (CatalogFailure failure) {
+            long latencyMillis = Math.max(0L, (System.nanoTime() - startedNanos) / 1_000_000L);
+            auditTestFailure(principal, resourceId, failure.errorCode());
+            log.warn("模型连通性测试失败。errorId={}, operation=MODEL_CONNECTIVITY_TEST, errorCode={}, tenantId={}, principalId={}, resourceType=MODEL_CONFIG, resourceId={}, latencyMillis={}",
+                    errorId, failure.errorCode().name(), principal.tenantId(), principal.principalId(), resourceId, latencyMillis);
+            return new ModelConnectivityResult(
+                    false, connectivityStatus(failure.errorCode()), failure.getMessage(),
+                    latencyMillis, null, null, failure.errorCode().name(), errorId);
+        } catch (IllegalArgumentException exception) {
+            long latencyMillis = Math.max(0L, (System.nanoTime() - startedNanos) / 1_000_000L);
+            auditTestFailure(principal, resourceId, ApiErrorCode.MODEL_DISCOVERY_TARGET_REJECTED);
+            log.warn("模型连通性测试地址被策略拒绝。errorId={}, operation=MODEL_CONNECTIVITY_TEST, errorCode={}, tenantId={}, principalId={}, resourceType=MODEL_CONFIG, resourceId={}, latencyMillis={}",
+                    errorId, ApiErrorCode.MODEL_DISCOVERY_TARGET_REJECTED.name(), principal.tenantId(), principal.principalId(), resourceId, latencyMillis);
+            return new ModelConnectivityResult(
+                    false, "TARGET_REJECTED", "模型服务地址不允许访问",
+                    latencyMillis, null, null, ApiErrorCode.MODEL_DISCOVERY_TARGET_REJECTED.name(), errorId);
+        } catch (RuntimeException exception) {
+            long latencyMillis = Math.max(0L, (System.nanoTime() - startedNanos) / 1_000_000L);
+            auditTestFailure(principal, resourceId, ApiErrorCode.MODEL_DISCOVERY_UPSTREAM_ERROR);
+            log.error("模型连通性测试出现未预期失败。errorId={}, operation=MODEL_CONNECTIVITY_TEST, errorCode={}, tenantId={}, principalId={}, resourceType=MODEL_CONFIG, resourceId={}, latencyMillis={}, exceptionType={}",
+                    errorId, ApiErrorCode.MODEL_DISCOVERY_UPSTREAM_ERROR.name(), principal.tenantId(), principal.principalId(),
+                    resourceId, latencyMillis, exception.getClass().getName());
+            return new ModelConnectivityResult(
+                    false, "UPSTREAM_ERROR", "模型服务暂时不可用，请检查服务地址和网络连通性",
+                    latencyMillis, null, null, ApiErrorCode.MODEL_DISCOVERY_UPSTREAM_ERROR.name(), errorId);
+        }
+    }
+
+    private void auditTestFailure(PrincipalRef principal, String resourceId, ApiErrorCode errorCode) {
+        auditAppender.append(principal.tenantId(), principal.principalId(), TEST_EVENT_TYPE, RESOURCE_TYPE, resourceId,
+                "FAILED", "模型连通性测试失败，错误码：" + errorCode.name());
+    }
+
+    private static String connectivityStatus(ApiErrorCode errorCode) {
+        return switch (errorCode) {
+            case MODEL_DISCOVERY_AUTH_FAILED -> "AUTH_FAILED";
+            case MODEL_DISCOVERY_TARGET_REJECTED -> "TARGET_REJECTED";
+            case MODEL_DISCOVERY_TIMEOUT -> "TIMEOUT";
+            case MODEL_DISCOVERY_RESPONSE_INVALID -> "RESPONSE_INVALID";
+            case MODEL_DISCOVERY_UNSUPPORTED -> "UNSUPPORTED_CATALOG";
+            default -> "UPSTREAM_ERROR";
+        };
+    }
+
+    /**
+     * 模型配置连通性探测的结构化响应。
+     *
+     * @param reachable 目标模型服务是否可达且通过认证
+     * @param status 稳定测试状态编码（CONNECTED、MODEL_NOT_IN_CATALOG、UNSUPPORTED_CATALOG、AUTH_FAILED、TARGET_REJECTED、TIMEOUT、RESPONSE_INVALID、UPSTREAM_ERROR）
+     * @param message 已脱敏的中文诊断说明
+     * @param latencyMillis 本次服务端探测耗时（毫秒）
+     * @param modelCount 目录接口返回的模型数量，不支持目录或失败时为空
+     * @param targetModelFound 指定目标模型是否出现在目录中；未指定模型名或无法核验时为空
+     * @param errorCode 失败或受限时的稳定错误码，成功时为空
+     * @param errorId 失败时用于检索后台诊断日志的关联编号，成功时为空
+     */
+    public record ModelConnectivityResult(
+            boolean reachable,
+            String status,
+            String message,
+            long latencyMillis,
+            Integer modelCount,
+            Boolean targetModelFound,
+            String errorCode,
+            String errorId
+    ) {
     }
 
     private List<String> discover(

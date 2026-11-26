@@ -67,6 +67,31 @@ class LocalProjectToolsTest {
         assertFalse(tools.invoke(request(definition,"{}"),definition).authorized());verifyNoInteractions(projects,reads);
     }
 
+    @Test void 原生项目运行按可信绑定查询且授权失效时不读取文件() {
+        var nativeBinding = mock(LocalProjectBinding.class);
+        when(nativeBinding.projectId()).thenReturn(projectId);
+        var existingScope = access.run(owner, runId, "project:read");
+        when(access.run(owner, runId, "project:read")).thenReturn(
+                new LocalProjectAccessService.Scope(owner, existingScope.project(), existingScope.root(), nativeBinding));
+        var nativeRun = new RunRecord(runId, tenant, null, "Owner", RunKind.NORMAL, RunStatus.RUNNING,
+                "测试", "", "", now, null, ChatSourceKind.LOCAL_PROJECT, projectId);
+        when(runs.findProjectRun(tenant, "Owner", ChatSourceKind.LOCAL_PROJECT, projectId, runId))
+                .thenReturn(Optional.of(nativeRun));
+        var definition = definition(LocalProjectToolCatalog.Kind.READ);
+        var request = new ToolInvocationRequest(tenant, null, owner, runId, "native-call",
+                definition.id(), definition.name(), "{\"path\":\"a.txt\"}");
+        when(runtime.allows(owner, nativeRun, definition.id())).thenReturn(true);
+        when(reads.read(eq(owner), any(), eq("a.txt"), eq(0), eq(65536), isNull()))
+                .thenReturn(new LocalProjectService.Text("a.txt", "0".repeat(64), 4, 0, 4, false, false, "正文"));
+
+        assertTrue(tools.invoke(request, definition).success());
+        verify(runs).findProjectRun(tenant, "Owner", ChatSourceKind.LOCAL_PROJECT, projectId, runId);
+        clearInvocations(reads);
+        when(runtime.allows(owner, nativeRun, definition.id())).thenReturn(false);
+        assertFalse(tools.invoke(request, definition).authorized());
+        verifyNoInteractions(reads);
+    }
+
     @Test void 模型正文搜索仅走本轮冻结通道且普通摘要不含搜索片段() {
         var definition=definition(LocalProjectToolCatalog.Kind.SEARCH);
         when(reads.search(eq(owner),any(),eq("关键字"),eq(true))).thenReturn(new LocalProjectService.Search(

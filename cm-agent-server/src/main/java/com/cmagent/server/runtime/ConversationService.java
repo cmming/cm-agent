@@ -66,6 +66,11 @@ public class ConversationService {
     private final RunExecutionService executionService;
     private final ToolApprovalService approvalService;
     private final ConversationPromptComposer promptComposer;
+    /** 跨 Agent 默认只转交有来源证据的纯文本答复，工具调用记录用于排除受限内容。 */
+    private com.cmagent.core.repository.ToolCallRepository toolCalls;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void configureHistoryToolCalls(com.cmagent.core.repository.ToolCallRepository repository) { toolCalls = repository; }
     /** 与首发共用控制锁和 JDBC 行锁，绑定更新不能穿过消息创建边界。 */
     private WorkspaceSelectionService workspaceSelections;
 
@@ -77,6 +82,13 @@ public class ConversationService {
     @org.springframework.beans.factory.annotation.Autowired
     void configureLocalClients(org.springframework.beans.factory.ObjectProvider<LocalClientAuthorizationService> provider) {
         localClients = provider.getIfAvailable();
+    }
+
+    /** 会话重命名和软删除审计；使用可选装配保持旧手工测试构造器兼容。 */
+    private com.cmagent.server.audit.AuditAppender auditAppender;
+    @org.springframework.beans.factory.annotation.Autowired
+    void configureAuditAppender(org.springframework.beans.factory.ObjectProvider<com.cmagent.server.audit.AuditAppender> provider) {
+        auditAppender = provider.getIfAvailable();
     }
 
     private final SensitiveDataRedactor redactor;
@@ -200,6 +212,43 @@ public class ConversationService {
     }
 
     /**
+     * 解析稳定会话编号，用原持久化来源校验访问。客户端的下一轮 Agent 不能改变该来源。
+     *
+     * @param principal 当前认证主体
+     * @param conversationId 原会话编号
+     * @return 当前主体可访问的会话
+     * @throws ResponseStatusException 会话不存在或不属于当前租户
+     */
+    public Conversation getById(PrincipalRef principal, UUID conversationId) {
+        var source = conversationRepository.findByTenantAndId(principal.tenantId(), conversationId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "会话不存在"));
+        if (importAccess == null) throw new IllegalStateException("会话来源访问服务未装配");
+        importAccess.conversation(principal, source);
+        return source;
+    }
+
+    /**
+     * 在建立 SSE 前验证选定 Agent 和原会话来源。本机项目沿用既有请求来源和活目录检查。
+     *
+     * @param principal 当前认证主体
+     * @param selectedAgentId 本轮执行目标，必须属于当前租户
+     * @param conversationId 原会话编号
+     * @return 服务端核验后的会话
+     */
+    public Conversation verifySelectedAgent(PrincipalRef principal, UUID selectedAgentId, UUID conversationId) {
+        var source = getById(principal, conversationId);
+        agentRepository.findByTenantAndId(principal.tenantId(), selectedAgentId)
+                .filter(com.cmagent.core.domain.AgentDefinition::enabled)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Agent 不存在或已停用"));
+        if (projectRuns != null && (conversationRepository.hasLocalProjectSource(principal.tenantId(), source.agentId(), source.id())
+                || conversationRepository.workspaceProtocol(principal.tenantId(), source.agentId(), source.id())
+                    == LocalProjectBinding.PROTOCOL)) {
+            projectRuns.verifyMessageRequest(principal, source, null);
+        }
+        return source;
+    }
+
+    /**
      * 在HTTP线程创建SSE之前复核项目来源和本机请求；普通会话仍保留原异步错误合同。
      * @param principal JWT 认证主体
      * @param agentId 路由 Agent
@@ -241,6 +290,136 @@ public class ConversationService {
     }
 
     /**
+     * 汇总当前认证主体的独立会话。项目会话继续从各自受保护的项目入口列表加载。
+     *
+     * @param principal 认证主体
+     * @param pageRequest 当前可见列表的分页条件
+     * @return 各 Agent 下可见的独立会话
+     */
+    public List<Conversation> listStandalone(PrincipalRef principal, ConversationPageRequest pageRequest) {
+        return conversationRepository.listStandalone(principal.tenantId(), principal.principalId(), pageRequest);
+    }
+
+    /**
+     * 按关键词在当前认证主体可见的独立会话范围内检索标题和消息正文。
+     *
+     * @param principal 当前可信认证主体，租户与可见范围严格来自认证上下文
+     * @param query 搜索关键词；空白时回退为常规独立会话列表
+     * @param limit 最大返回数量（1 到 100）
+     * @return 按最后活动时间倒序排列的匹配会话列表
+     */
+    public List<Conversation> searchStandalone(PrincipalRef principal, String query, int limit) {
+        if (limit < 1 || limit > 100) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "limit 必须在 1 到 100 之间");
+        }
+        String normalized = query == null ? "" : query.trim();
+        if (normalized.isEmpty()) {
+            return listStandalone(principal, new ConversationPageRequest(limit, null, null));
+        }
+        if (normalized.length() > 200) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "搜索关键词长度不能超过 200");
+        }
+        return conversationRepository.searchStandalone(principal.tenantId(), principal.principalId(), normalized, limit);
+    }
+
+    /**
+     * 在可信租户与归属边界内重命名会话标题，并记录安全审计。
+     *
+     * <p>只有会话创建者或拥有 {@code agent:write} 权限的同租户主体可以重命名；项目与导入会话额外受
+     * {@link #getById(PrincipalRef, UUID)} 的严格来源可见性校验约束。</p>
+     *
+     * @param principal 当前可信认证主体
+     * @param conversationId 目标会话标识
+     * @param rawTitle 新标题，规范化后不能为空且不超过 120 个字符
+     * @return 更新后的会话记录
+     */
+    public Conversation rename(PrincipalRef principal, UUID conversationId, String rawTitle) {
+        String normalized = rawTitle == null ? "" : rawTitle.strip().replaceAll("\\s+", " ");
+        if (normalized.isEmpty() || normalized.length() > 120) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "会话标题长度必须在 1 到 120 个字符之间");
+        }
+        String safeTitle = redactor.redact(normalized);
+        if (safeTitle.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "会话标题不能为空");
+        }
+        if (safeTitle.length() > 120) {
+            safeTitle = safeTitle.substring(0, 120);
+        }
+        final String targetTitle = safeTitle;
+        Conversation source = resolveMutableConversation(principal, conversationId, "CONVERSATION_RENAME");
+        return executionService.controls().withConversation(conversationId, () -> inTransaction(() -> {
+            Conversation renamed = conversationRepository.touch(
+                    principal.tenantId(), source.id(), targetTitle, Instant.now());
+            if (auditAppender != null) {
+                auditAppender.append(principal.tenantId(), principal.principalId(), "CONVERSATION_RENAME",
+                        "CONVERSATION", source.id().toString(), "SUCCEEDED", "会话已重命名");
+            }
+            return renamed;
+        }));
+    }
+
+    /**
+     * 在确认无活动运行和待处理审批后，对会话执行软删除并记录安全审计。
+     *
+     * <p>历史 Run、消息与审计事件通过非级联外键引用 {@code conversations}，因此必须使用软删除而非物理删除；
+     * 存在活动运行或待审批项时拒绝删除并返回冲突状态，避免中断中的执行失去管理入口。</p>
+     *
+     * @param principal 当前可信认证主体
+     * @param conversationId 目标会话标识
+     */
+    public void delete(PrincipalRef principal, UUID conversationId) {
+        Conversation source = resolveMutableConversation(principal, conversationId, "CONVERSATION_DELETE");
+        executionService.controls().withConversation(conversationId, () -> inTransaction(() -> {
+            if (activeResolved(principal, source) != null) {
+                throw new RunControlException(com.cmagent.api.ApiErrorCode.RUN_CONTROL_CONFLICT,
+                        "当前会话仍有未结束运行，请先停止后再删除");
+            }
+            approvalService.requireNoPending(principal, source.agentId(), conversationId);
+            boolean deleted = conversationRepository.softDelete(principal.tenantId(), source.id(), Instant.now());
+            if (!deleted) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "会话不存在");
+            }
+            if (auditAppender != null) {
+                auditAppender.append(principal.tenantId(), principal.principalId(), "CONVERSATION_DELETE",
+                        "CONVERSATION", source.id().toString(), "SUCCEEDED", "会话已删除");
+            }
+            return Boolean.TRUE;
+        }));
+    }
+
+    private Conversation resolveMutableConversation(PrincipalRef principal, UUID conversationId, String eventType) {
+        Conversation source = importAccess != null
+                ? getById(principal, conversationId)
+                : conversationRepository.findByTenantAndId(principal.tenantId(), conversationId)
+                        .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "会话不存在"));
+        // 仅允许会话创建者或具备管理写权限的主体修改/删除，防止普通只运行成员误删他人共享会话。
+        boolean isOwner = principal.principalId().equals(source.createdBy());
+        boolean isManager = principal.permissions() != null && principal.permissions().contains("agent:write");
+        if (!isOwner && !isManager) {
+            if (auditAppender != null) {
+                auditAppender.append(principal.tenantId(), principal.principalId(), eventType,
+                        "CONVERSATION", source.id().toString(), "DENIED", "仅会话创建者或管理员可操作该会话");
+            }
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "仅会话创建者或管理员可操作该会话");
+        }
+        return source;
+    }
+
+    /**
+     * 为输入区恢复默认选择，实际发送仍由用户可改选且须重新核验 Agent。
+     *
+     * @param principal 当前认证主体
+     * @param source 已核验的原会话
+     * @return 最近一轮的 Agent，原生项目未选过时为空
+     */
+    public UUID lastAgent(PrincipalRef principal, Conversation source) {
+        return messageRepository.listRecent(principal.tenantId(), source.id(), 1).stream()
+                .filter(message -> message.runId() != null)
+                .map(message -> runResolved(principal, source, message.runId()))
+                .map(RunRecord::agentId).filter(Objects::nonNull).findFirst().orElse(source.agentId());
+    }
+
+    /**
      * 在读取消息前校验会话归属，防止消息 Repository 仅按会话标识查询时绕过 Agent 边界。
      */
     public List<ConversationMessage> messages(
@@ -249,10 +428,28 @@ public class ConversationService {
             UUID conversationId,
             MessagePageRequest pageRequest
     ) {
-        get(principal, agentId, conversationId);
-        var page = messageRepository.list(principal.tenantId(), conversationId, pageRequest);
-        // 也核对固定Run来源，避免历史不一致数据经消息入口旁路私有运行。
-        if (importAccess != null) for (var message : page) if (message.runId() != null) importAccess.run(principal, agentId, message.runId());
+        return messagesResolved(principal, get(principal, agentId, conversationId), pageRequest);
+    }
+
+    /**
+     * 读取同一会话跨 Agent 的消息，以原会话和各 Run 的真实来源复核权限。
+     *
+     * @param principal 当前认证主体
+     * @param conversationId 原会话编号
+     * @param pageRequest 消息分页条件
+     * @return 当前会话的消息页
+     */
+    public List<ConversationMessage> messagesById(PrincipalRef principal, UUID conversationId, MessagePageRequest pageRequest) {
+        return messagesResolved(principal, getById(principal, conversationId), pageRequest);
+    }
+
+    private List<ConversationMessage> messagesResolved(PrincipalRef principal, Conversation source, MessagePageRequest pageRequest) {
+        var page = messageRepository.list(principal.tenantId(), source.id(), pageRequest);
+        // 历史使用各 Run 实际 Agent 校验；不能用下一轮的选择为旧项目或导入运行授权。
+        if (importAccess != null) for (var message : page) {
+            if (message.runId() != null) verifyResolvedRun(principal, source, findConversationRun(principal, source, message.runId())
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "消息关联的运行不存在")));
+        }
         return page;
     }
 
@@ -362,6 +559,140 @@ public class ConversationService {
             Consumer<AgentProgressEvent> progressConsumer
     ) {
         Conversation conversation = get(principal, agentId, conversationId);
+        return sendResolved(principal, conversation, input, localClient, projectAuthorizationMode,
+                startedConsumer, deltaConsumer, progressConsumer);
+    }
+
+    /**
+     * 使用项目入口核验后的来源启动原生项目会话；客户端不能提供或覆盖来源对象。
+     * @param principal 可信认证主体
+     * @param source 项目入口解析的项目会话
+     * @param input 当前输入
+     * @param mode 本轮授权方式
+     * @param startedConsumer 启动事件消费者
+     * @param deltaConsumer 输出增量消费者
+     * @param progressConsumer 安全执行进度消费者
+     * @return 持久化的运行结果
+     */
+    public ConversationRunResult sendProject(PrincipalRef principal, Conversation source, String input,
+            OperationAuthorizationMode mode, Consumer<ConversationRunStarted> startedConsumer,
+            Consumer<AgentTextDelta> deltaConsumer, Consumer<AgentProgressEvent> progressConsumer) {
+        return sendResolved(principal, requireProjectConversation(principal, source), input, null, mode,
+                startedConsumer, deltaConsumer, progressConsumer);
+    }
+
+    /**
+     * 在已有会话按本轮所选 Agent 运行。项目范围和当前会话仍通过原身份管理。
+     *
+     * @param principal 当前认证主体
+     * @param selectedAgentId 本轮 Agent，必须属于认证租户
+     * @param conversationId 原会话编号
+     * @param input 本轮用户输入
+     * @param localClient 可选的本轮客户端授权
+     * @param projectAuthorizationMode 固定项目目录上的本轮审批方式
+     * @param startedConsumer 事务提交后的启动通知
+     * @param deltaConsumer 脱敏文本增量消费者
+     * @param progressConsumer 脱敏进度消费者
+     * @return 原会话中的持久化运行结果
+     */
+    public ConversationRunResult sendWithSelectedAgent(PrincipalRef principal, UUID selectedAgentId, UUID conversationId,
+            String input, LocalClientRunSelection localClient, OperationAuthorizationMode projectAuthorizationMode,
+            Consumer<ConversationRunStarted> startedConsumer, Consumer<AgentTextDelta> deltaConsumer,
+            Consumer<AgentProgressEvent> progressConsumer) {
+        var source = verifySelectedAgent(principal, selectedAgentId, conversationId);
+        return sendResolved(principal, source, selectedAgentId, true, input, localClient, projectAuthorizationMode,
+                startedConsumer, deltaConsumer, progressConsumer);
+    }
+
+    /** 项目归属来自持久化数据，按 tenant、owner、项目类别和 ID 重新核验会话。 */
+    private Conversation requireProjectConversation(PrincipalRef principal, Conversation source) {
+        if (source == null || source.agentId() != null || source.sourceKind() == com.cmagent.core.domain.ChatSourceKind.AGENT) {
+            throw new IllegalArgumentException("必须使用原生项目会话来源");
+        }
+        return conversationRepository.findProjectConversation(principal.tenantId(), principal.principalId(),
+                source.sourceKind(), source.projectId(), source.id())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "项目会话不存在或不可访问"));
+    }
+
+    /** 按服务端核验后的项目会话分页读取消息，并验证消息所属的固定运行来源。 */
+    public List<ConversationMessage> messagesProject(PrincipalRef principal, Conversation source, MessagePageRequest pageRequest) {
+        var conversation = requireProjectConversation(principal, source);
+        var page = messageRepository.list(principal.tenantId(), conversation.id(), pageRequest);
+        for (var message : page) {
+            if (message.runId() != null) requireProjectRun(principal, conversation, message.runId());
+        }
+        return page;
+    }
+
+    /** 仅向调用方返回当前项目会话消息所关联的运行状态。 */
+    public java.util.Map<UUID, RunStatus> runStatusesProject(PrincipalRef principal, Conversation source,
+            List<ConversationMessage> messages) {
+        var conversation = requireProjectConversation(principal, source);
+        var statuses = new java.util.LinkedHashMap<UUID, RunStatus>();
+        for (var message : messages) {
+            if (!principal.tenantId().equals(message.tenantId()) || !conversation.id().equals(message.conversationId())) {
+                throw new IllegalArgumentException("消息不属于当前会话");
+            }
+            if (message.runId() != null) statuses.computeIfAbsent(message.runId(),
+                    id -> requireProjectRun(principal, conversation, id).status());
+        }
+        return java.util.Map.copyOf(statuses);
+    }
+
+    /** 只有固定归属与会话关联同时匹配时，才能读取项目 Run，包括历史终态。 */
+    public RunRecord runProject(PrincipalRef principal, Conversation source, UUID runId) {
+        return requireProjectRun(principal, requireProjectConversation(principal, source), runId);
+    }
+
+    private RunRecord requireProjectRun(PrincipalRef principal, Conversation conversation, UUID runId) {
+        if (messageRepository.listByRun(principal.tenantId(), conversation.id(), runId).stream()
+                .noneMatch(message -> message.role() == MessageRole.USER)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "运行不存在或不属于当前会话");
+        }
+        var run = findConversationRun(principal, conversation, runId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "运行不存在"));
+        verifyResolvedRun(principal, conversation, run);
+        return run;
+    }
+
+    /** 运行来源须匹配原始会话绑定；服务未装配时关闭访问，避免从通用运行入口旁路核验。 */
+    private void verifyProjectRunResource(PrincipalRef principal, Conversation conversation, RunRecord run) {
+        if (importAccess == null) throw new IllegalStateException("项目运行访问服务未装配");
+        var witnessed = importAccess.nativeRun(principal, run.id(), conversation.id());
+        if (witnessed == null || witnessed.sourceKind() != conversation.sourceKind()
+                || !conversation.projectId().equals(witnessed.projectId())) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "运行不存在或不属于当前会话");
+        }
+        importAccess.run(principal, witnessed);
+    }
+
+    /** 读取本轮冻结的授权模式，供页面刷新后恢复展示。 */
+    public OperationAuthorizationMode projectAuthorizationMode(PrincipalRef principal, Conversation source, UUID runId) {
+        var run = runProject(principal, source, runId);
+        if (run.sourceKind() == com.cmagent.core.domain.ChatSourceKind.CLIENT_PROJECT) {
+            return clientProjectRuns == null ? null : clientProjectRuns.authorizationMode(principal, run);
+        }
+        return projectRuns == null ? null : projectRuns.authorizationMode(principal, run);
+    }
+
+    /** 在运行控制锁内重查项目和会话关联，仅允许发起者停止本轮。 */
+    public RunRecord cancelProject(PrincipalRef principal, Conversation source, UUID runId) {
+        return cancelResolved(principal, source.id(), runId, () -> runProject(principal, source, runId));
+    }
+
+    private ConversationRunResult sendResolved(PrincipalRef principal, Conversation conversation, String input,
+            LocalClientRunSelection localClient, OperationAuthorizationMode projectAuthorizationMode,
+            Consumer<ConversationRunStarted> startedConsumer, Consumer<AgentTextDelta> deltaConsumer,
+            Consumer<AgentProgressEvent> progressConsumer) {
+        return sendResolved(principal, conversation, conversation.agentId(), false, input, localClient, projectAuthorizationMode,
+                startedConsumer, deltaConsumer, progressConsumer);
+    }
+
+    private ConversationRunResult sendResolved(PrincipalRef principal, Conversation conversation, UUID agentId, boolean selectedAgent, String input,
+            LocalClientRunSelection localClient, OperationAuthorizationMode projectAuthorizationMode,
+            Consumer<ConversationRunStarted> startedConsumer, Consumer<AgentTextDelta> deltaConsumer,
+            Consumer<AgentProgressEvent> progressConsumer) {
+        UUID conversationId = conversation.id();
         if (localClient != null && localClients == null) {
             throw new IllegalStateException("当前服务未启用本机客户端");
         }
@@ -370,41 +701,70 @@ public class ConversationService {
         UUID runId = UUID.randomUUID();
         UUID userMessageId = UUID.randomUUID();
         // 原生根I/O必须在短事务外预检；事务内仍锁定项目并固定来源，真实工具执行前会再次核验。
-        LocalProjectBinding project = projectRuns == null ? null : projectRuns.preflight(principal, conversation, runId);
+        LocalProjectBinding project = projectRuns == null ? null : selectedAgent
+                ? projectRuns.preflight(principal, conversation, agentId, runId)
+                : projectRuns.preflight(principal, conversation, runId);
         ClientProjectBinding clientProject = clientProjectRuns == null ? null
+                : selectedAgent ? clientProjectRuns.preflight(principal, conversation, agentId, runId)
                 : clientProjectRuns.preflight(principal, conversation, runId);
         if (project != null && clientProject != null)
             throw new IllegalStateException("会话不能同时绑定两种项目来源");
-        if (localClient != null && (project != null || clientProject != null)) {
-            throw new IllegalArgumentException("本机客户端授权不能与项目会话同时使用");
+        if (selectedAgent) {
+            int sourceProtocol = conversationRepository.workspaceProtocol(
+                    principal.tenantId(), conversation.agentId(), conversationId);
+            if (sourceProtocol == LocalProjectBinding.PROTOCOL && project == null
+                    || sourceProtocol == ClientProjectBinding.PROTOCOL && clientProject == null) {
+                throw new RunControlException(com.cmagent.api.ApiErrorCode.PROJECT_BINDING_CONFLICT,
+                        "原项目执行能力不可用，不能继续发送");
+            }
         }
-        if (projectAuthorizationMode != null && project == null && clientProject == null) {
-            throw new IllegalArgumentException("项目授权方式只能用于项目会话");
+        if (conversation.agentId() == null && ((conversation.sourceKind() == com.cmagent.core.domain.ChatSourceKind.LOCAL_PROJECT
+                && (project == null || !conversation.projectId().equals(project.projectId()) || clientProject != null))
+                || (conversation.sourceKind() == com.cmagent.core.domain.ChatSourceKind.CLIENT_PROJECT
+                && (clientProject == null || !conversation.projectId().equals(clientProject.projectId()) || project != null))))
+            throw new IllegalStateException("项目会话来源与运行绑定不一致");
+        if (localClient != null && (clientProject != null || project != null && !selectedAgent)) {
+            throw new IllegalArgumentException("当前入口的项目会话只能使用原项目执行设备");
+        }
+        if (projectAuthorizationMode != null && (project == null && clientProject == null || localClient != null)) {
+            throw new IllegalArgumentException("只有选择项目执行时才能设置项目授权方式");
         }
         java.util.concurrent.atomic.AtomicReference<com.cmagent.core.security.OperationAuthorizationSnapshot>
                 localGrant = new java.util.concurrent.atomic.AtomicReference<>();
         StartedState started = executionService.controls().withConversation(conversationId, () -> inTransaction(() -> {
             if (project != null) projectRuns.lock(project);
             if (clientProject != null) clientProjectRuns.lock(clientProject);
-            // JDBC FOR UPDATE 与改绑共用同一行；不能只依赖单进程控制锁。
-            conversationRepository.lock(principal.tenantId(), agentId, conversationId)
-                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "会话不存在"));
-            if (activeRun(principal, agentId, conversationId) != null) {
+            // 原生项目绑定不可改绑，项目行锁串行化同项目首发；锁内再次核验精确 owner 和来源见证。
+            // 旧 Agent 会话仍使用原会话行锁，与资料改绑保持相同顺序。
+            var lockedConversation = conversation.agentId() == null
+                    ? conversationRepository.findProjectConversation(principal.tenantId(), principal.principalId(),
+                            conversation.sourceKind(), conversation.projectId(), conversationId)
+                    : conversationRepository.lock(principal.tenantId(), conversation.agentId(), conversationId);
+            lockedConversation.orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "会话不存在"));
+            if (activeResolved(principal, conversation) != null) {
                 throw new RunControlException(com.cmagent.api.ApiErrorCode.RUN_CONTROL_CONFLICT,
                         "当前会话仍有未结束运行，请先停止或核对运行状态");
             }
             var workspace = localClient != null || project != null || clientProject != null
                     || workspaceSelections == null
-                    ? null : workspaceSelections.forConversation(principal, conversation, runId);
-            RunRecord run = workspace!=null && workspace.selection().mode()==com.cmagent.core.domain.WorkspaceSelection.Mode.IMPORTED
+                    ? null : workspaceSelections.forConversation(principal, conversation, agentId, runId);
+            RunRecord run = agentId == null ? runPersistenceService.startProject(principal, conversation, safeInput, runId)
+                    : workspace!=null && workspace.selection().mode()==com.cmagent.core.domain.WorkspaceSelection.Mode.IMPORTED
                     ? runPersistenceService.start(principal,agentId,safeInput,runId,com.cmagent.core.domain.RunKind.NORMAL,3)
                     : clientProject != null
                     ? runPersistenceService.start(principal,agentId,safeInput,runId,
                             com.cmagent.core.domain.RunKind.NORMAL,ClientProjectBinding.PROTOCOL)
                     : runPersistenceService.start(principal,agentId,safeInput,runId);
             try {
-            if (project != null) projectRuns.save(project);
-            if (clientProject != null) clientProjectRuns.save(clientProject);
+            if (selectedAgent) runRepository.fixConversationExecutionScope(principal.tenantId(), runId, localClient == null
+                    ? com.cmagent.core.domain.ConversationExecutionScope.AGENT
+                    : com.cmagent.core.domain.ConversationExecutionScope.PAIRED_DEVICE);
+            if (project != null) {
+                if (selectedAgent) projectRuns.saveSelectedAgent(project); else projectRuns.save(project);
+            }
+            if (clientProject != null) {
+                if (selectedAgent) clientProjectRuns.saveSelectedAgent(clientProject); else clientProjectRuns.save(clientProject);
+            }
             if (workspace != null) workspaceSelections.saveRun(workspace);
             ConversationMessage userMessage = messageRepository.append(principal.tenantId(),
                     new ConversationMessageDraft(
@@ -439,17 +799,17 @@ public class ConversationService {
         List<ConversationMessage> history = recent.stream()
                 .filter(message -> message.sequence() < started.userMessage().sequence())
                 .toList();
+        history = historyForAgent(principal, conversation, agentId, history);
         Set<UUID> failedRunIds = history.stream()
                 .map(ConversationMessage::runId)
                 .filter(Objects::nonNull)
                 .distinct()
-                .filter(historyRunId -> runRepository.findByTenantAndAgentAndId(
-                                principal.tenantId(), agentId, historyRunId)
+                .filter(historyRunId -> findConversationRun(principal, conversation, historyRunId)
                         .map(run -> run.status() == RunStatus.FAILED)
                         .orElse(false))
                 .collect(java.util.stream.Collectors.toUnmodifiableSet());
         Set<UUID> stoppedRunIds = history.stream().map(ConversationMessage::runId).filter(Objects::nonNull)
-                .filter(id -> runRepository.findByTenantAndAgentAndId(principal.tenantId(), agentId, id)
+                .filter(id -> findConversationRun(principal, conversation, id)
                         .map(run -> run.status() == RunStatus.CANCELLED).orElse(false))
                 .collect(java.util.stream.Collectors.toSet());
         // 持久化和审批展示必须保留脱敏结果；本机工具需要完整 URL 等当前参数，只有显式选择设备时才把
@@ -508,6 +868,60 @@ public class ConversationService {
         }
     }
 
+    /** 项目运行查询始终带可信来源和 owner，不能把空 Agent 当成通配条件。 */
+    private java.util.Optional<RunRecord> findConversationRun(PrincipalRef principal, Conversation conversation, UUID runId) {
+        var candidate = runRepository.findByTenantAndId(principal.tenantId(), runId);
+        // 旧嵌入仓储没有按租户定位能力，仍可按原身份处理既有运行。
+        return candidate.or(() -> conversation.agentId() == null
+                ? runRepository.findProjectRun(principal.tenantId(), principal.principalId(),
+                        conversation.sourceKind(), conversation.projectId(), runId)
+                : runRepository.findByTenantAndAgentAndId(principal.tenantId(), conversation.agentId(), runId));
+    }
+
+    private List<ConversationMessage> historyForAgent(PrincipalRef principal, Conversation conversation, UUID agentId,
+            List<ConversationMessage> history) {
+        if (agentId == null) return history;
+        var byRun = new java.util.HashMap<UUID, java.util.Optional<RunRecord>>();
+        var transferableReplies = new java.util.HashMap<UUID, Boolean>();
+        var result = new java.util.ArrayList<ConversationMessage>();
+        for (var message : history) {
+            UUID historyRunId = message.runId();
+            var run = historyRunId == null ? null : byRun.computeIfAbsent(historyRunId,
+                    id -> findConversationRun(principal, conversation, id)).orElse(null);
+            if ((run != null && agentId.equals(run.agentId()))
+                    || (run == null && agentId.equals(conversation.agentId()))) {
+                result.add(message);
+                continue;
+            }
+            // 对不同 Agent 只转交用户文本及能证明未引用资料、未使用工具的答复。权限和工具快照只留在原 Run。
+            if (message.role() != MessageRole.USER && (message.role() != MessageRole.ASSISTANT || run == null
+                    || !message.contentBlocks().stream().allMatch(block ->
+                            block.type() == com.cmagent.core.domain.MessageContentType.TEXT)
+                    || !transferableReplies.computeIfAbsent(historyRunId, id -> plainReply(principal, run)))) {
+                continue;
+            }
+            var blocks = message.contentBlocks().stream()
+                    .filter(block -> block.type() == com.cmagent.core.domain.MessageContentType.TEXT)
+                    .map(block -> MessageContentBlock.text(redactor.redact(block.text()))).toList();
+            if (!blocks.isEmpty()) result.add(new ConversationMessage(message.id(), message.tenantId(),
+                    message.conversationId(), message.sequence(), message.role(), message.senderName(), blocks,
+                    message.runId(), message.createdAt()));
+        }
+        return result;
+    }
+
+    private boolean plainReply(PrincipalRef principal, RunRecord run) {
+        if (run.agentId() == null || workspaceSelections == null || toolCalls == null || importAccess == null) return false;
+        importAccess.run(principal, run);
+        return workspaceSelections.hasNoReferenceData(run)
+                && toolCalls.listByTenantAndRun(run.tenantId(), run.id()).isEmpty();
+    }
+
+    /** 从会话的运行候选中恢复权威活动状态，全程只读。 */
+    public RunRecord activeProjectRun(PrincipalRef principal, Conversation source) {
+        return activeResolved(principal, requireProjectConversation(principal, source));
+    }
+
     /**
      * 选择交给模型的当前输入。
      *
@@ -522,19 +936,35 @@ public class ConversationService {
 
     /** 查询会话内权威 Run；租户和 Agent 必须来自已认证上下文及已验证路由。 */
     public RunRecord run(PrincipalRef principal, UUID agentId, UUID conversationId, UUID runId) {
-        Conversation conversation = get(principal, agentId, conversationId);
-        if (messageRepository.listByRun(principal.tenantId(), conversationId, runId).stream()
+        return runResolved(principal, get(principal, agentId, conversationId), runId);
+    }
+
+    /**
+     * 在原会话中解析实际运行身份，调用方仍须核验读或停止权限。
+     *
+     * @param principal 当前认证主体
+     * @param conversationId 原会话编号
+     * @param runId 会话消息关联的运行编号
+     * @return 仍保留该轮实际 Agent 的运行
+     */
+    public RunRecord runById(PrincipalRef principal, UUID conversationId, UUID runId) {
+        return runResolved(principal, getById(principal, conversationId), runId);
+    }
+
+    private RunRecord runResolved(PrincipalRef principal, Conversation conversation, UUID runId) {
+        if (messageRepository.listByRun(principal.tenantId(), conversation.id(), runId).stream()
                 .noneMatch(message -> message.role() == MessageRole.USER)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "运行不存在或不属于当前会话");
         }
-        var run = runRepository.findByTenantAndAgentAndId(principal.tenantId(), agentId, runId)
+        var run = findConversationRun(principal, conversation, runId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "运行不存在"));
-        if (clientProjectRuns != null
-                && conversationRepository.workspaceProtocol(principal.tenantId(), agentId, conversationId)
-                    == ClientProjectBinding.PROTOCOL) {
-            clientProjectRuns.verifyResource(principal, run);
-        } else if (importAccess != null) importAccess.run(principal, run);
+        verifyResolvedRun(principal, conversation, run);
         return run;
+    }
+
+    private void verifyResolvedRun(PrincipalRef principal, Conversation source, RunRecord run) {
+        if (run.agentId() == null) verifyProjectRunResource(principal, source, run);
+        else if (importAccess != null) importAccess.run(principal, run);
     }
 
     /**
@@ -560,16 +990,25 @@ public class ConversationService {
 
     /** 返回活动 Run，包含停止中及不可达执行句柄；查询不能自动重放或收口运行。 */
     public RunRecord activeRun(PrincipalRef principal, UUID agentId, UUID conversationId) {
-        get(principal, agentId, conversationId);
-        return messageRepository.activeRunCandidates(principal.tenantId(), conversationId).stream()
-                .map(id -> runRepository.findByTenantAndAgentAndId(principal.tenantId(), agentId, id))
+        return activeResolved(principal, get(principal, agentId, conversationId));
+    }
+
+    /**
+     * 核对会话级活动 Run，不受输入框中下一轮 Agent 的影响。
+     *
+     * @param principal 当前认证主体
+     * @param conversationId 原会话编号
+     * @return 活动运行，没有活动运行时为空
+     */
+    public RunRecord activeRunById(PrincipalRef principal, UUID conversationId) {
+        return activeResolved(principal, getById(principal, conversationId));
+    }
+
+    private RunRecord activeResolved(PrincipalRef principal, Conversation source) {
+        return messageRepository.activeRunCandidates(principal.tenantId(), source.id()).stream()
+                .map(id -> findConversationRun(principal, source, id))
                 .flatMap(java.util.Optional::stream).filter(run -> run.status().isActive())
-                .peek(run -> {
-                    int protocol = conversationRepository.workspaceProtocol(principal.tenantId(), agentId, conversationId);
-                    if (clientProjectRuns != null && protocol == ClientProjectBinding.PROTOCOL)
-                        clientProjectRuns.verifyResource(principal, run);
-                    else if (importAccess != null) importAccess.run(principal, run);
-                })
+                .peek(run -> verifyResolvedRun(principal, source, run))
                 .sorted(java.util.Comparator.comparing(RunRecord::startedAt).reversed()).findFirst().orElse(null);
     }
 
@@ -579,13 +1018,11 @@ public class ConversationService {
         for (ConversationMessage message : messages) {
             if (!principal.tenantId().equals(message.tenantId())) throw new IllegalArgumentException("消息租户不一致");
             if (message.runId() != null && !statuses.containsKey(message.runId())) {
-                runRepository.findByTenantAndAgentAndId(principal.tenantId(), agentId, message.runId())
+                runRepository.findByTenantAndId(principal.tenantId(), message.runId())
+                        .or(() -> agentId == null ? java.util.Optional.empty()
+                                : runRepository.findByTenantAndAgentAndId(principal.tenantId(), agentId, message.runId()))
                         .ifPresent(run -> {
-                            int protocol = conversationRepository.workspaceProtocol(principal.tenantId(), agentId,
-                                    message.conversationId());
-                            if (clientProjectRuns != null && protocol == ClientProjectBinding.PROTOCOL)
-                                clientProjectRuns.verifyResource(principal, run);
-                            else if (importAccess != null) importAccess.run(principal, run);
+                            if (importAccess != null) importAccess.run(principal, run);
                             statuses.put(run.id(), run.status());
                         });
             }
@@ -598,8 +1035,25 @@ public class ConversationService {
      * 执行句柄不可达时明确拒绝，避免把重启遗留或其他实例执行误报为停止成功。
      */
     public RunRecord cancel(PrincipalRef principal, UUID agentId, UUID conversationId, UUID runId) {
+        return cancelResolved(principal, conversationId, runId, () -> run(principal, agentId, conversationId, runId));
+    }
+
+    /**
+     * 停止原会话中实际发起的指定 Run，保留原发起主体和运行权限边界。
+     *
+     * @param principal 当前认证主体
+     * @param conversationId 原会话编号
+     * @param runId 本次停止目标
+     * @return 已接受停止的活动运行或已结束的运行
+     */
+    public RunRecord cancelById(PrincipalRef principal, UUID conversationId, UUID runId) {
+        return cancelResolved(principal, conversationId, runId, () -> runById(principal, conversationId, runId));
+    }
+
+    private RunRecord cancelResolved(PrincipalRef principal, UUID conversationId, UUID runId,
+            java.util.function.Supplier<RunRecord> findRun) {
         return executionService.controls().withRun(runId, () -> {
-            RunRecord current = run(principal, agentId, conversationId, runId);
+            RunRecord current = findRun.get();
             if (!current.principalId().equals(principal.principalId())) {
                 runPersistenceService.auditStop(principal, current, "DENIED", "仅允许本轮发起人停止");
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN, "仅允许本轮发起人停止");

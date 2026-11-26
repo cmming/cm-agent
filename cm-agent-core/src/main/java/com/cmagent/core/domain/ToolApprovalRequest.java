@@ -10,7 +10,7 @@ import java.util.UUID;
  *
  * @param id 审批请求公开标识
  * @param tenantId 可信认证上下文中的租户标识
- * @param agentId 当前 Agent 标识
+ * @param agentId 历史审批绑定的智能体；原生项目会话审批为空
  * @param scope 正式会话或独立 TEST Run 审批范围
  * @param conversationId 正式会话标识；运行级审批必须为空
  * @param runId 被暂停的 Run 标识
@@ -51,7 +51,9 @@ public record ToolApprovalRequest(
     public ToolApprovalRequest {
         Objects.requireNonNull(id, "id 不能为空");
         Objects.requireNonNull(tenantId, "tenantId 不能为空");
-        Objects.requireNonNull(agentId, "agentId 不能为空");
+        // 无智能体只允许会话审批；项目来源和发起主体由宿主持久化边界复核。
+        if (agentId == null && scope != ToolApprovalScope.CONVERSATION)
+            throw new IllegalArgumentException("无 Agent 审批必须绑定会话");
         Objects.requireNonNull(scope, "scope 不能为空");
         if (scope == ToolApprovalScope.CONVERSATION) {
             Objects.requireNonNull(conversationId, "会话审批的 conversationId 不能为空");

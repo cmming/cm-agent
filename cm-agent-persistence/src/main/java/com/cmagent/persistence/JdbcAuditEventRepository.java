@@ -2,12 +2,14 @@ package com.cmagent.persistence;
 
 import com.cmagent.core.audit.AuditEvent;
 import com.cmagent.core.audit.AuditPageRequest;
+import com.cmagent.core.audit.AuditQueryFilter;
 import com.cmagent.core.audit.AuditEventRepository;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.Timestamp;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -93,7 +95,7 @@ public class JdbcAuditEventRepository implements AuditEventRepository {
         if (limit <= 0) {
             throw new IllegalArgumentException("limit 必须大于 0");
         }
-        return query(tenantId, limit, null);
+        return query(tenantId, limit, null, AuditQueryFilter.EMPTY);
     }
 
     @Override
@@ -107,6 +109,12 @@ public class JdbcAuditEventRepository implements AuditEventRepository {
     }
 
     @Override
+    /** 声明 JDBC 实现支持在分页截断前执行多条件参数化筛选。 */
+    public boolean supportsFiltering() {
+        return true;
+    }
+
+    @Override
     /**
      * 使用“创建时间 + ID”复合游标查询租户审计事件。
      *
@@ -116,57 +124,98 @@ public class JdbcAuditEventRepository implements AuditEventRepository {
      */
     public List<AuditEvent> listByTenant(UUID tenantId, AuditPageRequest pageRequest) {
         Objects.requireNonNull(pageRequest, "pageRequest 不能为空");
-        return query(tenantId, pageRequest.limit(), pageRequest);
+        return query(tenantId, pageRequest.limit(), pageRequest, AuditQueryFilter.EMPTY);
+    }
+
+    @Override
+    /**
+     * 在租户隔离与复合游标基础上按状态、事件类型、主体、关键字及时间范围筛选审计事件。
+     *
+     * @param tenantId 租户标识
+     * @param pageRequest 游标位置和本页容量
+     * @param filter 可选筛选条件
+     * @return 当前页匹配的审计事件
+     */
+    public List<AuditEvent> listByTenant(UUID tenantId, AuditPageRequest pageRequest, AuditQueryFilter filter) {
+        Objects.requireNonNull(pageRequest, "pageRequest 不能为空");
+        return query(tenantId, pageRequest.limit(), pageRequest, filter == null ? AuditQueryFilter.EMPTY : filter);
     }
 
     /**
-     * 根据是否携带游标选择首屏或后续页 SQL，并始终附加租户条件。
+     * 根据筛选条件与游标组装参数化 SQL，并始终将 {@code tenant_id} 作为首个强制条件。
      *
      * @param tenantId 租户标识
      * @param limit 最大返回数量
      * @param pageRequest 可选的复合游标请求
+     * @param filter 已校验的审计筛选条件
      * @return 查询得到的审计事件
      */
-    private List<AuditEvent> query(UUID tenantId, int limit, AuditPageRequest pageRequest) {
+    private List<AuditEvent> query(UUID tenantId, int limit, AuditPageRequest pageRequest, AuditQueryFilter filter) {
         Objects.requireNonNull(tenantId, "tenantId 不能为空");
-        String sql = pageRequest == null || pageRequest.beforeCreatedAt() == null
-                ? """
-                        SELECT
-                            id,
-                            tenant_id,
-                            principal_id,
-                            event_type,
-                            resource_type,
-                            resource_id,
-                            status,
-                            message,
-                            created_at
-                        FROM audit_events
-                        WHERE tenant_id = :tenantId
-                        ORDER BY created_at DESC, id DESC
-                        LIMIT :limit
-                        """
-                : """
-                        SELECT
-                            id,
-                            tenant_id,
-                            principal_id,
-                            event_type,
-                            resource_type,
-                            resource_id,
-                            status,
-                            message,
-                            created_at
-                        FROM audit_events
-                        WHERE tenant_id = :tenantId
-                          AND (created_at < :beforeCreatedAt
-                               OR (created_at = :beforeCreatedAt AND id < :beforeId))
-                        ORDER BY created_at DESC, id DESC
-                        LIMIT :limit
-                        """;
-        JdbcClient.StatementSpec statement = jdbcClient.sql(sql)
+        StringBuilder sql = new StringBuilder("""
+                SELECT
+                    id,
+                    tenant_id,
+                    principal_id,
+                    event_type,
+                    resource_type,
+                    resource_id,
+                    status,
+                    message,
+                    created_at
+                FROM audit_events
+                WHERE tenant_id = :tenantId
+                """);
+        if (filter.status() != null) {
+            sql.append(" AND UPPER(status) = :status");
+        }
+        if (filter.eventType() != null) {
+            sql.append(" AND UPPER(event_type) = :eventType");
+        }
+        if (filter.principalId() != null) {
+            sql.append(" AND principal_id = :principalId");
+        }
+        if (filter.from() != null) {
+            sql.append(" AND created_at >= :fromTime");
+        }
+        if (filter.to() != null) {
+            sql.append(" AND created_at <= :toTime");
+        }
+        if (filter.query() != null) {
+            sql.append("""
+                     AND (LOWER(event_type) LIKE :queryPattern ESCAPE '!'
+                          OR LOWER(resource_type) LIKE :queryPattern ESCAPE '!'
+                          OR LOWER(resource_id) LIKE :queryPattern ESCAPE '!'
+                          OR LOWER(principal_id) LIKE :queryPattern ESCAPE '!'
+                          OR LOWER(message) LIKE :queryPattern ESCAPE '!')
+                    """);
+        }
+        if (pageRequest != null && pageRequest.beforeCreatedAt() != null) {
+            sql.append(" AND (created_at < :beforeCreatedAt OR (created_at = :beforeCreatedAt AND id < :beforeId))");
+        }
+        sql.append(" ORDER BY created_at DESC, id DESC LIMIT :limit");
+
+        JdbcClient.StatementSpec statement = jdbcClient.sql(sql.toString())
                 .param("tenantId", tenantId.toString())
                 .param("limit", limit);
+        if (filter.status() != null) {
+            statement = statement.param("status", filter.status().toUpperCase(Locale.ROOT));
+        }
+        if (filter.eventType() != null) {
+            statement = statement.param("eventType", filter.eventType().toUpperCase(Locale.ROOT));
+        }
+        if (filter.principalId() != null) {
+            statement = statement.param("principalId", filter.principalId());
+        }
+        if (filter.from() != null) {
+            statement = statement.param("fromTime", Timestamp.from(filter.from()));
+        }
+        if (filter.to() != null) {
+            statement = statement.param("toTime", Timestamp.from(filter.to()));
+        }
+        if (filter.query() != null) {
+            statement = statement.param("queryPattern", JdbcLikePattern.containsIgnoreCase(filter.query()));
+        }
         if (pageRequest != null && pageRequest.beforeCreatedAt() != null) {
             statement = statement
                     .param("beforeCreatedAt", Timestamp.from(pageRequest.beforeCreatedAt()))

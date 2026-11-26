@@ -526,7 +526,7 @@ public final class ClientProjectService {
                                     "CLIENT_PROJECT_OPERATION_NOT_FOUND", 404,
                                     "设备项目操作不存在或不可访问"));
             if (!operation.projectId().equals(project.id())
-                    || !operation.agentId().equals(binding.agentId())
+                    || !java.util.Objects.equals(operation.agentId(), binding.agentId())
                     || !operation.conversationId().equals(binding.conversationId())
                     || !operation.runId().equals(binding.runId())
                     || operation.state() != ClientProjectOperation.State.PROPOSED
@@ -719,8 +719,10 @@ public final class ClientProjectService {
         for (PlanChange change : changes) {
             String displayBefore = redact(change.before());
             String displayAfter = redact(change.after());
+            // 创建和删除缺少一侧正文，预览须保留空值语义并检查另一侧是否被脱敏。
             if (!Objects.equals(change.before(), change.after())
-                    && (displayBefore.contains("<已脱敏>") || displayAfter.contains("<已脱敏>")
+                    && ((displayBefore != null && displayBefore.contains("<已脱敏>"))
+                        || (displayAfter != null && displayAfter.contains("<已脱敏>"))
                         || Objects.equals(displayBefore, displayAfter))) {
                 exact = false;
             }
@@ -930,12 +932,17 @@ public final class ClientProjectService {
             String beforeSha = nullableText(value, "beforeSha256");
             String beforeIdentity = nullableText(value, "beforeIdentity");
             String afterSha = nullableText(value, "afterSha256");
-            if (beforeSha != null && !beforeSha.matches("[0-9a-f]{64}")
+            String before = nullableText(value, "before");
+            // 客户端用空摘要表示创建前目标不存在。仅在原正文和身份也缺失时接受，
+            // 并保留原始空串，确保服务端重算的计划摘要与已签名回执一致。
+            boolean create = "CREATE_FILE".equals(kind) || "CREATE_DIRECTORY".equals(kind);
+            boolean absentOriginal = create && "".equals(beforeSha) && before == null
+                    && (beforeIdentity == null || beforeIdentity.isEmpty());
+            if (beforeSha != null && !absentOriginal && !beforeSha.matches("[0-9a-f]{64}")
                     || afterSha != null && !afterSha.matches("[0-9a-f]{64}")
                     || beforeIdentity != null && beforeIdentity.length() > 128) {
                 throw new IllegalArgumentException("变更版本字段无效");
             }
-            String before = nullableText(value, "before");
             String after = nullableText(value, "after");
             String target = nullableText(value, "target");
             if (target != null) {
@@ -1215,9 +1222,9 @@ public final class ClientProjectService {
      * @param kind 变更动作
      * @param path 项目内路径
      * @param target 目标路径
-     * @param before 脱敏后的原正文
-     * @param after 脱敏后的新正文
-     * @param beforeSha256 原字节摘要
+     * @param before 脱敏后的原正文，无原正文时为空值
+     * @param after 脱敏后的新正文，无新正文时为空值
+     * @param beforeSha256 原字节摘要，客户端报告创建前不存在时保留空串
      * @param afterSha256 新字节摘要
      */
     public record PreviewChange(String kind, String path, String target, String before,
@@ -1243,6 +1250,16 @@ public final class ClientProjectService {
             long version, String digest, String displayDigest, boolean displayExact,
             Instant createdAt, Instant updatedAt) { }
 
+    /**
+     * @param kind 客户端报告的变更动作
+     * @param path 已验证的项目内相对路径
+     * @param target 移动动作的项目内目标路径
+     * @param beforeSha256 原字节摘要，创建前目标不存在时可为空串
+     * @param beforeIdentity 原目标的设备内对象身份
+     * @param afterSha256 新字节摘要
+     * @param before 原正文，缺少原内容时为空值
+     * @param after 新正文，缺少新内容时为空值
+     */
     private record PlanChange(String kind, String path, String target, String beforeSha256,
             String beforeIdentity, String afterSha256, String before, String after) { }
 

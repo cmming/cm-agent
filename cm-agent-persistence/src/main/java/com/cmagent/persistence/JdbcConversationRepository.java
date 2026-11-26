@@ -22,6 +22,31 @@ import java.util.UUID;
  * 列表使用 {@code updated_at + id} 复合游标，保证数据库排序与 Core 分页语义一致。</p>
  */
 public class JdbcConversationRepository implements ConversationRepository {
+    @Override
+    public Optional<Conversation> findProjectConversation(UUID tenantId, String ownerId,
+            com.cmagent.core.domain.ChatSourceKind sourceKind, UUID projectId, UUID conversationId) {
+        String binding = switch (sourceKind) {
+            case LOCAL_PROJECT -> "local_project_conversations";
+            case CLIENT_PROJECT -> "client_project_conversations";
+            case AGENT -> throw new IllegalArgumentException("项目查询不能使用 Agent 来源");
+        };
+        int protocol = sourceKind == com.cmagent.core.domain.ChatSourceKind.LOCAL_PROJECT ? 4 : 5;
+        // 双重见证与认证主体共同限定私有项目，来源列或绑定损坏均不能回退普通会话。
+        String owner = JdbcOwnerPredicate.equal(jdbcClient, "b.owner_id", ":owner");
+        String creator = JdbcOwnerPredicate.equal(jdbcClient, "c.created_by", ":owner");
+        return jdbcClient.sql("SELECT c.* FROM conversations c JOIN " + binding
+                        + " b ON b.tenant_id=c.tenant_id AND b.conversation_id=c.id AND b.project_id=c.project_id"
+                        + " WHERE c.tenant_id=:tenant AND c.id=:id AND c.project_id=:project AND c.deleted_at IS NULL"
+                        + " AND c.source_kind=:source AND c.workspace_protocol=:protocol AND c.agent_id IS NULL"
+                        + " AND b.agent_id IS NULL AND " + owner + " AND " + creator)
+                .param("tenant", tenantId.toString()).param("id", conversationId.toString())
+                .param("project", projectId.toString()).param("source", sourceKind.name())
+                .param("protocol", protocol).param("owner", ownerId)
+                .query((row, index) -> new Conversation(UUID.fromString(row.getString("id")),
+                        UUID.fromString(row.getString("tenant_id")), null, row.getString("title"),
+                        row.getString("created_by"), row.getTimestamp("created_at").toInstant(),
+                        row.getTimestamp("updated_at").toInstant(), sourceKind, projectId)).optional();
+    }
     /**
      * 已知项目来源不依赖可损坏的头字段；固定别名 c 仅供本仓储使用。
      * 不以绑定中的 owner/Agent 再缩小见证，否则这两个字段损坏也会使私有资料回退旧来源。
@@ -42,23 +67,30 @@ public class JdbcConversationRepository implements ConversationRepository {
             + " AND cpr.run_id=cr.id))))";
 
     @Override public boolean hasLocalProjectSource(UUID tenantId, UUID agentId, UUID conversationId) {
-        return jdbcClient.sql("SELECT COUNT(*) FROM conversations c WHERE c.tenant_id=:tenant AND c.agent_id=:agent AND c.id=:id AND "
-                + LOCAL_PROJECT_SOURCE).param("tenant", tenantId.toString()).param("agent", agentId.toString())
-                .param("id", conversationId.toString()).query(Long.class).single() != 0;
+        return hasProjectSource(tenantId, agentId, conversationId, LOCAL_PROJECT_SOURCE);
     }
     @Override public boolean hasClientProjectSource(UUID tenantId, UUID agentId, UUID conversationId) {
-        return jdbcClient.sql("SELECT COUNT(*) FROM conversations c WHERE c.tenant_id=:tenant"
-                + " AND c.agent_id=:agent AND c.id=:id AND " + CLIENT_PROJECT_SOURCE)
-                .param("tenant", tenantId.toString()).param("agent", agentId.toString())
-                .param("id", conversationId.toString()).query(Long.class).single() != 0;
+        return hasProjectSource(tenantId, agentId, conversationId, CLIENT_PROJECT_SOURCE);
+    }
+
+    /** 仅做内部来源分流；空 Agent 精确匹配空值，不是忽略身份或项目授权。 */
+    private boolean hasProjectSource(UUID tenantId, UUID agentId, UUID conversationId, String witness) {
+        var query = jdbcClient.sql("SELECT COUNT(*) FROM conversations c WHERE c.tenant_id=:tenant AND c.id=:id AND "
+                + (agentId == null ? "c.agent_id IS NULL" : "c.agent_id=:agent") + " AND " + witness)
+                .param("tenant", tenantId.toString()).param("id", conversationId.toString());
+        if (agentId != null) query = query.param("agent", agentId.toString());
+        return query.query(Long.class).single() != 0;
     }
     @Override public boolean supportsWorkspaceProtocol() { return true; }
 
     /** 直接读取原会话列，不从可能丢失的绑定行推断；缺失和非法协议都不能降为0。 */
     @Override public int workspaceProtocol(UUID tenantId, UUID agentId, UUID conversationId) {
-        int protocol = jdbcClient.sql("SELECT workspace_protocol FROM conversations WHERE tenant_id=:tenant AND agent_id=:agent AND id=:id")
-                .param("tenant", tenantId.toString()).param("agent", agentId.toString()).param("id", conversationId.toString())
-                .query(Integer.class).optional().orElseThrow(() -> new NoSuchElementException("会话不存在"));
+        // 调用方传入的空 Agent 只能匹配原生会话，不能跨到历史 Agent 会话。
+        var query = jdbcClient.sql("SELECT workspace_protocol FROM conversations WHERE tenant_id=:tenant AND id=:id AND deleted_at IS NULL AND "
+                + (agentId == null ? "agent_id IS NULL" : "agent_id=:agent"))
+                .param("tenant", tenantId.toString()).param("id", conversationId.toString());
+        if (agentId != null) query = query.param("agent", agentId.toString());
+        int protocol = query.query(Integer.class).optional().orElseThrow(() -> new NoSuchElementException("会话不存在"));
         // 项目协议4先由读取闸门明确拒绝；不能把已登记的新来源当未知数据绕回旧来源。
         if (protocol != 0 && protocol != 3
                 && protocol != com.cmagent.core.domain.LocalProjectBinding.PROTOCOL
@@ -70,7 +102,7 @@ public class JdbcConversationRepository implements ConversationRepository {
     /** 只更新来源头；空会话、版本及控制锁由宿主验证，不能通过此方法重置历史内容来改绑。 */
     @Override public void updateWorkspaceProtocol(UUID tenantId, UUID agentId, UUID conversationId, int protocol) {
         requireProtocol(protocol);
-        int updated = jdbcClient.sql("UPDATE conversations SET workspace_protocol=:protocol WHERE tenant_id=:tenant AND agent_id=:agent AND id=:id")
+        int updated = jdbcClient.sql("UPDATE conversations SET workspace_protocol=:protocol WHERE tenant_id=:tenant AND agent_id=:agent AND id=:id AND deleted_at IS NULL")
                 .param("protocol", protocol).param("tenant", tenantId.toString()).param("agent", agentId.toString())
                 .param("id", conversationId.toString()).update();
         // MySQL连接可按实际变更数返回0；重复写相同见证合法，但不存在不能被当作更新成功。
@@ -81,13 +113,78 @@ public class JdbcConversationRepository implements ConversationRepository {
     /** owner条件在游标和LIMIT前执行；原三态仍保留原租户权限，不扩大为全部会话私有。
      * 项目及已知派生资源仅由项目专页和项目闸门读取，来源头损坏也不能进入旧列表。 */
     @Override public List<Conversation> listVisible(UUID tenantId, UUID agentId, String principalId, ConversationPageRequest page) {
+        return listIndependent(tenantId, Objects.requireNonNull(agentId), principalId, page);
+    }
+
+    /** 汇总各 Agent 的独立会话，沿用项目见证和导入 owner 的前置过滤。 */
+    @Override public List<Conversation> listStandalone(UUID tenantId, String principalId, ConversationPageRequest page) {
+        return listIndependent(tenantId, null, principalId, page);
+    }
+
+    /** 在可见独立会话范围内按标题与消息正文检索，始终叠加租户隔离、软删除排除及导入主体隔离。 */
+    @Override
+    public List<Conversation> searchStandalone(UUID tenantId, String principalId, String query, int limit) {
+        Objects.requireNonNull(tenantId, "tenantId 不能为空");
+        Objects.requireNonNull(principalId, "principalId 不能为空");
+        if (query == null || query.isBlank() || query.trim().length() > 200) {
+            throw new IllegalArgumentException("搜索关键词长度必须为 1 到 200");
+        }
+        if (limit < 1 || limit > 100) {
+            throw new IllegalArgumentException("limit 必须在 1 到 100 之间");
+        }
+        String owner = JdbcOwnerPredicate.equal(jdbcClient, "b.principal_id", ":principal");
+        String creator = JdbcOwnerPredicate.equal(jdbcClient, "c.created_by", ":principal");
+        String pattern = JdbcLikePattern.containsIgnoreCase(query.trim());
+        return jdbcClient.sql("""
+                SELECT c.id,c.tenant_id,c.agent_id,c.title,c.created_by,c.created_at,c.updated_at,c.source_kind,c.project_id FROM conversations c
+                WHERE c.tenant_id=:tenant AND c.deleted_at IS NULL AND c.agent_id IS NOT NULL AND c.workspace_protocol NOT IN (4,5)
+                """ + " AND (c.workspace_protocol=0 OR " + creator + ") "
+                + """
+                AND NOT EXISTS (SELECT 1 FROM conversation_workspace_bindings b WHERE b.tenant_id=c.tenant_id
+                  AND b.agent_id=c.agent_id AND b.resource_id=c.id AND b.selection_mode='IMPORTED'
+                  AND NOT (
+                """ + owner + " AND " + creator + "))"
+                + " AND NOT EXISTS (SELECT 1 FROM messages m JOIN runs r ON r.tenant_id=m.tenant_id AND r.id=m.run_id"
+                + " WHERE m.tenant_id=c.tenant_id AND m.conversation_id=c.id AND r.workspace_protocol=3 AND NOT ("
+                + JdbcOwnerPredicate.equal(jdbcClient, "r.principal_id", ":principal") + " AND " + creator + "))"
+                + " AND NOT " + LOCAL_PROJECT_SOURCE + " AND NOT " + CLIENT_PROJECT_SOURCE
+                + " AND (LOWER(c.title) LIKE :pattern ESCAPE '!'"
+                + " OR EXISTS (SELECT 1 FROM messages sm WHERE sm.tenant_id=c.tenant_id AND sm.conversation_id=c.id"
+                + " AND LOWER(sm.content_blocks_json) LIKE :pattern ESCAPE '!'))"
+                + " ORDER BY c.updated_at DESC,c.id DESC LIMIT :limit")
+                .param("tenant", tenantId.toString())
+                .param("principal", principalId)
+                .param("pattern", pattern)
+                .param("limit", limit)
+                .query(this::mapConversation)
+                .list();
+    }
+
+    /** 标记会话软删除时间，保留历史 Run、消息与审批的外键完整性。 */
+    @Override
+    public boolean softDelete(UUID tenantId, UUID conversationId, Instant deletedAt) {
+        Objects.requireNonNull(tenantId, "tenantId 不能为空");
+        Objects.requireNonNull(conversationId, "conversationId 不能为空");
+        Objects.requireNonNull(deletedAt, "deletedAt 不能为空");
+        return jdbcClient.sql("""
+                        UPDATE conversations
+                        SET deleted_at = :deletedAt
+                        WHERE tenant_id = :tenantId AND id = :conversationId AND deleted_at IS NULL
+                        """)
+                .param("deletedAt", Timestamp.from(deletedAt))
+                .param("tenantId", tenantId.toString())
+                .param("conversationId", conversationId.toString())
+                .update() == 1;
+    }
+
+    private List<Conversation> listIndependent(UUID tenantId, UUID agentId, String principalId, ConversationPageRequest page) {
         String owner = JdbcOwnerPredicate.equal(jdbcClient, "b.principal_id", ":principal");
         String creator = JdbcOwnerPredicate.equal(jdbcClient, "c.created_by", ":principal");
         var query = jdbcClient.sql("""
-                SELECT c.id,c.tenant_id,c.agent_id,c.title,c.created_by,c.created_at,c.updated_at FROM conversations c
-                WHERE c.tenant_id=:tenant AND c.agent_id=:agent AND c.workspace_protocol NOT IN (4,5)
-                AND (c.workspace_protocol=0 OR
-                """ + creator + ") "
+                SELECT c.id,c.tenant_id,c.agent_id,c.title,c.created_by,c.created_at,c.updated_at,c.source_kind,c.project_id FROM conversations c
+                WHERE c.tenant_id=:tenant AND c.deleted_at IS NULL AND c.agent_id IS NOT NULL AND c.workspace_protocol NOT IN (4,5)
+                """ + (agentId == null ? "" : " AND c.agent_id=:agent")
+                + " AND (c.workspace_protocol=0 OR " + creator + ") "
                 + """
                 AND NOT EXISTS (SELECT 1 FROM conversation_workspace_bindings b WHERE b.tenant_id=c.tenant_id
                   AND b.agent_id=c.agent_id AND b.resource_id=c.id AND b.selection_mode='IMPORTED'
@@ -99,13 +196,14 @@ public class JdbcConversationRepository implements ConversationRepository {
                 + " AND NOT " + LOCAL_PROJECT_SOURCE + " AND NOT " + CLIENT_PROJECT_SOURCE
                 + (page.beforeUpdatedAt() == null ? "" : " AND (c.updated_at<:before OR (c.updated_at=:before AND c.id<:beforeId))")
                 + " ORDER BY c.updated_at DESC,c.id DESC LIMIT :limit")
-                .param("tenant", tenantId.toString()).param("agent", agentId.toString()).param("principal", principalId).param("limit", page.limit());
+                .param("tenant", tenantId.toString()).param("principal", principalId).param("limit", page.limit());
+        if (agentId != null) query = query.param("agent", agentId.toString());
         if (page.beforeUpdatedAt() != null) query = query.param("before", Timestamp.from(page.beforeUpdatedAt())).param("beforeId", page.beforeId().toString());
         return query.query(this::mapConversation).list();
     }
     /** 同一事务内持有数据库行锁，跨实例也不能在首发创建 Run 的同时修改目录。 */
     @Override public Optional<Conversation> lock(UUID tenantId, UUID agentId, UUID conversationId) {
-        return jdbcClient.sql("SELECT * FROM conversations WHERE tenant_id=:tenant AND agent_id=:agent AND id=:id FOR UPDATE")
+        return jdbcClient.sql("SELECT * FROM conversations WHERE tenant_id=:tenant AND agent_id=:agent AND id=:id AND deleted_at IS NULL FOR UPDATE")
                 .param("tenant",tenantId.toString()).param("agent",agentId.toString()).param("id",conversationId.toString())
                 .query(this::mapConversation).optional();
     }
@@ -113,10 +211,18 @@ public class JdbcConversationRepository implements ConversationRepository {
     @Override
     public Optional<Conversation> findByRun(UUID tenantId,UUID runId) {
         return jdbcClient.sql("""
-            SELECT DISTINCT c.id,c.tenant_id,c.agent_id,c.title,c.created_by,c.created_at,c.updated_at
+            SELECT DISTINCT c.id,c.tenant_id,c.agent_id,c.title,c.created_by,c.created_at,c.updated_at,c.source_kind,c.project_id
             FROM conversations c JOIN messages m ON m.conversation_id=c.id AND m.tenant_id=c.tenant_id
             WHERE c.tenant_id=:tenant AND m.run_id=:run
             """).param("tenant",tenantId.toString()).param("run",runId.toString()).query(this::mapConversation).optional();
+    }
+
+    /** 只用于定位原始归属，后续由服务层复核资料、项目与主体的可见性。 */
+    @Override
+    public Optional<Conversation> findByTenantAndId(UUID tenantId, UUID conversationId) {
+        return jdbcClient.sql("SELECT * FROM conversations WHERE tenant_id=:tenant AND id=:id AND deleted_at IS NULL")
+                .param("tenant", tenantId.toString()).param("id", conversationId.toString())
+                .query(this::mapConversation).optional();
     }
     private final JdbcClient jdbcClient;
 
@@ -141,16 +247,25 @@ public class JdbcConversationRepository implements ConversationRepository {
     @Override public Conversation saveWithWorkspaceProtocol(UUID tenantId, Conversation conversation, int protocol) {
         requireTenant(tenantId, conversation.tenantId());
         requireProtocol(protocol);
+        // 项目来源必须在首条 INSERT 同时写入协议，防止半成品会话被误当成旧来源。
+        int expectedProtocol = switch (conversation.sourceKind()) {
+            case AGENT -> protocol;
+            case LOCAL_PROJECT -> 4;
+            case CLIENT_PROJECT -> 5;
+        };
+        if (protocol != expectedProtocol) throw new IllegalArgumentException("会话来源与协议不匹配");
         jdbcClient.sql("""
                         INSERT INTO conversations (
-                            id, tenant_id, agent_id, title, created_by, created_at, updated_at, workspace_protocol
+                            id, tenant_id, agent_id, title, created_by, created_at, updated_at, workspace_protocol, source_kind, project_id
                         ) VALUES (
-                            :id, :tenantId, :agentId, :title, :createdBy, :createdAt, :updatedAt, :protocol
+                            :id, :tenantId, :agentId, :title, :createdBy, :createdAt, :updatedAt, :protocol, :sourceKind, :projectId
                         )
                         """)
                 .param("id", conversation.id().toString())
                 .param("tenantId", tenantId.toString())
-                .param("agentId", conversation.agentId().toString())
+                .param("agentId", conversation.agentId() == null ? null : conversation.agentId().toString())
+                .param("sourceKind", conversation.sourceKind().name())
+                .param("projectId", conversation.projectId() == null ? null : conversation.projectId().toString())
                 .param("title", conversation.title())
                 .param("createdBy", conversation.createdBy())
                 .param("createdAt", Timestamp.from(conversation.createdAt()))
@@ -167,9 +282,9 @@ public class JdbcConversationRepository implements ConversationRepository {
     public Optional<Conversation> findByTenantAndAgentAndId(
             UUID tenantId, UUID agentId, UUID conversationId) {
         return jdbcClient.sql("""
-                        SELECT id, tenant_id, agent_id, title, created_by, created_at, updated_at
+                        SELECT id, tenant_id, agent_id, title, created_by, created_at, updated_at, source_kind, project_id
                         FROM conversations
-                        WHERE tenant_id = :tenantId AND agent_id = :agentId AND id = :conversationId
+                        WHERE tenant_id = :tenantId AND agent_id = :agentId AND id = :conversationId AND deleted_at IS NULL
                         """)
                 .param("tenantId", tenantId.toString())
                 .param("agentId", agentId.toString())
@@ -189,9 +304,9 @@ public class JdbcConversationRepository implements ConversationRepository {
         Objects.requireNonNull(pageRequest, "pageRequest 不能为空");
         if (pageRequest.beforeUpdatedAt() == null) {
             return jdbcClient.sql("""
-                            SELECT id, tenant_id, agent_id, title, created_by, created_at, updated_at
+                            SELECT id, tenant_id, agent_id, title, created_by, created_at, updated_at, source_kind, project_id
                             FROM conversations
-                            WHERE tenant_id = :tenantId AND agent_id = :agentId
+                            WHERE tenant_id = :tenantId AND agent_id = :agentId AND deleted_at IS NULL
                             ORDER BY updated_at DESC, id DESC
                             LIMIT :limit
                             """)
@@ -202,9 +317,9 @@ public class JdbcConversationRepository implements ConversationRepository {
                     .list();
         }
         return jdbcClient.sql("""
-                        SELECT id, tenant_id, agent_id, title, created_by, created_at, updated_at
+                        SELECT id, tenant_id, agent_id, title, created_by, created_at, updated_at, source_kind, project_id
                         FROM conversations
-                        WHERE tenant_id = :tenantId AND agent_id = :agentId
+                        WHERE tenant_id = :tenantId AND agent_id = :agentId AND deleted_at IS NULL
                           AND (updated_at < :beforeUpdatedAt
                                OR (updated_at = :beforeUpdatedAt AND id < :beforeId))
                         ORDER BY updated_at DESC, id DESC
@@ -223,13 +338,13 @@ public class JdbcConversationRepository implements ConversationRepository {
     /**
      * 更新标题和最后活动时间，并重新读取持久化结果。
      *
-     * <p>更新条件始终包含可信租户；影响行数不是一时拒绝访问，说明会话已不存在或不属于当前租户。</p>
+     * <p>更新条件始终包含可信租户和未删除条件；影响行数不是一时拒绝访问，说明会话已不存在、已删除或不属于当前租户。</p>
      */
     public Conversation touch(UUID tenantId, UUID conversationId, String title, Instant updatedAt) {
         int updated = jdbcClient.sql("""
                         UPDATE conversations
                         SET title = :title, updated_at = :updatedAt
-                        WHERE tenant_id = :tenantId AND id = :conversationId
+                        WHERE tenant_id = :tenantId AND id = :conversationId AND deleted_at IS NULL
                         """)
                 .param("title", title)
                 .param("updatedAt", Timestamp.from(updatedAt))
@@ -240,9 +355,9 @@ public class JdbcConversationRepository implements ConversationRepository {
             throw new NoSuchElementException("会话不存在");
         }
         return jdbcClient.sql("""
-                        SELECT id, tenant_id, agent_id, title, created_by, created_at, updated_at
+                        SELECT id, tenant_id, agent_id, title, created_by, created_at, updated_at, source_kind, project_id
                         FROM conversations
-                        WHERE tenant_id = :tenantId AND id = :conversationId
+                        WHERE tenant_id = :tenantId AND id = :conversationId AND deleted_at IS NULL
                         """)
                 .param("tenantId", tenantId.toString())
                 .param("conversationId", conversationId.toString())
@@ -254,12 +369,16 @@ public class JdbcConversationRepository implements ConversationRepository {
         return new Conversation(
                 UUID.fromString(resultSet.getString("id")),
                 UUID.fromString(resultSet.getString("tenant_id")),
-                UUID.fromString(resultSet.getString("agent_id")),
+                uuidOrNull(resultSet.getString("agent_id")),
                 resultSet.getString("title"),
                 resultSet.getString("created_by"),
                 resultSet.getTimestamp("created_at").toInstant(),
-                resultSet.getTimestamp("updated_at").toInstant());
+                resultSet.getTimestamp("updated_at").toInstant(),
+                com.cmagent.core.domain.ChatSourceKind.valueOf(resultSet.getString("source_kind")),
+                uuidOrNull(resultSet.getString("project_id")));
     }
+
+    private static UUID uuidOrNull(String value) { return value == null ? null : UUID.fromString(value); }
 
     private static void requireTenant(UUID expected, UUID actual) {
         if (!Objects.requireNonNull(expected, "tenantId 不能为空").equals(actual)) {
@@ -268,6 +387,6 @@ public class JdbcConversationRepository implements ConversationRepository {
     }
 
     private static void requireProtocol(int protocol) {
-        if (protocol != 0 && protocol != 3) throw new IllegalArgumentException("会话工作区协议不合法");
+        if (protocol != 0 && protocol != 3 && protocol != 4 && protocol != 5) throw new IllegalArgumentException("会话工作区协议不合法");
     }
 }

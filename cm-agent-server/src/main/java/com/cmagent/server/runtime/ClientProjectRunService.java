@@ -10,6 +10,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -89,6 +90,11 @@ public final class ClientProjectRunService {
 
     /** 在短事务外验证会话来源；返回带当前 Run 的固定绑定。 */
     ClientProjectBinding preflight(PrincipalRef principal, Conversation conversation, UUID runId) {
+        return preflight(principal, conversation, conversation.agentId(), runId);
+    }
+
+    /** 原设备、目录和权限仍由经过复核的会话绑定决定，所选 Agent 仅写入本轮绑定。 */
+    ClientProjectBinding preflight(PrincipalRef principal, Conversation conversation, UUID selectedAgentId, UUID runId) {
         var binding = bindings.conversation(principal.tenantId(), principal.principalId(),
                 conversation.id()).orElse(null);
         if (binding == null) {
@@ -107,7 +113,11 @@ public final class ClientProjectRunService {
         }
         authorize(principal, "project:read", project.id());
         authorize(principal, "agent:run", conversation.id());
-        if (!binding.agentId().equals(conversation.agentId())
+        if (!principal.tenantId().equals(conversation.tenantId())
+                || !principal.principalId().equals(conversation.createdBy())
+                || !java.util.Objects.equals(binding.agentId(), conversation.agentId())
+                || binding.agentId() == null && (conversation.sourceKind() != ChatSourceKind.CLIENT_PROJECT
+                    || !binding.projectId().equals(conversation.projectId()))
                 || !binding.deviceId().equals(project.deviceId())
                 || !binding.clientRootId().equals(project.clientRootId())
                 || !binding.rootIdentity().equals(project.rootIdentity())) {
@@ -115,7 +125,7 @@ public final class ClientProjectRunService {
                     "设备项目会话来源已变化，请新建会话");
         }
         return new ClientProjectBinding(binding.tenantId(), binding.ownerId(), binding.projectId(),
-                binding.agentId(), binding.conversationId(), runId, binding.deviceId(),
+                selectedAgentId, binding.conversationId(), runId, binding.deviceId(),
                 binding.clientRootId(), binding.rootIdentity(), binding.projectVersion(), clock.instant());
     }
 
@@ -139,7 +149,9 @@ public final class ClientProjectRunService {
         var project = projects.find(principal.tenantId(), principal.principalId(), binding.projectId())
                 .orElseThrow(() -> reject(principal, binding.projectId(), "CLIENT_PROJECT_NOT_FOUND", 404,
                         "设备项目不存在或不可访问"));
-        if (!binding.agentId().equals(conversation.agentId()) || binding.runId() != null
+        if (!java.util.Objects.equals(binding.agentId(), conversation.agentId()) || binding.runId() != null
+                || binding.agentId() == null && (conversation.sourceKind() != ChatSourceKind.CLIENT_PROJECT
+                    || !binding.projectId().equals(conversation.projectId()))
                 || !binding.conversationId().equals(conversation.id())
                 || !project.deviceId().equals(binding.deviceId())
                 || !project.clientRootId().equals(binding.clientRootId())
@@ -166,8 +178,17 @@ public final class ClientProjectRunService {
 
     /** 与Run及用户消息同一短事务保存协议5见证。 */
     void save(ClientProjectBinding binding) {
+        save(binding, false);
+    }
+
+    /** 事务内同时写入实际 Agent、设备项目见证和首代设备执行归属。 */
+    void saveSelectedAgent(ClientProjectBinding binding) {
+        save(binding, true);
+    }
+
+    private void save(ClientProjectBinding binding, boolean selectedAgent) {
         if (!TransactionSynchronizationManager.isActualTransactionActive()
-                || !bindings.insertRun(binding)) {
+                || !(selectedAgent ? bindings.insertSelectedAgentRun(binding) : bindings.insertRun(binding))) {
             throw new IllegalStateException("设备项目Run来源无法原子保存");
         }
         snapshots.initialize(new PrincipalRef(binding.tenantId(), binding.ownerId(),
@@ -214,7 +235,10 @@ public final class ClientProjectRunService {
             throw reject(principal, run.id(), "CLIENT_PROJECT_BINDING_CONFLICT", 409,
                     "设备项目Run来源已变化");
         }
-        if (!binding.agentId().equals(run.agentId())
+        if (!principal.tenantId().equals(run.tenantId())
+                || !java.util.Objects.equals(binding.agentId(), run.agentId())
+                || binding.agentId() == null && (run.sourceKind() != ChatSourceKind.CLIENT_PROJECT
+                    || !binding.projectId().equals(run.projectId()))
                 || !binding.conversationId().equals(conversationId)
                 || !binding.ownerId().equals(run.principalId())) {
             throw reject(principal, run.id(), "CLIENT_PROJECT_BINDING_CONFLICT", 409,
@@ -223,7 +247,8 @@ public final class ClientProjectRunService {
         var source = bindings.conversation(principal.tenantId(), principal.principalId(),
                 conversationId).orElseThrow(() -> reject(principal, conversationId,
                         "CLIENT_PROJECT_BINDING_MISSING", 409, "设备项目会话来源绑定缺失"));
-        if (!sameOrigin(source, binding)) {
+        if (!sameOrigin(source, binding) || !java.util.Objects.equals(source.agentId(), binding.agentId())
+                && selectedOrigin(principal, run, conversationId).isEmpty()) {
             throw reject(principal, run.id(), "CLIENT_PROJECT_BINDING_CONFLICT", 409,
                     "设备项目Run与会话来源不一致");
         }
@@ -232,6 +257,10 @@ public final class ClientProjectRunService {
                     "已配对设备项目只允许副作用前确认模式");
         }
         var allowed = catalog.select(principal.tenantId(), authorized);
+        if (run.agentId() == null && allowed.isEmpty()) {
+            throw reject(principal, run.id(), "PROJECT_CHAT_TOOLS_UNAVAILABLE", 409,
+                    "设备项目工具不可用，请联系项目管理员检查固定工具目录");
+        }
         snapshots.initialize(principal, binding);
         return new ProjectRuntimeContext(binding,
                 allowed.stream().map(ToolDefinition::id).collect(java.util.stream.Collectors.toSet()),
@@ -242,7 +271,11 @@ public final class ClientProjectRunService {
     boolean allows(PrincipalRef principal, RunRecord run, UUID toolId) {
         var binding = bindings.run(principal.tenantId(), principal.principalId(), run.id())
                 .orElse(null);
-        if (binding == null || !binding.agentId().equals(run.agentId())
+        if (binding == null || !principal.tenantId().equals(run.tenantId())
+                || !principal.principalId().equals(run.principalId())
+                || !java.util.Objects.equals(binding.agentId(), run.agentId())
+                || binding.agentId() == null && (run.sourceKind() != ChatSourceKind.CLIENT_PROJECT
+                    || !binding.projectId().equals(run.projectId()))
                 || !ClientProjectToolCatalog.managed(principal.tenantId(), toolId)) return false;
         return projects.find(principal.tenantId(), principal.principalId(), binding.projectId())
                 .filter(project -> project.state() == ClientProject.State.ACTIVE
@@ -276,12 +309,19 @@ public final class ClientProjectRunService {
         var binding = bindings.run(principal.tenantId(), principal.principalId(), run.id())
                 .orElseThrow(() -> reject(principal, run.id(), "CLIENT_PROJECT_BINDING_MISSING",
                         409, "设备项目Run来源绑定缺失"));
-        if (!binding.agentId().equals(run.agentId()) || !run.id().equals(binding.runId())) {
+        if (!java.util.Objects.equals(binding.agentId(), run.agentId()) || !run.id().equals(binding.runId())
+                || binding.agentId() == null && (run.sourceKind() != ChatSourceKind.CLIENT_PROJECT
+                    || !binding.projectId().equals(run.projectId()))) {
             throw reject(principal, run.id(), "CLIENT_PROJECT_BINDING_CONFLICT", 409,
                     "设备项目Run来源不一致");
         }
-        var conversation = conversations.findByTenantAndAgentAndId(principal.tenantId(), run.agentId(),
-                binding.conversationId()).orElseThrow(() -> reject(principal, run.id(),
+        // 按轮选择 Agent 时以 Run 的持久消息关联找到原会话，继续核对原设备、目录和 owner。
+        var conversation = (binding.agentId() == null
+                ? conversations.findProjectConversation(principal.tenantId(), principal.principalId(),
+                    ChatSourceKind.CLIENT_PROJECT, binding.projectId(), binding.conversationId())
+                : conversations.findByTenantAndAgentAndId(principal.tenantId(), run.agentId(), binding.conversationId())
+                        .or(() -> selectedOrigin(principal, run, binding.conversationId())))
+                .orElseThrow(() -> reject(principal, run.id(),
                         "CLIENT_PROJECT_BINDING_MISSING", 409, "设备项目Run原会话缺失"));
         verifyConversation(principal, conversation);
         var source = bindings.conversation(principal.tenantId(), principal.principalId(), conversation.id())
@@ -301,7 +341,17 @@ public final class ClientProjectRunService {
                 projectId, page);
     }
 
-    Conversation conversation(PrincipalRef principal, UUID projectId, UUID conversationId) {
+    /**
+     * 读取已登记设备项目中的历史会话。
+     *
+     * <p>项目和会话均按认证主体的租户及所有者过滤，不能使用路由项目标识替换来源见证。</p>
+     *
+     * @param principal 已认证主体
+     * @param projectId 路由中的项目标识
+     * @param conversationId 路由中的会话标识
+     * @return 与固定项目来源一致的会话
+     */
+    public Conversation conversation(PrincipalRef principal, UUID projectId, UUID conversationId) {
         requireProject(principal, projectId, "project:read");
         var binding = bindings.conversation(principal.tenantId(), principal.principalId(),
                 conversationId).orElse(null);
@@ -309,8 +359,11 @@ public final class ClientProjectRunService {
             throw reject(principal, conversationId, "CLIENT_PROJECT_CONVERSATION_NOT_FOUND",
                     404, "设备项目会话不存在或不可访问");
         }
-        return conversations.findByTenantAndAgentAndId(principal.tenantId(), binding.agentId(),
-                conversationId).orElseThrow(() -> reject(principal, conversationId,
+        var found = binding.agentId() == null
+                ? conversations.findProjectConversation(principal.tenantId(), principal.principalId(),
+                        ChatSourceKind.CLIENT_PROJECT, projectId, conversationId)
+                : conversations.findByTenantAndAgentAndId(principal.tenantId(), binding.agentId(), conversationId);
+        return found.orElseThrow(() -> reject(principal, conversationId,
                         "CLIENT_PROJECT_CONVERSATION_NOT_FOUND", 404,
                         "设备项目会话不存在或不可访问"));
     }
@@ -334,7 +387,7 @@ public final class ClientProjectRunService {
                     principal.principalId(), requestId).orElse(null);
             if (existing != null) {
                 if (!existing.projectId().equals(projectId)
-                        || !existing.agentId().equals(agentId)) {
+                        || !java.util.Objects.equals(existing.agentId(), agentId)) {
                     throw reject(principal, requestId, "CLIENT_PROJECT_REQUEST_CONFLICT",
                             409, "同一请求编号已用于其他设备项目会话");
                 }
@@ -355,6 +408,46 @@ public final class ClientProjectRunService {
             if (!bindings.insertConversation(binding)) {
                 throw new IllegalStateException("设备项目会话绑定冲突");
             }
+            audit(principal, projectId, "CLIENT_PROJECT_CONVERSATION_CREATE", "SUCCEEDED");
+            return conversation;
+        });
+    }
+
+    /**
+     * 创建原生设备项目会话，幂等标识不用于授予工具或替换已登记设备根。
+     * @param principal 已认证主体
+     * @param projectId 归属于当前主体的设备项目
+     * @param requestId 同一次创建操作的幂等标识
+     * @return 固定设备项目来源的会话
+     */
+    public Conversation createProjectChat(PrincipalRef principal, UUID projectId, UUID requestId) {
+        Objects.requireNonNull(requestId, "请求编号不能为空");
+        ClientProject source = requireProject(principal, projectId, "project:read");
+        authorize(principal, "agent:run", projectId);
+        UUID conversationId = UUID.nameUUIDFromBytes(("cm-agent/client-project-chat/v1/" + principal.tenantId()
+                + "/" + principal.principalId() + "/" + projectId + "/" + requestId)
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        // 复用受控目录的安装权限和审计，无需登记任何 Agent 或 grant。
+        if (source.state() == ClientProject.State.ACTIVE && !catalog.hasProjectReadTool(principal.tenantId())) {
+            catalog.install(principal);
+        }
+        return transaction.execute(status -> {
+            var project = projects.lock(principal.tenantId(), principal.principalId(), projectId)
+                    .orElseThrow(() -> reject(principal, projectId, "CLIENT_PROJECT_NOT_FOUND", 404, "设备项目不存在或不可访问"));
+            if (project.state() != ClientProject.State.ACTIVE || !project.deviceId().equals(source.deviceId())
+                    || !project.clientRootId().equals(source.clientRootId()) || !project.rootIdentity().equals(source.rootIdentity()))
+                throw reject(principal, projectId, "CLIENT_PROJECT_BINDING_CONFLICT", 409, "设备项目来源已变化，请刷新后重试");
+            var existing = conversations.findProjectConversation(principal.tenantId(), principal.principalId(),
+                    ChatSourceKind.CLIENT_PROJECT, projectId, conversationId);
+            if (existing.isPresent()) return existing.get();
+            Instant now = clock.instant();
+            var conversation = new Conversation(conversationId, principal.tenantId(), null, Conversation.DEFAULT_TITLE,
+                    principal.principalId(), now, now, ChatSourceKind.CLIENT_PROJECT, projectId);
+            // 首次记录与设备根身份必须共享事务，不能先发布无来源见证的会话。
+            conversations.saveWithWorkspaceProtocol(principal.tenantId(), conversation, ClientProjectBinding.PROTOCOL);
+            var binding = new ClientProjectBinding(principal.tenantId(), principal.principalId(), projectId, null,
+                    conversationId, null, project.deviceId(), project.clientRootId(), project.rootIdentity(), project.version(), now);
+            if (!bindings.insertConversation(binding)) throw new IllegalStateException("设备项目会话绑定冲突");
             audit(principal, projectId, "CLIENT_PROJECT_CONVERSATION_CREATE", "SUCCEEDED");
             return conversation;
         });
@@ -417,11 +510,21 @@ public final class ClientProjectRunService {
     }
 
     private static boolean sameOrigin(ClientProjectBinding first, ClientProjectBinding second) {
-        return first.projectId().equals(second.projectId())
-                && first.agentId().equals(second.agentId())
+        return first.tenantId().equals(second.tenantId())
+                && first.ownerId().equals(second.ownerId())
+                && first.conversationId().equals(second.conversationId())
+                && first.projectId().equals(second.projectId())
                 && first.deviceId().equals(second.deviceId())
                 && first.clientRootId().equals(second.clientRootId())
                 && first.rootIdentity().equals(second.rootIdentity())
                 && first.projectVersion() == second.projectVersion();
+    }
+
+    /** 只有服务端在首发固定过选择的 Run 才允许与原会话的 Agent 不同。 */
+    private java.util.Optional<Conversation> selectedOrigin(PrincipalRef principal, RunRecord run, UUID conversationId) {
+        return runs.conversationExecutionScope(principal.tenantId(), run.id())
+                .filter(scope -> scope == com.cmagent.core.domain.ConversationExecutionScope.AGENT)
+                .flatMap(scope -> conversations.findByRun(principal.tenantId(), run.id()))
+                .filter(candidate -> conversationId.equals(candidate.id()));
     }
 }

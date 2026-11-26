@@ -224,7 +224,7 @@
                 $("projectRenameBtn").disabled = project.state !== "ACTIVE";
                 renderList(restoreFocus ? project.id : "");
                 if (host.CmAgentProjectDevelopment && capability?.conversations) {
-                    development = host.CmAgentProjectDevelopment.create({request, document, host,
+                    development = host.CmAgentProjectDevelopment.create({request, document, host, randomId: () => createRequestId(host.crypto),
                         isCurrent: () => valid() && stamp === detailRevision, showConversation: () => switchPane("chat")});
                     await development.mount(project, capability);
                 }
@@ -414,10 +414,15 @@
                 $("projectRefresh").disabled = result.enabled !== true;
                 if ($("projectIncludeArchived")) $("projectIncludeArchived").disabled = result.enabled !== true;
                 $("projectCapabilityNote").textContent = result.enabled === true
-                    ? result.conversations ? "开发会话使用当前本地项目。新建会话会自动准备固定 project_* 工具；每轮可选择请求批准、帮我自动批准或完全访问。" : "当前可添加项目、浏览目录和预览文本。开发会话由服务端能力另行开放。"
+                    ? result.conversations ? "开发会话使用当前本地项目。新建会话会自动准备固定 project_* 工具；每轮可选择操作前询问、高风险时询问或完全访问。" : "当前可添加项目、浏览目录和预览文本。开发会话由服务端能力另行开放。"
                     : "当前服务未开放本地项目。请在运行 CM Agent Server 的电脑上配置并启用后重试。";
                 renderSelection(selection.value());
-                if (result.enabled === true) await reload();
+                if (result.enabled === true) {
+                    await reload();
+                    const linkedProject = document.body.dataset.consoleVersion === "v3"
+                        ? new URLSearchParams(host.location?.search || "").get("projectId") : null;
+                    if (linkedProject && valid()) await select(linkedProject);
+                }
                 else { status("localProjectPageStatus", "本地项目暂不可用。"); $("localProjectList").replaceChildren(text("p", "当前环境未开放本地项目。", "empty-state")); }
             } catch (error) { if (valid()) status("localProjectPageStatus", error.message, "error"); }
         }
@@ -435,8 +440,11 @@
     function createChatPage({api, document, host = globalThis, getSessionEpoch, layoutHooks = {}}) {
         const $ = id => document.getElementById(id);
         const selectedProjectKey = "cm-agent.chat.project.v1";
+        const selectedClientProjectKey = "cm-agent.chat.client-project.v1";
         const epoch = getSessionEpoch();
-        let active = true, selectionTimer = null, selectionPolls = 0, capabilities, development;
+        let active = true, selectionTimer = null, selectionPolls = 0, capabilities, development, projectTree, clientPage;
+        let clientItems = [], selectedSource = "local", selectedClientId = "";
+        let treeConversations = [], treeConversationId = "";
         const controllers = new Set();
         let items = [], cursor = null, projectId = "", listRevision = 0, projectRevision = 0;
         const valid = () => active && getSessionEpoch() === epoch;
@@ -491,6 +499,8 @@
             const select = $("chatProjectSelect");
             select.replaceChildren(option("选择项目", ""), ...items.map(item => option(item.name, item.id)));
             select.value = projectId; $("chatProjectMore").hidden = !cursor;
+            projectTree?.render([...items.map(item => ({...item, source: "local"})), ...clientItems.map(item => ({...item, source: "client"}))],
+                selectedSource === "client" ? selectedClientId : projectId, treeConversations, treeConversationId);
         }
         async function loadList(append = false) {
             const stamp = ++listRevision;
@@ -507,9 +517,13 @@
             } catch (error) { if (valid() && stamp === listRevision) status(error.message, true); }
         }
         async function openProject(id) {
-            if (!valid() || id === projectId && development) return;
+            if (!valid() || id === projectId && development && selectedSource === "local") return;
             const stamp = ++projectRevision;
-            projectId = id; renderList();
+            selectedSource = "local";
+            try { host.localStorage?.removeItem(selectedClientProjectKey); } catch {}
+            if ($("clientProjectChatMount")) $("clientProjectChatMount").hidden = true;
+            if ($("chatProjectConversationMount").parentNode) $("chatProjectConversationMount").parentNode.hidden = false;
+            projectId = id; treeConversations = []; treeConversationId = ""; renderList();
             // V3 可将模板内的导航和上下文移到工作区插槽；必须先同步还原，
             // 再销毁旧实例与替换模板，避免重复 ID 让新项目绑定到旧控件。
             layoutHooks.beforeProjectReplace?.({mount: $("chatProjectConversationMount"), projectId: id});
@@ -525,6 +539,10 @@
                 layoutHooks.afterProjectClone?.({mount, project});
                 $("projectDevelopmentHeading").textContent = project.name;
                 development = host.CmAgentProjectDevelopment.create({request, stream, randomId, document, host,
+                    onConversationsChanged: (conversations, selectedId) => {
+                        if (!valid() || stamp !== projectRevision || selectedSource !== "local") return;
+                        treeConversations = conversations; treeConversationId = selectedId; renderList();
+                    },
                     isCurrent: () => valid() && stamp === projectRevision});
                 await development.mount(project, capabilities);
             } catch (error) {
@@ -541,15 +559,56 @@
             $("chatModeProject").setAttribute("aria-pressed", String(project));
             $("chatSessionPanel").hidden = $("ordinaryChatMain").hidden = $("chatSessionsToggle").hidden = project;
             $("projectChatWorkspace").hidden = !project;
+            if ($("clientProjectChatMount")) $("clientProjectChatMount").hidden = !project || selectedSource !== "client";
         }
         return {
             async mount() {
                 try { capabilities = await request("/api/projects/capabilities"); }
-                catch { return; }
-                if (!valid() || !capabilities?.enabled || !capabilities.conversations) return;
+                catch { capabilities = {}; }
+                if (!valid()) return;
+                const localEnabled = capabilities?.enabled && capabilities.conversations;
+                const v3Tree = document.body?.dataset.consoleVersion === "v3" && host.CmAgentV3ProjectTree;
+                if (!localEnabled && !v3Tree) return;
+                if (v3Tree) {
+                    projectTree = host.CmAgentV3ProjectTree.create({document,
+                        selectProject: (id, source) => {
+                            switchMode(true);
+                            if (source !== "client") return openProject(id);
+                            ++projectRevision;
+                            layoutHooks.beforeProjectReplace?.({mount: $("chatProjectConversationMount"), projectId: ""});
+                            development?.dispose(); development = null;
+                            selectedSource = "client"; selectedClientId = id; treeConversations = []; treeConversationId = "";
+                            try { host.localStorage?.setItem(selectedClientProjectKey, id); } catch {}
+                            if ($("chatProjectConversationMount").parentNode) $("chatProjectConversationMount").parentNode.hidden = true;
+                            $("clientProjectChatMount").hidden = false; $("clientProjectSource").hidden = false;
+                            renderList(); return clientPage?.selectProject(id);
+                        },
+                        selectConversation: id => {
+                            switchMode(true);
+                            host.CmAgentV3?.closeNavigation?.();
+                            return selectedSource === "client" ? clientPage?.selectConversation(id) : development?.selectConversation(id);
+                        },
+                        newConversation: () => {
+                            switchMode(true);
+                            const button = $(selectedSource === "client" ? "clientProjectNewConversation" : "projectNewConversation");
+                            if (button && !button.disabled) {
+                                button.click();
+                                host.CmAgentV3?.closeNavigation?.();
+                            }
+                        }});
+                    if (host.CmAgentClientProjects && $("clientProjectChatMount")) {
+                        clientPage = host.CmAgentClientProjects.createClientProjectPage({api, document, host, getSessionEpoch,
+                            onProjectsChanged: projects => { clientItems = projects; renderList(); },
+                            onConversationsChanged: (conversations, selectedId) => {
+                                if (selectedSource !== "client") return;
+                                treeConversations = conversations; treeConversationId = selectedId; renderList();
+                            }});
+                        await clientPage.mount();
+                    }
+                }
                 $("chatModeSwitch").hidden = false; renderSelection(selection.value());
                 $("chatModeOrdinary").addEventListener("click", () => switchMode(false));
-                $("chatModeProject").addEventListener("click", () => { switchMode(true); void loadList(); });
+                $("chatModeProject").addEventListener("click", () => { switchMode(true); if (localEnabled) void loadList(); });
                 $("chatProjectSelect").addEventListener("change", event => openProject(event.target.value));
                 $("chatProjectChoose").addEventListener("click", async () => {
                     if (!valid() || !allowRegistration()) return;
@@ -576,9 +635,19 @@
                         if (stamp === projectRevision) await openProject(project.id);
                     } catch (error) { if (valid()) status(error.message, true); }
                 });
-                const remembered = rememberedProject();
+                let rememberedClient = "";
+                try { rememberedClient = host.localStorage?.getItem(selectedClientProjectKey) || ""; } catch {}
+                const remembered = !rememberedClient && localEnabled ? rememberedProject() : "";
+                const initialLoaded = projectTree && localEnabled ? await loadList() : false;
+                if (rememberedClient && clientItems.some(item => item.id === rememberedClient)) {
+                    switchMode(true);
+                    selectedSource = "client"; selectedClientId = rememberedClient;
+                    if ($("chatProjectConversationMount").parentNode) $("chatProjectConversationMount").parentNode.hidden = true;
+                    $("clientProjectChatMount").hidden = false; $("clientProjectSource").hidden = false;
+                    renderList(); await clientPage.selectProject(rememberedClient);
+                }
                 if (remembered) {
-                    const loaded = await loadList();
+                    const loaded = projectTree ? initialLoaded : await loadList();
                     if (valid() && loaded && items.some(item => item.id === remembered && item.state === "ACTIVE")) {
                         switchMode(true);
                         await openProject(remembered);
@@ -586,7 +655,7 @@
                 }
             },
             dispose() {
-                active = false; cancelPoll(); selection.dispose();
+                active = false; cancelPoll(); selection.dispose(); clientPage?.dispose(); projectTree?.dispose();
                 // 退出或跨页时先把借出的真实控件还给旧模板，由原实例清理正文与监听。
                 layoutHooks.beforeDispose?.();
                 development?.dispose();

@@ -20,6 +20,26 @@ class AgentRunRequestTest {
     private static final UUID TOOL_ID = UUID.fromString("00000000-0000-0000-0000-000000000101");
 
     @Test
+    void rejectsProjectProfileWithoutTrustedProjectContext() {
+        var profile = new RuntimeExecutionProfile(MODEL_ID, "项目聊天", "系统提示", null, 0.2, 5);
+        assertThatThrownBy(() -> new AgentRunRequest(RUN_ID, TENANT_ID, null, model(TENANT_ID),
+                principal(TENANT_ID), "你好", List.of(), UUID.randomUUID(), List.of(), java.util.Map.of(),
+                new com.cmagent.core.runtime.RunCancellation(), null, null, null, null, profile))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("没有 Agent 的运行必须绑定可信项目上下文");
+    }
+
+    @Test
+    void rejectsExecutionProfileThatDiffersFromAgentDefinition() {
+        var profile = new RuntimeExecutionProfile(MODEL_ID, "其他名称", "系统提示", null, 0.2, 5);
+        assertThatThrownBy(() -> new AgentRunRequest(RUN_ID, TENANT_ID, agent(TENANT_ID), model(TENANT_ID),
+                principal(TENANT_ID), "你好", List.of(), UUID.randomUUID(), List.of(), java.util.Map.of(),
+                new com.cmagent.core.runtime.RunCancellation(), null, null, null, null, profile))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("运行参数与 Agent 定义不一致");
+    }
+
+    @Test
     /**
      * 验证 {@code MissingRunId} 异常场景会被正确拒绝。
      */

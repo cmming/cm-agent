@@ -123,9 +123,21 @@ public final class InMemoryToolApprovalRepository implements ToolApprovalReposit
     @Override
     public List<ToolApprovalRequest> listHistory(
             UUID tenantId, UUID agentId, UUID conversationId, ToolApprovalHistoryPageRequest page) {
+        return history(tenantId, agentId, conversationId, page, false);
+    }
+
+    /** 复用终态历史游标，权限由原会话与 Run 的服务边界校验。 */
+    @Override
+    public List<ToolApprovalRequest> listHistoryByConversation(UUID tenantId, UUID conversationId, ToolApprovalHistoryPageRequest page) {
+        return history(tenantId, null, conversationId, page, true);
+    }
+
+    private List<ToolApprovalRequest> history(UUID tenantId, UUID agentId, UUID conversationId,
+            ToolApprovalHistoryPageRequest page, boolean allAgents) {
         // UUID.compareTo 按有符号整数比较，与数据库字符列不同；用规范字符串保证分页一致。
         return approvals.values().stream()
-                .filter(request -> tenantId.equals(request.tenantId()) && agentId.equals(request.agentId())
+                .filter(request -> tenantId.equals(request.tenantId()) && (allAgents || java.util.Objects.equals(agentId, request.agentId()))
+                        && request.scope() == ToolApprovalScope.CONVERSATION
                         && conversationId.equals(request.conversationId()) && request.status().isTerminal())
                 .filter(request -> page.beforeId() == null || request.decidedAt().isBefore(page.beforeDecidedAt())
                         || (request.decidedAt().equals(page.beforeDecidedAt())

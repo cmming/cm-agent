@@ -3,6 +3,7 @@ package com.cmagent.core.repository;
 import com.cmagent.core.domain.RunRecord;
 import com.cmagent.core.domain.RunKind;
 import com.cmagent.core.domain.RunPageRequest;
+import com.cmagent.core.domain.RunQueryFilter;
 import com.cmagent.core.domain.RunStatus;
 
 import java.time.Instant;
@@ -16,6 +17,20 @@ import java.util.UUID;
  * 定义 Agent 运行记录的创建、终态更新、查询和游标分页契约。
  */
 public interface RunRepository {
+    /**
+     * 按可信项目绑定读取原生项目运行；调用方仍需检查权限、项目状态及运行用途。
+     *
+     * @param tenantId 已认证租户
+     * @param ownerId 已认证主体
+     * @param sourceKind 项目来源
+     * @param projectId 项目标识
+     * @param runId 运行标识
+     * @return 来源和所有者匹配时返回运行，否则为空
+     */
+    default Optional<RunRecord> findProjectRun(UUID tenantId, String ownerId,
+            com.cmagent.core.domain.ChatSourceKind sourceKind, UUID projectId, UUID runId) {
+        throw new UnsupportedOperationException("当前运行仓储不支持项目来源");
+    }
     /** 冷启动只描述执行结果未知，不声称已停止原进程或撤销原文件副作用。 */
     String INTERRUPTED_FAILURE_MESSAGE = "执行器已重建，原执行结果无法确认，请核对本机操作";
     /** 设备项目恢复已确认新代次，但旧外部任务只被隔离而未证明成功。 */
@@ -45,7 +60,7 @@ public interface RunRepository {
      * 内部安全见证：项目绑定及已知派生关联不随来源头降级而消失；调用方仍必须完成项目授权。
      * 不得通过 HTTP 暴露此结果；没有本机项目能力的旧实现默认返回 false。
      * @param tenantId 可信租户
-     * @param agentId 已核实的当前资源 Agent
+     * @param agentId 已核实的当前资源 Agent；原生项目来源为空，不能视作忽略身份
      * @param runId 当前运行标识
      * @return 是否有持久项目来源证据，不表示当前主体拥有读取或执行权限
      */
@@ -134,6 +149,37 @@ public interface RunRepository {
     );
 
     /**
+     * 将当前租户内处于非终态的运行记录收口为终态，并持久化可选的模型 Token 用量统计。
+     *
+     * <p>默认实现委托给 6 参数 {@link #complete(UUID, UUID, RunStatus, String, String, Instant)} 以保持旧嵌入式仓储兼容；
+     * 生产 JDBC 和内存仓储覆盖本方法以保存 Token 指标。</p>
+     *
+     * @param tenantId 当前租户标识
+     * @param runId 目标运行标识
+     * @param status 目标运行状态
+     * @param output 模型或工具输出
+     * @param errorMessage 已控制敏感信息的错误说明
+     * @param finishedAt 流程完成时间
+     * @param promptTokens 累计输入 Token 数，可为空
+     * @param completionTokens 累计输出 Token 数，可为空
+     * @param totalTokens 累计总 Token 数，可为空
+     * @return 更新后的运行记录
+     */
+    default RunRecord complete(
+            UUID tenantId,
+            UUID runId,
+            RunStatus status,
+            String output,
+            String errorMessage,
+            Instant finishedAt,
+            Integer promptTokens,
+            Integer completionTokens,
+            Integer totalTokens
+    ) {
+        return complete(tenantId, runId, status, output, errorMessage, finishedAt);
+    }
+
+    /**
      * 按租户、Agent 和运行标识查询唯一运行记录。
      *
      * @param tenantId 当前租户标识
@@ -142,6 +188,39 @@ public interface RunRepository {
      * @return 命中时返回运行记录；跨租户或不存在的查询一律返回空，不泄露资源存在性
      */
     Optional<RunRecord> findByTenantAndAgentAndId(UUID tenantId, UUID agentId, UUID runId);
+
+    /**
+     * 使用可信租户定位候选 Run，保留该轮实际执行的 Agent。调用方还需复核原会话和来源权限。
+     *
+     * @param tenantId 已认证租户
+     * @param runId 先通过会话关联定位的运行标识
+     * @return 当前租户内的候选运行，缺失或不匹配时为空
+     */
+    default Optional<RunRecord> findByTenantAndId(UUID tenantId, UUID runId) { return Optional.empty(); }
+
+    /**
+     * 为刚创建的正式 Run 固定执行范围。调用方必须在 Run、项目见证和设备授权的共同短事务中写入。
+     * 范围由服务端验证后决定，既有运行或已有范围不能被更新。
+     *
+     * @param tenantId 认证租户
+     * @param runId 同一事务创建的 Run
+     * @param scope 本轮所用执行范围
+     */
+    default void fixConversationExecutionScope(UUID tenantId, UUID runId,
+            com.cmagent.core.domain.ConversationExecutionScope scope) {
+        throw new UnsupportedOperationException("当前仓储不支持按轮固定执行范围");
+    }
+
+    /**
+     * 读取不可变执行范围；空结果只代表旧入口没有显式选择。
+     *
+     * @param tenantId 认证租户
+     * @param runId 已核验归属的运行标识
+     * @return 本轮固定范围
+     */
+    default Optional<com.cmagent.core.domain.ConversationExecutionScope> conversationExecutionScope(UUID tenantId, UUID runId) {
+        return Optional.empty();
+    }
 
     /**
      * 按 {@code startedAt DESC, id DESC} 排序，使用已验证的游标请求列出运行记录。
@@ -158,12 +237,56 @@ public interface RunRepository {
     List<RunRecord> listByTenantAndAgent(UUID tenantId, UUID agentId, RunPageRequest pageRequest);
 
     /**
+     * 在租户与 Agent 边界内按筛选条件和复合游标分页列出运行记录。
+     *
+     * @param tenantId 当前可信租户标识
+     * @param agentId 目标 Agent 标识
+     * @param pageRequest 复合游标和容量
+     * @param filter 可选筛选条件；为空时与无筛选分页等价
+     * @return 符合条件的当前页运行记录
+     */
+    default List<RunRecord> listByTenantAndAgent(
+            UUID tenantId,
+            UUID agentId,
+            RunPageRequest pageRequest,
+            RunQueryFilter filter
+    ) {
+        if (filter == null || filter.isEmpty()) {
+            return listByTenantAndAgent(tenantId, agentId, pageRequest);
+        }
+        throw new UnsupportedOperationException("当前运行仓储不支持条件筛选");
+    }
+
+    /**
      * 在游标/LIMIT之前过滤IMPORTED固定来源及其派生会话的其他owner，原三态保持原权限。
      * principalId只能来自认证上下文；旧仓储不允许通过截断后过滤伪装支持。
      * @return 当前主体可见的NORMAL运行页
      */
     default List<RunRecord> listVisible(UUID tenantId, UUID agentId, String principalId, RunPageRequest pageRequest) {
         throw new UnsupportedOperationException("当前仓储未实现导入运行可见分页");
+    }
+
+    /**
+     * 在可见性过滤和游标截断之前叠加运行状态、关键词及时间筛选条件。
+     *
+     * @param tenantId 当前可信租户标识
+     * @param agentId 目标 Agent 标识
+     * @param principalId 当前可信主体标识
+     * @param pageRequest 复合游标和容量
+     * @param filter 可选筛选条件；为空时等价于无筛选可见分页
+     * @return 符合条件且当前主体可见的运行页
+     */
+    default List<RunRecord> listVisible(
+            UUID tenantId,
+            UUID agentId,
+            String principalId,
+            RunPageRequest pageRequest,
+            RunQueryFilter filter
+    ) {
+        if (filter == null || filter.isEmpty()) {
+            return listVisible(tenantId, agentId, principalId, pageRequest);
+        }
+        throw new UnsupportedOperationException("当前运行仓储不支持带条件筛选的可见分页");
     }
 
     /** 按指定运行类型分页查询；试运行只能通过显式类型入口读取。 */
