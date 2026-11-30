@@ -22,14 +22,29 @@
     const dialogs = `
         <dialog id="v3ConversationSearchDialog" class="v3-conversation-search" aria-labelledby="v3ConversationSearchTitle">
             <header>
-                <h2 id="v3ConversationSearchTitle">搜索项目与会话</h2>
-                <button id="v3ConversationSearchClose" class="v3-icon-button" type="button" aria-label="关闭搜索">
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
-                </button>
+                <div class="v3-search-heading">
+                    <h2 id="v3ConversationSearchTitle">搜索项目与会话</h2>
+                    <button id="v3ConversationSearchClose" class="v3-icon-button v3-search-close" type="button" aria-label="关闭搜索">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+                    </button>
+                </div>
+                <div class="v3-search-field">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+                    <input id="chatConversationSearch" type="search" role="combobox" aria-label="搜索关键词"
+                           aria-describedby="v3ConversationSearchScope" aria-controls="v3ConversationSearchOptions"
+                           aria-expanded="false" aria-autocomplete="list" placeholder="搜索项目、会话标题或正文"
+                           maxlength="200" autocomplete="off" spellcheck="false" autofocus>
+                </div>
+                <p id="v3ConversationSearchScope">普通会话可搜标题和正文。项目和项目会话匹配侧栏已加载的名称或标题。</p>
             </header>
-            <input id="chatConversationSearch" type="search" placeholder="输入关键词搜索项目、会话标题或消息正文..." aria-labelledby="v3ConversationSearchTitle" autocomplete="off" spellcheck="false">
-            <div id="v3ConversationSearchResults" class="v3-conversation-search-results"></div>
-            <footer><span id="v3ConversationSearchFooterHint">支持搜索全部会话标题与消息正文</span><span><kbd>Esc</kbd> 关闭</span></footer>
+            <div class="v3-search-feedback">
+                <p id="v3ConversationSearchStatus" role="status"></p>
+                <button id="v3ConversationSearchRetry" class="v3-search-retry" type="button" hidden>重试</button>
+            </div>
+            <div id="v3ConversationSearchResults" class="v3-conversation-search-results">
+                <div id="v3ConversationSearchOptions" role="listbox" aria-label="搜索结果" hidden></div>
+            </div>
+            <footer><span><kbd>↑</kbd> <kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开</span><span><kbd>Esc</kbd> 关闭</span></footer>
         </dialog>
         <dialog id="v3ConversationRenameDialog" class="v3-project-registration" aria-labelledby="v3ConversationRenameTitle">
             <form id="v3ConversationRenameForm">
@@ -127,6 +142,56 @@
         return minutes < 60 ? `${minutes}分钟前` : `${Math.floor(minutes / 60)}小时前`;
     }
 
+    const asArray = page => Array.isArray(page) ? page : Array.isArray(page?.items) ? page.items : [];
+
+    function createServerConversationSearch({host, request, changed}) {
+        let timer, revision = 0;
+        let state = {query: "", status: "idle", items: [], failure: ""};
+
+        function reset() {
+            host.clearTimeout(timer);
+            revision += 1;
+            state = {query: "", status: "idle", items: [], failure: ""};
+        }
+
+        function search(input, {retry = false} = {}) {
+            const query = input.trim();
+            if (query === state.query && !retry) return;
+            reset();
+            if (!query) {
+                changed();
+                return;
+            }
+            const current = revision;
+            state = {query, status: "loading", items: [], failure: ""};
+            changed();
+
+            const load = async () => {
+                let result;
+                try {
+                    result = await request("/api/conversations?limit=" + LIMIT + "&q=" + encodeURIComponent(query));
+                } catch (error) {
+                    if (current !== revision) return;
+                    // 诊断字段来自统一 API 客户端。仅显示约定格式的字段，避免把上游响应正文带入弹框。
+                    const cause = error?.status === 403 ? "当前账号无权搜索普通会话。" : "普通会话搜索失败。";
+                    const code = /^[A-Z0-9_]{1,80}$/.test(error?.code ?? "") ? "错误码 " + error.code : "";
+                    const id = /^[A-Za-z0-9_-]{1,80}$/.test(error?.errorId ?? "") ? "错误编号 " + error.errorId : "";
+                    const failure = [cause, code, id].filter(Boolean).join(" ");
+                    state = {query, status: "failed", items: [], failure};
+                    changed();
+                    return;
+                }
+                if (current !== revision) return;
+                state = {query, status: "loaded", items: asArray(result), failure: ""};
+                changed();
+            };
+            if (retry) return load();
+            timer = host.setTimeout(load, 220);
+        }
+
+        return {search, reset, value: () => state};
+    }
+
     function create({document, host, api, isCurrent, onSelect, onDraft, onRename, onDelete, onError, localProjects, storageKey}) {
         const $ = id => document.getElementById(id);
         const list = $("chatConversationList");
@@ -136,6 +201,9 @@
         const search = $("v3ConversationSearchDialog");
         const searchInput = $("chatConversationSearch");
         const searchResults = $("v3ConversationSearchResults");
+        const searchOptions = $("v3ConversationSearchOptions");
+        const searchStatus = $("v3ConversationSearchStatus");
+        const searchRetry = $("v3ConversationSearchRetry");
         const renameDialog = $("v3ConversationRenameDialog");
         const renameInput = $("v3ConversationRenameInput");
         const renameStatus = $("v3ConversationRenameStatus");
@@ -169,14 +237,16 @@
         };
         let stopped = false, scope = null, conversationId = "", cursor = "", independent = [];
         let loading = false, mounted = false, registrationTimer = null, capabilities = {};
-        let searchTimer = null, searchSequence = 0, serverSearchTerm = "", serverSearchHits = [], serverSearching = false;
+        let searchActiveKey = "", searchItems = [], searchComposing = false, searchReturnFocus = null;
         let pendingRenameThread = null, pendingDeleteThread = null;
         const projects = new Map(), branches = new Map(), expanded = new Set(), menus = [];
         const valid = () => !stopped && isCurrent();
         const request = (path, project, options = {}) =>
             api.request(path, {...options, headers: {...options.headers, ...headersFor(project)}});
         const merge = (existing, incoming) => [...new Map([...existing, ...incoming].map(row => [row.id, row])).values()];
-        const asArray = page => Array.isArray(page) ? page : Array.isArray(page?.items) ? page.items : [];
+        const serverSearch = createServerConversationSearch({host, request: path => request(path, null), changed() {
+            if (search.open && valid()) renderSearch();
+        }});
         const toPage = (rows, limit) => rows.length === limit ? rows.at(-1) : null;
         const oldPageQuery = (page, archive = false) => {
             const params = new URLSearchParams({limit: LIMIT});
@@ -347,100 +417,160 @@
             if (search.open) renderSearch();
         }
 
-        function scheduleServerSearch() {
-            host.clearTimeout(searchTimer);
-            const raw = searchInput.value.trim();
-            if (!raw) {
-                searchSequence += 1;
-                serverSearchTerm = "";
-                serverSearchHits = [];
-                serverSearching = false;
-                renderSearch();
+        function selectSearchResult(item, scroll = false) {
+            const previous = searchOptions.querySelector('[aria-selected="true"]');
+            if (previous && previous !== item) previous.setAttribute("aria-selected", "false");
+            searchActiveKey = item?.dataset.searchKey || "";
+            if (!item) {
+                searchInput.removeAttribute("aria-activedescendant");
                 return;
             }
-            renderSearch();
-            const seq = ++searchSequence;
-            serverSearching = true;
-            renderSearch();
-            searchTimer = host.setTimeout(async () => {
-                try {
-                    const result = await request(
-                        "/api/conversations?limit=" + LIMIT + "&q=" + encodeURIComponent(raw), null);
-                    if (!valid() || seq !== searchSequence) return;
-                    serverSearchTerm = raw.toLocaleLowerCase();
-                    serverSearchHits = asArray(result);
-                    serverSearching = false;
-                    if (search.open) renderSearch();
-                } catch {
-                    if (!valid() || seq !== searchSequence) return;
-                    serverSearching = false;
-                    if (search.open) renderSearch();
-                }
-            }, 220);
+            item.setAttribute("aria-selected", "true");
+            searchInput.setAttribute("aria-activedescendant", item.id);
+            if (scroll) item.scrollIntoView({block: "nearest", inline: "nearest"});
         }
 
         function renderSearch() {
-            const term = searchInput.value.trim().toLocaleLowerCase();
+            const {query, status, items, failure} = serverSearch.value();
+            const term = query.toLocaleLowerCase();
             const roots = [...projects.values()].flatMap(page => page.rows);
             const matches = value => String(value || "").toLocaleLowerCase().includes(term);
-            const standaloneMap = new Map();
+            const standalone = new Map();
             for (const thread of independent) {
-                if (!term || matches(thread.title)) {
-                    standaloneMap.set(thread.id, {thread, project: null, viaContent: false});
-                }
+                if (!term || matches(thread.title)) standalone.set(thread.id, {thread, detail: "普通会话"});
             }
-            if (term && serverSearchTerm === term) {
-                for (const thread of serverSearchHits) {
-                    if (!standaloneMap.has(thread.id)) {
-                        standaloneMap.set(thread.id, {thread, project: null, viaContent: !matches(thread.title)});
-                    }
-                }
+            for (const thread of items) {
+                if (!standalone.has(thread.id)) standalone.set(thread.id, {thread,
+                    detail: matches(thread.title) ? "普通会话" : "普通会话 · 正文命中"});
             }
-            const results = [
-                ...standaloneMap.values(),
-                ...roots.flatMap(project => (branches.get(projectKey(project))?.rows || [])
-                    .filter(thread => !term || matches(thread.title) || matches(project.name || project.displayName))
-                    .map(thread => ({thread, project, viaContent: false})))
-            ];
+            const results = [...standalone.values(), ...roots.flatMap(project => {
+                const name = project.name || project.displayName || "项目";
+                return (branches.get(projectKey(project))?.rows || [])
+                    .filter(thread => matches(thread.title) || matches(name))
+                    .map(thread => ({thread, project, detail: name}));
+            })];
             results.sort((a, b) => (Date.parse(b.thread.updatedAt) || 0) - (Date.parse(a.thread.updatedAt) || 0));
-            const row = (name, detail, kind, select) => {
+
+            searchItems = [];
+            const row = (key, name, detail, kind, select) => {
                 const item = button("", "v3-search-result", async () => {
-                    search.close();
+                    closeSearch();
                     await select();
                 });
-                item.append(icon(kind), label("span", name, "v3-nav-label"), label("small", detail, "v3-search-detail"));
+                item.id = "v3ConversationSearchOption-" + searchItems.length;
+                item.tabIndex = -1;
+                item.dataset.searchKey = key;
+                item.setAttribute("role", "option");
+                item.setAttribute("aria-selected", "false");
+                const content = label("span", "", "v3-search-result-text");
+                const title = label("span", name, "v3-search-title");
+                const meta = label("span", detail, "v3-search-detail");
+                title.title = name;
+                meta.title = detail;
+                content.append(title, meta);
+                item.append(icon(kind), content);
+                searchItems.push(item);
                 return item;
             };
-            const groups = term ? roots.filter(project => matches(project.name || project.displayName)).map(project =>
-                row(project.name || project.displayName, "项目", "folder", async () => {
-                    expanded.add(projectKey(project));
-                    host.CmAgentV3?.openNavigation();
-                    render();
-                    if (!branches.get(projectKey(project))?.loaded) await loadBranch(project);
-                })) : [];
-            const threads = results.map(({thread, project, viaContent}) => row(thread.title || "新会话",
-                project?.name || project?.displayName || (viaContent ? "普通会话 · 命中正文" : "普通会话"),
-                "thread", () => onSelect(thread.id, project)));
-            searchResults.replaceChildren(...groups, ...threads);
-            if (!searchResults.childElementCount) {
-                const emptyText = serverSearching && term
-                    ? "正在检索服务端会话标题与消息正文…"
-                    : (term ? "没有匹配的项目或会话。" : "暂无已加载的会话。");
-                searchResults.append(label("p", emptyText, "v3-sidebar-empty"));
-            }
+            const group = (name, rows) => {
+                const section = label("div", "", "v3-search-group");
+                section.setAttribute("role", "group");
+                section.setAttribute("aria-label", name);
+                const heading = label("h3", name, "v3-search-group-label");
+                heading.setAttribute("aria-hidden", "true");
+                section.append(heading, ...rows);
+                return section;
+            };
+            const matchingProjects = (term ? roots.filter(project => matches(project.name || project.displayName)) : [])
+                .map(project => row("project:" + projectKey(project), project.name || project.displayName || "项目",
+                    project.source === "client" ? "配对设备项目" : "本机项目", "folder", async () => {
+                        expanded.add(projectKey(project));
+                        host.CmAgentV3?.openNavigation();
+                        render();
+                        if (!branches.get(projectKey(project))?.loaded) await loadBranch(project);
+                    }));
+            const threads = results.map(({thread, project, detail}) => row(
+                "thread:" + projectKey(project) + ":" + thread.id, thread.title || "新会话",
+                detail, "thread", () => onSelect(thread.id, project || null)));
+            const groups = [];
+            if (matchingProjects.length) groups.push(group("项目", matchingProjects));
+            if (threads.length) groups.push(group("会话", threads));
+            searchOptions.replaceChildren(...groups);
+            searchOptions.hidden = !searchItems.length;
+            searchInput.setAttribute("aria-expanded", String(!!searchItems.length));
+            selectSearchResult(searchItems.find(item => item.dataset.searchKey === searchActiveKey), !!searchActiveKey);
+
+            const message = status === "failed" ? failure : status === "loading" ? "正在搜索普通会话…"
+                : !searchItems.length ? (term ? "未找到匹配的项目或会话。" : "暂无已加载的会话。") : "";
+            if (searchStatus.textContent !== message) searchStatus.textContent = message;
+            searchStatus.dataset.state = status;
+            searchRetry.hidden = status !== "failed";
         }
 
-        function openSearch() {
+        function submitSearch({retry = false} = {}) {
+            if (!search.open || !valid() || searchComposing) return;
+            if (searchInput.value.trim() !== serverSearch.value().query) {
+                searchActiveKey = "";
+                searchResults.scrollTop = 0;
+            }
+            return serverSearch.search(searchInput.value, {retry});
+        }
+
+        function openSearch(opener = document.activeElement) {
             if (!valid() || search.open) return;
-            host.clearTimeout(searchTimer);
-            searchSequence += 1;
-            serverSearchTerm = "";
-            serverSearchHits = [];
-            serverSearching = false;
+            searchReturnFocus = opener;
+            serverSearch.reset();
             searchInput.value = "";
+            searchActiveKey = "";
             renderSearch();
             search.showModal();
+            searchResults.scrollTop = 0;
             searchInput.focus();
+        }
+
+        function restoreSearchFocus() {
+            if (search.open || !searchReturnFocus) return;
+            serverSearch.reset();
+            searchComposing = false;
+            const previous = searchReturnFocus;
+            searchReturnFocus = null;
+            const key = previous.dataset?.sidebarKey;
+            const replacement = !previous.isConnected && key
+                ? [...document.querySelectorAll("#v3UnifiedConversationNavigation [data-sidebar-key]")]
+                    .find(node => node.dataset.sidebarKey === key)
+                : null;
+            const target = [previous, replacement, $("v3FindConversation"), $("v3NavToggle")].find(node =>
+                node && node !== document.body && node !== document.documentElement && node.isConnected
+                && !node.closest("[inert]") && node.getClientRects().length);
+            if (valid()) target?.focus({preventScroll: true});
+        }
+
+        function closeSearch() {
+            if (!search.open) return;
+            search.close();
+            restoreSearchFocus();
+        }
+
+        function searchKeydown(event) {
+            if (event.defaultPrevented || event.isComposing || searchComposing || event.keyCode === 229) return;
+            if (event.key === "Escape") {
+                // 搜索框原生会先清空文本；侧栏约定 Escape 直接关闭搜索。
+                event.preventDefault();
+                closeSearch();
+                return;
+            }
+            if (event.target !== searchInput || !searchItems.length || event.altKey || event.ctrlKey
+                    || event.metaKey || event.shiftKey) return;
+            const index = searchItems.findIndex(item => item.dataset.searchKey === searchActiveKey);
+            const count = searchItems.length;
+            if (event.key === "Enter") {
+                event.preventDefault();
+                searchItems[Math.max(0, index)].click();
+            } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                const next = event.key === "ArrowDown" ? (index + 1) % count : (index <= 0 ? count - 1 : index - 1);
+                selectSearchResult(searchItems[next], true);
+            }
         }
 
         function rememberAgent(agentId) {
@@ -491,19 +621,32 @@
 
         function bindWorkspaceActions() {
             const start = () => Promise.resolve().then(() => onDraft(null)).catch(onError);
-            for (const id of ["v3NewConversation", "v3PlainDraft"]) {
-                addListener($(id), "click", event => {
-                    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
-                    event.preventDefault();
-                    start();
-                });
-            }
+            addListener($("v3NewConversation"), "click", event => {
+                if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
+                event.preventDefault();
+                start();
+            });
             addListener($("v3FindConversation"), "click", event => {
                 event.preventDefault();
-                openSearch();
+                openSearch(event.currentTarget);
             });
-            addListener($("v3ConversationSearchClose"), "click", () => search.close());
-            addListener(searchInput, "input", scheduleServerSearch);
+            addListener($("v3ConversationSearchClose"), "click", closeSearch);
+            addListener(search, "close", restoreSearchFocus);
+            addListener(search, "cancel", event => {
+                if (searchComposing) event.preventDefault();
+            });
+            addListener(searchInput, "compositionstart", () => { searchComposing = true; });
+            addListener(searchInput, "compositionend", () => {
+                searchComposing = false;
+                submitSearch();
+            });
+            addListener(searchInput, "input", event => {
+                if (!event.isComposing) submitSearch();
+            });
+            addListener(searchRetry, "click", () => {
+                searchInput.focus();
+                submitSearch({retry: true});
+            });
             for (const id of ["v3ConversationRenameDismiss", "v3ConversationRenameCancel"]) {
                 addListener($(id), "click", () => renameDialog.close());
             }
@@ -563,13 +706,7 @@
                     if (valid()) confirmBtn.disabled = false;
                 }
             });
-            addListener(search, "keydown", event => {
-                // 搜索框原生会先清空文本；侧栏约定 Escape 直接关闭搜索。
-                if (event.key === "Escape" && !event.isComposing) {
-                    event.preventDefault();
-                    search.close();
-                }
-            });
+            addListener(search, "keydown", searchKeydown);
             addListener(document, "keydown", event => {
                 if (!valid() || event.defaultPrevented || event.repeat || event.isComposing
                         || (!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey || document.querySelector("dialog[open]")) return;
@@ -665,7 +802,7 @@
                 stopped = true;
                 menus.splice(0).forEach(remove => remove());
                 host.clearTimeout(registrationTimer);
-                host.clearTimeout(searchTimer);
+                serverSearch.reset();
                 registration?.dispose();
                 if ($("v3ProjectRegistration")?.open) $("v3ProjectRegistration").close();
                 if (renameDialog?.open) renameDialog.close();
@@ -679,5 +816,5 @@
         };
     }
 
-    return {create, rootEntries, headersFor, conversationBase, requestPayload, threadAge};
+    return {create, createServerConversationSearch, rootEntries, headersFor, conversationBase, requestPayload, threadAge};
 });

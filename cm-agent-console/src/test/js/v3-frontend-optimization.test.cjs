@@ -393,11 +393,11 @@ test("V3 二轮样式收敛已清除 V2 蓝色硬编码、统一焦点与运行�
     for (const page of allPages) {
         const html = fs.readFileSync(path.join(v3Dir, `${page}.html`), "utf8");
         assert.match(html, /compatibility\.css\?v=3\.2\.0/, `${page}.html 应引用 compatibility.css?v=3.2.0`);
-        assert.match(html, /workspace\.css\?v=3\.7\.0/, `${page}.html 应引用 workspace.css?v=3.7.0`);
+        assert.match(html, /workspace\.css\?v=3\.7\.2/, `${page}.html 应引用 workspace.css?v=3.7.2`);
         assert.match(html, /chat-workspace\.css\?v=3\.10\.0/, `${page}.html 应引用 chat-workspace.css?v=3.10.0`);
         assert.match(html, /project-file-preview\.css\?v=3\.6\.1/, `${page}.html 应引用 project-file-preview.css?v=3.6.1`);
         assert.match(html, /console-core\.js\?v=2\.0\.23/, `${page}.html 应引用 console-core.js?v=2.0.23`);
-        assert.match(html, /chat-navigation\.js\?v=3\.5\.0/, `${page}.html 应引用 chat-navigation.js?v=3.5.0`);
+        assert.match(html, /chat-navigation\.js\?v=3\.5\.2/, `${page}.html 应引用 chat-navigation.js?v=3.5.2`);
         assert.match(html, /app\.js\?v=2\.0\.54/, `${page}.html 应引用 app.js?v=2.0.54`);
     }
 

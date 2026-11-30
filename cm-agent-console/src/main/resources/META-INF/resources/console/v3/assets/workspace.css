@@ -156,7 +156,6 @@ body[data-console-version="v3"] .v3-action { display: flex; align-items: center;
 body[data-console-version="v3"] .v3-action:hover { background: var(--v3-hover); }
 body[data-console-version="v3"] .v3-action svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; }
 body[data-console-version="v3"] .v3-action kbd { margin-left: auto; color: var(--v3-muted); font: inherit; font-size: 12px; white-space: nowrap; }
-body[data-console-version="v3"] .v3-action-secondary { color: var(--v3-muted); font-size: 13px; }
 body[data-console-version="v3"] .v3-sidebar-scroll { flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; padding-top: 27px; }
 body[data-console-version="v3"] #sidebarNav { display: flex; flex-direction: column; min-width: 0; max-width: 100%; gap: 0; overflow: visible; padding: 0; }
 body[data-console-version="v3"] .v3-nav-section { min-width: 0; max-width: 100%; }
@@ -395,43 +394,100 @@ body[data-console-version="v3"] .v3-panel-toolbar-actions {
 }
 body[data-console-version="v3"] .v3-sidebar .v3-nested-thread[aria-current="true"]::before { content: ""; position: absolute; left: -18px; width: 5px; height: 5px; border-radius: 50%; background: var(--v3-ink); }
 body[data-console-version="v3"] .v3-nav-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-body[data-console-version="v3"] .v3-thread-age,
-body[data-console-version="v3"] .v3-search-detail { flex: none; color: var(--v3-muted); font-size: 12px; white-space: nowrap; }
-body[data-console-version="v3"] .v3-search-detail { max-width: 38%; overflow: hidden; text-overflow: ellipsis; }
+body[data-console-version="v3"] .v3-thread-age { flex: none; color: var(--v3-muted); font-size: 12px; white-space: nowrap; }
 body[data-console-version="v3"] .v3-sidebar-empty,
 body[data-console-version="v3"] .v3-sidebar-status { margin: 4px 10px; color: var(--v3-muted); font-size: 12px; }
 body[data-console-version="v3"] .v3-sidebar-status[data-tone="error"] { color: var(--error); }
 body[data-console-version="v3"] .v3-sidebar-scroll :focus-visible { outline-offset: -2px; }
 
 body[data-console-version="v3"] .v3-conversation-search {
-    inset: min(15vh, 130px) 0 auto; width: min(570px, calc(100vw - 24px)); max-width: none;
-    margin: 0 auto; padding: 0; border: 1px solid var(--v3-border); border-radius: 10px; background: var(--v3-bg); color: var(--v3-ink);
-    max-height: calc(100dvh - min(15vh, 130px) - 12px); box-shadow: 0 8px 18px rgba(32, 32, 39, .14), 0 2px 6px rgba(32, 32, 39, .06);
+    --v3-search-top: min(12dvh, 112px);
+    inset: var(--v3-search-top) 0 auto;
+    width: min(600px, calc(100% - 24px)); max-width: none;
+    max-height: calc(100dvh - var(--v3-search-top) - 12px);
+    margin: 0 auto; padding: 0; overflow: hidden;
+    border: 1px solid var(--v3-border); border-radius: 10px; background: var(--v3-bg); color: var(--v3-ink);
+    box-shadow: 0 8px 18px rgba(32, 32, 39, .14), 0 2px 6px rgba(32, 32, 39, .06);
 }
 body[data-console-version="v3"] .v3-conversation-search[open] { display: flex; flex-direction: column; }
 body[data-console-version="v3"] .v3-conversation-search::backdrop { background: #25252859; }
 body[data-console-version="v3"] .v3-conversation-search header {
-    display: flex; flex: none; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 18px 0;
+    flex: none; display: grid; gap: 8px; padding: 8px 16px 12px; border-bottom: 1px solid var(--v3-border);
 }
-body[data-console-version="v3"] .v3-conversation-search header h2 { margin: 0; font-size: 13px; font-weight: 650; }
-body[data-console-version="v3"] .v3-conversation-search > input {
-    flex: none; width: calc(100% - 36px); min-height: 52px; margin: 4px 18px 8px; padding: 8px 0;
-    border: 0; border-radius: 0; box-shadow: none; font: inherit; font-size: 16px;
+body[data-console-version="v3"] .v3-search-heading {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
 }
-body[data-console-version="v3"] .v3-conversation-search > input:focus-visible { outline-offset: 2px; }
-body[data-console-version="v3"] .v3-conversation-search > input::placeholder { color: var(--v3-muted); opacity: 1; }
-body[data-console-version="v3"] .v3-conversation-search-results { min-height: 0; max-height: 352px; overflow: auto; padding: 0 10px; }
+body[data-console-version="v3"] .v3-search-heading h2 { margin: 0; font-size: 15px; font-weight: 650; line-height: 1.4; }
+body[data-console-version="v3"] .v3-search-close { flex: none; width: 36px; height: 36px; }
+body[data-console-version="v3"] .v3-search-field {
+    display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 10px;
+    padding: 0 12px; border: 1px solid var(--border-control); border-radius: 8px;
+    background: var(--v3-side); color: var(--v3-ink);
+}
+body[data-console-version="v3"] .v3-search-field:focus-within { outline: 2px solid var(--v3-focus); outline-offset: -1px; }
+body[data-console-version="v3"] .v3-search-field input[type="search"] {
+    width: 100%; min-width: 0; min-height: 44px; margin: 0; padding: 8px 0;
+    border: 0; outline: 0; background: transparent; box-shadow: none; color: inherit; font: inherit; font-size: 16px;
+}
+body[data-console-version="v3"] .v3-search-field input::placeholder { color: var(--v3-muted); opacity: 1; }
+body[data-console-version="v3"] .v3-search-field input::-webkit-search-cancel-button { filter: grayscale(1); }
+body[data-console-version="v3"] #v3ConversationSearchScope {
+    margin: 0; color: var(--v3-muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere;
+}
+body[data-console-version="v3"] .v3-conversation-search-results {
+    flex: 1 1 auto; min-height: 0; max-height: 392px; overflow: auto; overscroll-behavior: contain;
+    padding: 0 8px; scrollbar-color: var(--v3-scrollbar, var(--border-strong)) transparent;
+}
+body[data-console-version="v3"] .v3-search-feedback {
+    flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-inline: 8px;
+}
+body[data-console-version="v3"] .v3-search-feedback p {
+    min-width: 0; margin: 0; padding: 12px 8px; color: var(--v3-muted); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere;
+}
+body[data-console-version="v3"] .v3-search-feedback p:empty { padding: 0; }
+body[data-console-version="v3"] .v3-search-feedback p[data-state="failed"] { color: var(--error); }
+body[data-console-version="v3"] .v3-search-retry {
+    flex: none; min-height: 36px; margin: 4px 8px 4px 0; padding: 0 12px;
+    border: 1px solid var(--border-strong); border-radius: 8px; background: var(--v3-bg);
+    color: var(--v3-ink); font: inherit; font-size: 13px; cursor: pointer;
+}
+body[data-console-version="v3"] .v3-search-retry:hover { background: var(--v3-side); }
+body[data-console-version="v3"] .v3-search-group { padding: 8px 0; }
+body[data-console-version="v3"] .v3-search-group + .v3-search-group { border-top: 1px solid var(--v3-border); }
+body[data-console-version="v3"] .v3-search-group-label {
+    margin: 0; padding: 2px 8px 4px; color: var(--v3-muted); font-size: 12px; font-weight: 600; line-height: 1.5;
+}
 body[data-console-version="v3"] .v3-search-result {
-    display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 8px 11px;
-    border: 0; border-radius: 8px; color: var(--v3-ink); background: transparent; text-align: left; font-size: 14px; cursor: pointer;
+    display: grid; grid-template-columns: 18px minmax(0, 1fr); align-items: center; gap: 10px;
+    width: 100%; min-height: 48px; padding: 6px 8px;
+    border: 0; border-radius: 8px; color: var(--v3-ink); background: transparent; text-align: left; font: inherit; cursor: pointer;
 }
 body[data-console-version="v3"] .v3-search-result:hover { background: var(--v3-side); }
-body[data-console-version="v3"] .v3-search-result svg { width: 18px; height: 18px; fill: none; stroke: var(--v3-muted); stroke-width: 1.6; }
-body[data-console-version="v3"] .v3-conversation-search footer {
-    display: flex; flex: none; justify-content: space-between; align-items: center; gap: 8px; min-height: 41px;
-    padding: 8px 18px; border-top: 1px solid var(--v3-border); color: var(--v3-muted); font-size: 12px;
+body[data-console-version="v3"] .v3-search-result[aria-selected="true"] {
+    background: var(--v3-hover); outline: 2px solid var(--v3-focus); outline-offset: -2px;
 }
+body[data-console-version="v3"] :is(.v3-search-result, .v3-search-field) svg {
+    width: 18px; height: 18px; fill: none; stroke: var(--v3-muted); stroke-width: 1.6;
+}
+body[data-console-version="v3"] .v3-search-result-text { display: grid; min-width: 0; gap: 2px; }
+body[data-console-version="v3"] :is(.v3-search-title, .v3-search-detail) {
+    display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+body[data-console-version="v3"] .v3-search-title { font-size: 14px; font-weight: 600; line-height: 1.35; }
+body[data-console-version="v3"] .v3-search-detail { color: var(--v3-muted); font-size: 12px; line-height: 1.35; }
+body[data-console-version="v3"] .v3-conversation-search footer {
+    flex: none; display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 8px 16px;
+    border-top: 1px solid var(--v3-border); color: var(--v3-muted); font-size: 12px;
+}
+body[data-console-version="v3"] .v3-conversation-search footer span { white-space: nowrap; }
 body[data-console-version="v3"] .v3-conversation-search footer kbd { padding: 1px 3px; border: 1px solid var(--v3-border); border-radius: 3px; font: inherit; }
+@media (max-width: 600px) {
+    body[data-console-version="v3"] .v3-conversation-search { --v3-search-top: 8px; width: calc(100% - 16px); }
+    body[data-console-version="v3"] .v3-conversation-search header { padding-inline: 12px; }
+    body[data-console-version="v3"] .v3-search-close { width: 44px; height: 44px; }
+    body[data-console-version="v3"] .v3-search-retry { min-height: 44px; }
+    body[data-console-version="v3"] .v3-conversation-search footer { padding-inline: 12px; }
+}
 body[data-console-version="v3"].v3-project-tree-active #chatProjectListTitle,
 body[data-console-version="v3"].v3-project-tree-active #chatProjectSelect,
 body[data-console-version="v3"].v3-project-tree-active #v3ProjectConversationNavigation .project-conversation-toolbar,

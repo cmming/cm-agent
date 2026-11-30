@@ -60,6 +60,10 @@ test("每个V3入口预载相同的外观和真实业务脚本以支持body导�
             const order = ["v3NewConversation", "v3FindConversation", "v3SidebarProjectsTitle", "v3SidebarOrdinaryTitle", "v3-platform-nav", "v3AccountMenu"];
             assert.ok(order.every((marker, index) => sidebar.indexOf(marker) >= 0
                 && (!index || sidebar.indexOf(marker) > sidebar.indexOf(order[index - 1]))), `${page} 侧栏分组顺序不符`);
+            const ordinary = sidebar.match(/<section\b[^>]*aria-labelledby="v3SidebarOrdinaryTitle"[\s\S]*?<\/section>/)?.[0] || "";
+            assert.match(ordinary, /id="chatConversationList"/);
+            assert.doesNotMatch(ordinary, /<(?:a|button)\b/, page + " 的普通会话分组只保留历史会话容器");
+            assert.match(sidebar, /id="v3NewConversation"[^>]*aria-keyshortcuts="Control\+J"/);
             const management = sidebar.match(/<details class="v3-platform-nav"[\s\S]*?<\/details>/)?.[0] || "";
             assert.match(management, /href="\/console\/v3\/projects\.html"[^>]*>.*?<span>项目管理<\/span>/);
         }
