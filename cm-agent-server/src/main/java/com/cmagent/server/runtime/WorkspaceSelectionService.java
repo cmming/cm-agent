@@ -115,14 +115,47 @@ public final class WorkspaceSelectionService {
     /**
      * 在持有会话锁的短事务中改绑，数据库行锁同时保护首次消息创建。
      *
+     * <p>未提供延迟补绑资格检查器时按最保守策略处理，仅空会话允许改绑；已有消息的固定 Agent
+     * 项目会话如需首次补绑一次，必须由 {@link ConversationService#updateWorkspace} 经四参以上重载传入
+     * 服务端权威资格检查。</p>
+     *
      * @param principal 可信主体
      * @param conversation 服务端归属会话
      * @param selection 新选择
-     *
      * @param expectedVersion 页面最后读取的版本，旧无绑定会话为 0
      * @return 保存后的安全视图
      */
     public View update(PrincipalRef principal, Conversation conversation, WorkspaceSelection selection, long expectedVersion) {
+        return update(principal, conversation, selection, expectedVersion, () -> DeferredBindState.DISABLED);
+    }
+
+    /**
+     * 在持有会话锁的短事务中改绑；针对尚未附加额外参考资料的固定 Agent 项目会话，支持在满足
+     * 服务端准入条件时于会话中途首次延迟补绑一次，补绑后立即永久锁定。
+     *
+     * <p>安全与并发边界：
+     * <ul>
+     *     <li>延迟补绑资格检查器 {@code deferredBindState} 仅在已持有会话行锁之后才求值，
+     *         避免在多实例场景下与首轮/后续运行创建发生竞态；</li>
+     *     <li>普通会话即使当前为 {@code NONE} 仍严格遵守“首条消息后不可修改”的既有契约；</li>
+     *     <li>已绑定 {@code SELECTED}/{@code IMPORTED} 的项目会话不允许再次更换或撤销；</li>
+     *     <li>延迟补绑成功后返回 {@code editable=false}，并在严格审计中追加 {@code deferred=true}
+     *         同时保持 {@code workspace_protocol} 为项目见证（4 或 5）。</li>
+     * </ul>
+     *
+     * @param principal 可信认证主体，租户与身份仅取自认证上下文
+     * @param conversation 服务端已校验归属的会话
+     * @param selection 显式提交的新选择
+     * @param expectedVersion 页面最后读取的乐观锁版本，旧无绑定会话为 0
+     * @param deferredBindState 已有消息项目会话延迟补绑准入状态提供者，可为空（默认按 {@link DeferredBindState#DISABLED} 拒绝）
+     * @return 保存后的安全视图；延迟补绑成功后 {@code editable} 立即固定为 {@code false}
+     */
+    public View update(
+            PrincipalRef principal,
+            Conversation conversation,
+            WorkspaceSelection selection,
+            long expectedVersion,
+            java.util.function.Supplier<DeferredBindState> deferredBindState) {
         if (conversation.agentId() == null) {
             throw failure(principal, conversation.id(), ApiErrorCode.WORKSPACE_SELECTION_INVALID,
                     "当前原生项目会话未绑定固定 Agent，请新建项目会话后再选择额外参考资料", null);
@@ -135,42 +168,95 @@ public final class WorkspaceSelectionService {
         }
         if (!locked.createdBy().equals(principal.principalId()))
             throw failure(principal,conversation.id(),ApiErrorCode.FORBIDDEN,"仅会话创建者可以选择目录",null);
-        if (!empty(locked)) throw failure(principal,conversation.id(),ApiErrorCode.WORKSPACE_SELECTION_CONFLICT,
-                "会话已经开始，请在新会话中选择其他目录",null);
         var old = rows.conversation(principal.tenantId(),locked.agentId(),locked.id()).orElse(null);
+        boolean deferredBind = false;
+        if (!empty(locked)) {
+            if (!projectConversation) {
+                throw failure(principal,conversation.id(),ApiErrorCode.WORKSPACE_SELECTION_CONFLICT,
+                        "会话已经开始，请在新会话中选择其他目录",null);
+            }
+            if (old != null && old.selection().mode() != WorkspaceSelection.Mode.NONE) {
+                throw failure(principal,conversation.id(),ApiErrorCode.WORKSPACE_SELECTION_CONFLICT,
+                        "项目会话的额外参考资料已固定，请在新会话中选择其他资料",null);
+            }
+            DeferredBindState gate = deferredBindState == null
+                    ? DeferredBindState.DISABLED
+                    : Objects.requireNonNullElse(deferredBindState.get(), DeferredBindState.DISABLED);
+            if (gate == DeferredBindState.BLOCKED_ACTIVE_RUN) {
+                throw failure(principal,conversation.id(),ApiErrorCode.WORKSPACE_SELECTION_CONFLICT,
+                        "当前会话仍有进行中或待审批任务，请等待结束后再补充绑定参考资料",null);
+            }
+            if (gate == DeferredBindState.BLOCKED_PROJECT_INACTIVE) {
+                throw failure(principal,conversation.id(),ApiErrorCode.WORKSPACE_SELECTION_CONFLICT,
+                        "当前项目已归档或状态不可用，无法补充绑定参考资料",null);
+            }
+            if (gate != DeferredBindState.ALLOWED) {
+                throw failure(principal,conversation.id(),ApiErrorCode.WORKSPACE_SELECTION_CONFLICT,
+                        "会话已经开始，请在新会话中选择其他目录",null);
+            }
+            // 中途首次补绑只允许明确落位到 SELECTED 或 IMPORTED，拒绝无意义的 NONE 覆盖写入。
+            if (selection.mode() == WorkspaceSelection.Mode.NONE) {
+                throw failure(principal,locked.id(),ApiErrorCode.WORKSPACE_SELECTION_INVALID,
+                        "会话已开始，首次补充绑定请选择指定目录或本机导入资料",null);
+            }
+            deferredBind = true;
+        }
         if ((old == null ? 0 : old.version()) != expectedVersion)
             throw failure(principal,locked.id(),ApiErrorCode.WORKSPACE_SELECTION_CONFLICT,"工作区选择已变化，请刷新后重试",null);
         var binding = make(principal,locked.agentId(),locked.id(),selection,old,expectedVersion+1,false);
+        String detail = "mode="+binding.selection().mode()+" workspaceId="+binding.selection().workspaceId()
+                +(deferredBind ? " deferred=true" : "");
         audit.append(principal.tenantId(),principal.principalId(),"WORKSPACE_SELECT","CONVERSATION",locked.id().toString(),"SUCCEEDED",
-                "mode="+binding.selection().mode()+" workspaceId="+binding.selection().workspaceId());
+                detail);
         if (!rows.saveConversation(binding,expectedVersion))
             throw failure(principal,locked.id(),ApiErrorCode.WORKSPACE_SELECTION_CONFLICT,"工作区选择已变化，请刷新后重试",null);
         // 项目会话的 workspace_protocol 必须恒定保留项目见证（4 或 5），绝不能被覆盖为 0 或 3。
         if(!projectConversation && conversations.supportsWorkspaceProtocol())conversations.updateWorkspaceProtocol(binding.tenantId(),binding.agentId(),binding.resourceId(),
                 binding.selection().mode()==WorkspaceSelection.Mode.IMPORTED?3:0);
-        return view(binding,true);
+        return view(binding,!deferredBind,false,false);
     }
 
     /**
      * @return 当前绑定，失效仅显示不可用，不自动换目录；原会话读取权限由入口保持 */
     public View describe(PrincipalRef principal, Conversation conversation) {
+        return describe(principal, conversation, () -> DeferredBindState.DISABLED);
+    }
+
+    /**
+     * 返回当前会话参考资料绑定视图，并在固定 Agent 项目会话尚未绑定额外参考资料且满足服务端
+     * 准入条件时标明可进行一次中途延迟补绑（{@code editable=true, deferredBindOnly=true}）。
+     *
+     * @param principal 已认证可信主体
+     * @param conversation 服务端已核验归属的会话
+     * @param deferredBindState 延迟补绑资格检查器；仅在已有消息且未绑定的项目会话中按需调用
+     * @return 当前绑定的安全视图
+     */
+    public View describe(
+            PrincipalRef principal,
+            Conversation conversation,
+            java.util.function.Supplier<DeferredBindState> deferredBindState) {
         if (conversation.agentId() == null) {
             return new View(new WorkspaceSelection(WorkspaceSelection.Mode.NONE, null),
-                    "不使用额外参考资料", "", 0, false, true);
+                    "不使用额外参考资料", "", 0, false, true, false);
         }
         boolean projectConversation = isProjectConversation(principal.tenantId(), conversation.agentId(), conversation.id());
         var binding = rows.conversation(principal.tenantId(),conversation.agentId(),conversation.id()).orElse(null);
         if(!projectConversation && conversations.supportsWorkspaceProtocol() && conversations.workspaceProtocol(principal.tenantId(),conversation.agentId(),conversation.id())==3
                 && (binding==null || binding.selection().mode()!=WorkspaceSelection.Mode.IMPORTED))
             throw failure(principal,conversation.id(),ApiErrorCode.WORKSPACE_CONTEXT_SNAPSHOT_UNAVAILABLE,"原会话导入选择元数据缺失，请新建会话",null);
-        boolean editable = conversation.createdBy().equals(principal.principalId()) && empty(conversation);
+        boolean isOwner = conversation.createdBy().equals(principal.principalId());
+        boolean isEmpty = empty(conversation);
+        boolean unbound = binding == null || binding.selection().mode() == WorkspaceSelection.Mode.NONE;
+        boolean deferredBindOnly = projectConversation && isOwner && !isEmpty && unbound
+                && deferredBindState != null && deferredBindState.get() == DeferredBindState.ALLOWED;
+        boolean editable = (isOwner && isEmpty) || deferredBindOnly;
         if (binding == null) {
             return projectConversation
                     ? new View(new WorkspaceSelection(WorkspaceSelection.Mode.NONE, null),
-                            "不使用额外参考资料", "", 0, editable, true)
-                    : new View(WorkspaceSelection.defaults(),"沿用 Agent 配置","",0,editable,true);
+                            "不使用额外参考资料", "", 0, editable, true, deferredBindOnly)
+                    : new View(WorkspaceSelection.defaults(),"沿用 Agent 配置","",0,editable,true,false);
         }
-        return view(binding,editable);
+        return view(binding,editable,false,deferredBindOnly);
     }
 
     /**
@@ -385,9 +471,12 @@ public final class WorkspaceSelectionService {
         return messages.list(conversation.tenantId(),conversation.id(),new MessagePageRequest(1,0)).isEmpty();
     }
     private View view(WorkspaceBinding binding, boolean editable) {
-        return view(binding,editable,false);
+        return view(binding,editable,false,false);
     }
     private View view(WorkspaceBinding binding,boolean editable,boolean frozenRun) {
+        return view(binding,editable,frozenRun,false);
+    }
+    private View view(WorkspaceBinding binding,boolean editable,boolean frozenRun,boolean deferredBindOnly) {
         boolean available = binding.selection().mode() != WorkspaceSelection.Mode.IMPORTED;
         if(binding.selection().mode()==WorkspaceSelection.Mode.IMPORTED && imports!=null)
             available=imports.available(new WorkspaceImportScope(binding.tenantId(),binding.principalId(),binding.agentId()),binding.selection().workspaceId(),binding.mappingDigest(),frozenRun);
@@ -396,7 +485,7 @@ public final class WorkspaceSelectionService {
                     && e.id().equals(binding.selection().workspaceId()) && e.tenantId().equals(binding.tenantId())
                     && e.agentIds().contains(binding.agentId()) && digest(e.binding(binding.agentId())).equals(binding.mappingDigest()));
         }
-        return new View(binding.selection(),binding.displayName(),binding.directory(),binding.version(),editable,available);
+        return new View(binding.selection(),binding.displayName(),binding.directory(),binding.version(),editable,available,deferredBindOnly);
     }
     private WorkspaceContextException unavailable(RunRecord run) {
         // Run 内的失败统一由 WorkspaceContextService 诊断和审计，避免在解析层重复记录。
@@ -420,6 +509,20 @@ public final class WorkspaceSelectionService {
     }
 
     /**
+     * 已有消息的固定 Agent 项目会话首次延迟补绑额外参考资料的服务端准入状态。
+     */
+    public enum DeferredBindState {
+        /** 会话无活动运行与待审批任务，且归属项目处于活动状态，允许在当前未绑定时延迟补绑一次。 */
+        ALLOWED,
+        /** 会话仍存在进行中、停止中或待审批任务，暂不允许在执行期间补绑。 */
+        BLOCKED_ACTIVE_RUN,
+        /** 归属项目已归档、身份已漂移或对应项目能力未启用，不允许补绑。 */
+        BLOCKED_PROJECT_INACTIVE,
+        /** 当前会话不具备延迟补绑语义或调用方未提供服务端准入校验上下文，按保守策略拒绝。 */
+        DISABLED
+    }
+
+    /**
      * @param id 逻辑标识
      * @param name 展示名称
      * @param directory 已授权相对位置
@@ -433,11 +536,19 @@ public final class WorkspaceSelectionService {
      * @param maxTotalBytes 总字节预算 */
     public record Catalog(boolean enabled,boolean readOnly,List<Directory> items,int maxFiles,int maxTotalBytes) {}
     /**
+     * 会话或运行参考资料选择的安全只读视图。
+     *
      * @param selection 选择模式
      * @param displayName 选择时名称
      * @param directory 安全相对目录
      * @param version 乐观版本
-     * @param editable 是否允许修改
-     * @param available 当前是否可继续使用 */
-    public record View(WorkspaceSelection selection,String displayName,String directory,long version,boolean editable,boolean available) {}
+     * @param editable 是否允许修改（空会话自由修改，或满足条件的项目会话允许中途补绑一次）
+     * @param available 当前是否可继续使用
+     * @param deferredBindOnly 为 {@code true} 时表示会话已开始且仅允许首次补充绑定一次（落位后立即锁定） */
+    public record View(WorkspaceSelection selection,String displayName,String directory,long version,boolean editable,boolean available,boolean deferredBindOnly) {
+        /** 保留既有 6 参构造签名，默认非中途延迟补绑态。 */
+        public View(WorkspaceSelection selection,String displayName,String directory,long version,boolean editable,boolean available) {
+            this(selection,displayName,directory,version,editable,available,false);
+        }
+    }
 }

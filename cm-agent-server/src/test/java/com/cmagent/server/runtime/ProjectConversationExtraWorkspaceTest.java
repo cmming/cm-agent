@@ -256,7 +256,117 @@ class ProjectConversationExtraWorkspaceTest {
                 MessageRole.USER, owner.displayName(), List.of(MessageContentBlock.text("首条项目消息")),
                 UUID.randomUUID(), NOW));
         assertThat(selections.describe(owner, conv).editable()).isFalse();
-        assertThatThrownBy(() -> selections.update(owner, conv, new WorkspaceSelection(WorkspaceSelection.Mode.NONE, null), 1))
+        assertThat(selections.describe(owner, conv, () -> WorkspaceSelectionService.DeferredBindState.ALLOWED).editable()).isFalse();
+        assertThatThrownBy(() -> selections.update(owner, conv, new WorkspaceSelection(WorkspaceSelection.Mode.NONE, null), 1,
+                () -> WorkspaceSelectionService.DeferredBindState.ALLOWED))
+                .isInstanceOfSatisfying(WorkspaceContextException.class,
+                        ex -> assertThat(ex.code()).isEqualTo(ApiErrorCode.WORKSPACE_SELECTION_CONFLICT));
+    }
+
+    @Test
+    void 已有消息且未绑定的项目会话支持首次延迟补绑一次并立即锁定且普通会话不受放宽影响() throws Exception {
+        // 1. 项目会话发完首条消息仍为 NONE：不同准入态下 describe 与 update 均返回精确语义。
+        var conv = saveProjectConversation(agentId, LocalProjectBinding.PROTOCOL);
+        conversations.append(TENANT, new ConversationMessageDraft(UUID.randomUUID(), TENANT, conv.id(),
+                MessageRole.USER, owner.displayName(), List.of(MessageContentBlock.text("首条未附带额外资料的消息")),
+                UUID.randomUUID(), NOW));
+
+        var allowedView = selections.describe(owner, conv, () -> WorkspaceSelectionService.DeferredBindState.ALLOWED);
+        assertThat(allowedView.selection().mode()).isEqualTo(WorkspaceSelection.Mode.NONE);
+        assertThat(allowedView.editable()).isTrue();
+        assertThat(allowedView.deferredBindOnly()).isTrue();
+
+        assertThat(selections.describe(owner, conv, () -> WorkspaceSelectionService.DeferredBindState.BLOCKED_ACTIVE_RUN).editable()).isFalse();
+        assertThat(selections.describe(owner, conv, () -> WorkspaceSelectionService.DeferredBindState.BLOCKED_PROJECT_INACTIVE).editable()).isFalse();
+        assertThat(selections.describe(otherUser, conv, () -> WorkspaceSelectionService.DeferredBindState.ALLOWED).editable()).isFalse();
+
+        // 运行中与项目归档分别返回可行动冲突原因；延迟补绑拒绝无意义的 NONE 覆盖。
+        assertThatThrownBy(() -> selections.update(owner, conv, new WorkspaceSelection(WorkspaceSelection.Mode.SELECTED, catalogId), 0,
+                () -> WorkspaceSelectionService.DeferredBindState.BLOCKED_ACTIVE_RUN))
+                .isInstanceOfSatisfying(WorkspaceContextException.class, ex -> {
+                    assertThat(ex.code()).isEqualTo(ApiErrorCode.WORKSPACE_SELECTION_CONFLICT);
+                    assertThat(ex.getMessage()).contains("进行中或待审批");
+                });
+        assertThatThrownBy(() -> selections.update(owner, conv, new WorkspaceSelection(WorkspaceSelection.Mode.SELECTED, catalogId), 0,
+                () -> WorkspaceSelectionService.DeferredBindState.BLOCKED_PROJECT_INACTIVE))
+                .isInstanceOfSatisfying(WorkspaceContextException.class, ex -> {
+                    assertThat(ex.code()).isEqualTo(ApiErrorCode.WORKSPACE_SELECTION_CONFLICT);
+                    assertThat(ex.getMessage()).contains("归档或状态不可用");
+                });
+        assertThatThrownBy(() -> selections.update(owner, conv, new WorkspaceSelection(WorkspaceSelection.Mode.NONE, null), 0,
+                () -> WorkspaceSelectionService.DeferredBindState.ALLOWED))
+                .isInstanceOfSatisfying(WorkspaceContextException.class, ex -> {
+                    assertThat(ex.code()).isEqualTo(ApiErrorCode.WORKSPACE_SELECTION_INVALID);
+                    assertThat(ex.getMessage()).contains("首次补充绑定");
+                });
+
+        // 2. 首次补绑 SELECTED 成功：协议见证保持 4、审计带 deferred=true、立刻锁定且可预览。
+        var bound = selections.update(owner, conv, new WorkspaceSelection(WorkspaceSelection.Mode.SELECTED, catalogId), 0,
+                () -> WorkspaceSelectionService.DeferredBindState.ALLOWED);
+        assertThat(bound.selection().mode()).isEqualTo(WorkspaceSelection.Mode.SELECTED);
+        assertThat(bound.version()).isEqualTo(1L);
+        assertThat(bound.editable()).isFalse();
+        assertThat(bound.deferredBindOnly()).isFalse();
+        assertThat(conversations.workspaceProtocol(TENANT, agentId, conv.id())).isEqualTo(LocalProjectBinding.PROTOCOL);
+        org.mockito.Mockito.verify(audit).append(eq(TENANT), eq(owner.principalId()), eq("WORKSPACE_SELECT"),
+                eq("CONVERSATION"), eq(conv.id().toString()), eq("SUCCEEDED"),
+                org.mockito.ArgumentMatchers.contains("deferred=true"));
+        assertThat(previewService.listConversationFiles(owner, conv, "", 100).items())
+                .extracting(WorkspacePreviewService.Item::path).containsExactly("guide.md");
+
+        // 补绑后立即永久锁定，即使再次传入 ALLOWED 也拒绝改绑或清除。
+        var afterBind = selections.describe(owner, conv, () -> WorkspaceSelectionService.DeferredBindState.ALLOWED);
+        assertThat(afterBind.editable()).isFalse();
+        assertThat(afterBind.deferredBindOnly()).isFalse();
+        assertThatThrownBy(() -> selections.update(owner, conv, new WorkspaceSelection(WorkspaceSelection.Mode.NONE, null), 1,
+                () -> WorkspaceSelectionService.DeferredBindState.ALLOWED))
+                .isInstanceOfSatisfying(WorkspaceContextException.class,
+                        ex -> assertThat(ex.code()).isEqualTo(ApiErrorCode.WORKSPACE_SELECTION_CONFLICT));
+
+        // 3. 空会话曾绑定后清空回 NONE（version=2）再发首条消息，依然允许中途首次补绑 IMPORTED 且保持协议 4。
+        var convImport = saveProjectConversation(agentId, LocalProjectBinding.PROTOCOL);
+        selections.update(owner, convImport, new WorkspaceSelection(WorkspaceSelection.Mode.SELECTED, catalogId), 0);
+        var cleared = selections.update(owner, convImport, new WorkspaceSelection(WorkspaceSelection.Mode.NONE, null), 1);
+        assertThat(cleared.version()).isEqualTo(2L);
+        conversations.append(TENANT, new ConversationMessageDraft(UUID.randomUUID(), TENANT, convImport.id(),
+                MessageRole.USER, owner.displayName(), List.of(MessageContentBlock.text("首条消息")),
+                UUID.randomUUID(), NOW));
+
+        byte[] payload = "延迟补绑本机导入资料".getBytes(StandardCharsets.UTF_8);
+        String sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(payload));
+        UUID batchId = UUID.randomUUID();
+        var scope = new WorkspaceImportScope(TENANT, owner.principalId(), agentId);
+        var file = new WorkspaceImportFile(UUID.randomUUID(), "single-note.md", payload.length, sha);
+        var draft = WorkspaceImport.draft(batchId, scope, "single-note.md", List.of(file), NOW, NOW.plus(Duration.ofMinutes(30)));
+        var limits = WorkspaceImportLimits.defaults();
+        assertThat(importRows.reserve(draft, limits, NOW)).isTrue();
+        var lease = importRows.acquire(scope, batchId, WorkspaceImportLease.Kind.UPLOAD, Duration.ofMinutes(1), NOW).orElseThrow();
+        assertThat(importRows.stored(scope, batchId, file.id(), 1, lease.token(), NOW)).isPresent();
+        assertThat(importRows.complete(scope, batchId, 2, lease.token(), limits, NOW)).isPresent();
+        importRows.release(scope, batchId, lease.token());
+
+        var deferredImportView = selections.describe(owner, convImport, () -> WorkspaceSelectionService.DeferredBindState.ALLOWED);
+        assertThat(deferredImportView.editable()).isTrue();
+        assertThat(deferredImportView.deferredBindOnly()).isTrue();
+        assertThat(deferredImportView.version()).isEqualTo(2L);
+
+        var boundImport = selections.update(owner, convImport, new WorkspaceSelection(WorkspaceSelection.Mode.IMPORTED, batchId), 2,
+                () -> WorkspaceSelectionService.DeferredBindState.ALLOWED);
+        assertThat(boundImport.selection().mode()).isEqualTo(WorkspaceSelection.Mode.IMPORTED);
+        assertThat(boundImport.version()).isEqualTo(3L);
+        assertThat(boundImport.editable()).isFalse();
+        assertThat(conversations.workspaceProtocol(TENANT, agentId, convImport.id())).isEqualTo(LocalProjectBinding.PROTOCOL);
+
+        // 4. 普通会话（协议 0）发消息后即使为 NONE 也严格锁定，不能借延迟补绑机制放宽。
+        var ordinary = new Conversation(UUID.randomUUID(), TENANT, agentId, "普通会话", owner.principalId(), NOW, NOW);
+        conversations.save(TENANT, ordinary);
+        selections.update(owner, ordinary, new WorkspaceSelection(WorkspaceSelection.Mode.NONE, null), 0);
+        conversations.append(TENANT, new ConversationMessageDraft(UUID.randomUUID(), TENANT, ordinary.id(),
+                MessageRole.USER, owner.displayName(), List.of(MessageContentBlock.text("普通首条消息")),
+                UUID.randomUUID(), NOW));
+        assertThat(selections.describe(owner, ordinary, () -> WorkspaceSelectionService.DeferredBindState.ALLOWED).editable()).isFalse();
+        assertThatThrownBy(() -> selections.update(owner, ordinary, new WorkspaceSelection(WorkspaceSelection.Mode.SELECTED, catalogId), 1,
+                () -> WorkspaceSelectionService.DeferredBindState.ALLOWED))
                 .isInstanceOfSatisfying(WorkspaceContextException.class,
                         ex -> assertThat(ex.code()).isEqualTo(ApiErrorCode.WORKSPACE_SELECTION_CONFLICT));
     }

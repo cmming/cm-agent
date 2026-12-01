@@ -333,6 +333,29 @@ public final class ClientProjectRunService {
         // 派生资源读取依赖长期见证；执行快照由 prepare/retain 单独核验，终态清理后仍可查历史。
     }
 
+    /**
+     * 只读核验设备项目会话归属的项目当前是否仍处于 {@code ACTIVE} 状态且绑定身份未漂移。
+     *
+     * <p>仅查询持久化元数据而不加项目行锁，避免在会话锁内与 {@link #lock(ClientProjectBinding)}
+     * 形成反向锁序；用于阻止已归档或设备根身份已变化的设备项目会话在中途延迟补绑额外参考资料。</p>
+     *
+     * @param principal 已认证可信主体
+     * @param conversation 已完成归属核验的设备项目会话
+     * @return 设备项目存在、处于活动状态且设备与根身份一致时返回 {@code true}
+     */
+    boolean isProjectActive(PrincipalRef principal, Conversation conversation) {
+        var binding = bindings.conversation(principal.tenantId(), principal.principalId(), conversation.id()).orElse(null);
+        if (binding == null) {
+            return false;
+        }
+        var project = projects.find(principal.tenantId(), principal.principalId(), binding.projectId()).orElse(null);
+        return project != null
+                && project.state() == ClientProject.State.ACTIVE
+                && project.deviceId().equals(binding.deviceId())
+                && project.clientRootId().equals(binding.clientRootId())
+                && project.rootIdentity().equals(binding.rootIdentity());
+    }
+
     public List<Conversation> listConversations(PrincipalRef principal, UUID projectId,
             ConversationPageRequest page) {
         requireProject(principal, projectId, "project:read");

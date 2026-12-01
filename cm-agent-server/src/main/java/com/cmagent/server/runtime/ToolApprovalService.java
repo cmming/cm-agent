@@ -405,10 +405,24 @@ public class ToolApprovalService {
 
     /** 当前会话有 PENDING 审批时禁止再启动一个 Run，避免同一会话状态交叉。 */
     public void requireNoPending(PrincipalRef principal, UUID agentId, UUID conversationId) {
-        if (approvalRepository.hasPending(
-                principal.tenantId(), agentId, conversationId, clock.instant())) {
+        if (hasPending(principal, agentId, conversationId)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "当前会话存在待审批操作，请先完成审批");
         }
+    }
+
+    /**
+     * 只读检查当前会话是否存在未过期的待审批请求。
+     *
+     * <p>用于判断项目会话是否处于无待审批的空闲窗口，避免在审批等待恢复期间补绑参考资料导致前后语义漂移。</p>
+     *
+     * @param principal 已认证可信主体
+     * @param agentId 会话所属 Agent 标识
+     * @param conversationId 目标会话标识
+     * @return 存在未过期 PENDING 审批时返回 {@code true}
+     */
+    boolean hasPending(PrincipalRef principal, UUID agentId, UUID conversationId) {
+        return approvalRepository.hasPending(
+                principal.tenantId(), agentId, conversationId, clock.instant());
     }
 
     /**

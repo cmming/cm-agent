@@ -8,7 +8,10 @@ import com.cmagent.core.domain.AgentDefinition;
 import com.cmagent.core.domain.AgentRunRequest;
 import com.cmagent.core.domain.AgentRunResult;
 import com.cmagent.core.domain.Conversation;
+import com.cmagent.core.domain.ConversationMessageDraft;
 import com.cmagent.core.domain.LocalProjectBinding;
+import com.cmagent.core.domain.MessageContentBlock;
+import com.cmagent.core.domain.MessageRole;
 import com.cmagent.core.domain.ModelConfig;
 import com.cmagent.core.domain.ModelProviderType;
 import com.cmagent.core.domain.ProjectRuntimeContext;
@@ -16,8 +19,10 @@ import com.cmagent.core.domain.RunRecord;
 import com.cmagent.core.domain.RunStatus;
 import com.cmagent.core.domain.WorkspaceContextResource;
 import com.cmagent.core.repository.AgentDefinitionRepository;
+import com.cmagent.core.repository.ConversationMessageRepository;
 import com.cmagent.core.repository.ConversationRepository;
 import com.cmagent.core.repository.ModelConfigRepository;
+import com.cmagent.core.repository.RunRepository;
 import com.cmagent.core.runtime.AgentRuntime;
 import com.cmagent.core.security.OperationAuthorizationMode;
 import com.cmagent.server.CmAgentServerApplication;
@@ -107,6 +112,8 @@ class ConversationReferenceControllerTest {
     @Autowired AgentDefinitionRepository agents;
     @Autowired ModelConfigRepository models;
     @Autowired ConversationRepository conversations;
+    @Autowired ConversationMessageRepository messages;
+    @Autowired RunRepository runs;
     @Autowired ConversationService conversationService;
     @Autowired LocalProjectResourceAccess localProjectResources;
     @Autowired LocalProjectRunService localProjectRuns;
@@ -342,6 +349,138 @@ class ConversationReferenceControllerTest {
         mvc.perform(auth(put("/api/agents/" + agentId + "/conversations/" + convId + "/workspace"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"workspaceSelection\":{\"mode\":\"NONE\"},\"expectedVersion\":1}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("WORKSPACE_SELECTION_CONFLICT"));
+    }
+
+    @Test
+    void 已有消息且未附带额外参考资料的项目会话支持中途首次补绑一次且受运行中与归档保护() throws Exception {
+        Instant now = Instant.now();
+        UUID convId = UUID.randomUUID();
+        var projectConv = new Conversation(convId, TENANT_A, agentId, "延迟补绑项目会话", owner.principalId(), now, now);
+        conversations.saveWithWorkspaceProtocol(TENANT_A, projectConv, LocalProjectBinding.PROTOCOL);
+
+        var convBinding = new LocalProjectBinding(TENANT_A, owner.principalId(), projectId, agentId, convId, null,
+                UUID.randomUUID(), "a".repeat(64), "node-1", 1L, now);
+        when(localProjectResources.conversation(any(), any())).thenReturn(convBinding);
+        when(localProjectRuns.isProjectActive(any(), any())).thenReturn(true);
+        when(localProjectRuns.preflight(any(), any(), any(UUID.class))).thenAnswer(inv -> {
+            UUID runId = inv.getArgument(2);
+            return new LocalProjectBinding(TENANT_A, owner.principalId(), projectId, agentId, convId, runId,
+                    convBinding.rootBindingId(), convBinding.rootIdentity(), "node-1", 1L, now);
+        });
+        when(localProjectRuns.prepare(any(), any(RunRecord.class), any(UUID.class), any(), anyBoolean()))
+                .thenAnswer(inv -> {
+                    RunRecord run = inv.getArgument(1);
+                    var runBinding = new LocalProjectBinding(TENANT_A, owner.principalId(), projectId, agentId, convId,
+                            run.id(), convBinding.rootBindingId(), convBinding.rootIdentity(), "node-1", 1L, now);
+                    return new ProjectRuntimeContext(runBinding, Set.of(), OperationAuthorizationMode.ASK_ON_RISK);
+                });
+        when(localProjectRuns.prepare(any(), any(RunRecord.class), any(UUID.class), any(), any(), anyBoolean()))
+                .thenAnswer(inv -> {
+                    RunRecord run = inv.getArgument(1);
+                    OperationAuthorizationMode mode = inv.getArgument(4);
+                    var runBinding = new LocalProjectBinding(TENANT_A, owner.principalId(), projectId, agentId, convId,
+                            run.id(), convBinding.rootBindingId(), convBinding.rootIdentity(), "node-1", 1L, now);
+                    return new ProjectRuntimeContext(runBinding, Set.of(),
+                            mode == null ? OperationAuthorizationMode.ASK_ON_RISK : mode);
+                });
+
+        // 1. 首轮不附加额外参考资料完成对话，workspaceContext 应为空。
+        mvc.perform(auth(post("/api/agents/" + agentId + "/conversations/" + convId + "/messages"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"input\":\"先看下项目目录结构\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.run.status").value("SUCCEEDED"));
+        assertThat(lastRuntimeRequest.get().workspaceContext()).isNull();
+
+        // 2. 项目已归档或不可用时，GET 返回 editable=false 且 PUT 被 409 拒绝。
+        when(localProjectRuns.isProjectActive(any(), any())).thenReturn(false);
+        mvc.perform(auth(get("/api/agents/" + agentId + "/conversations/" + convId + "/workspace")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.editable").value(false))
+                .andExpect(jsonPath("$.deferredBindOnly").value(false));
+        mvc.perform(auth(put("/api/agents/" + agentId + "/conversations/" + convId + "/workspace"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"workspaceSelection\":{\"mode\":\"SELECTED\",\"workspaceId\":\"" + catalogId + "\"},\"expectedVersion\":0}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("WORKSPACE_SELECTION_CONFLICT"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("归档")));
+
+        // 3. 存在活动 Run 时，GET 返回 editable=false 且 PUT 被 409 拒绝。
+        when(localProjectRuns.isProjectActive(any(), any())).thenReturn(true);
+        UUID activeRunId = UUID.randomUUID();
+        var activeRun = RunRecord.create(activeRunId, TENANT_A, agentId, owner.principalId(), "进行中的任务", now);
+        runs.saveWithWorkspaceProtocol(TENANT_A, activeRun, LocalProjectBinding.PROTOCOL);
+        when(localProjectResources.run(any(), any())).thenReturn(new LocalProjectBinding(
+                TENANT_A, owner.principalId(), projectId, agentId, convId, activeRunId,
+                convBinding.rootBindingId(), convBinding.rootIdentity(), "node-1", 1L, now));
+        messages.append(TENANT_A, new ConversationMessageDraft(UUID.randomUUID(), TENANT_A, convId,
+                MessageRole.USER, owner.displayName(), List.of(MessageContentBlock.text("进行中的任务")), activeRunId, now));
+
+        mvc.perform(auth(get("/api/agents/" + agentId + "/conversations/" + convId + "/workspace")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.editable").value(false))
+                .andExpect(jsonPath("$.deferredBindOnly").value(false));
+        mvc.perform(auth(put("/api/agents/" + agentId + "/conversations/" + convId + "/workspace"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"workspaceSelection\":{\"mode\":\"SELECTED\",\"workspaceId\":\"" + catalogId + "\"},\"expectedVersion\":0}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("WORKSPACE_SELECTION_CONFLICT"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("进行中或待审批")));
+
+        // 结束该 Run 后恢复可补绑态。
+        runs.complete(TENANT_A, activeRunId, RunStatus.SUCCEEDED, "完成", "", now.plusSeconds(1));
+
+        // 4. 空闲活动项目会话返回 editable=true 且 deferredBindOnly=true；首次补绑 SELECTED 后立刻锁定。
+        mvc.perform(auth(get("/api/agents/" + agentId + "/conversations/" + convId + "/workspace")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.selection.mode").value("NONE"))
+                .andExpect(jsonPath("$.editable").value(true))
+                .andExpect(jsonPath("$.deferredBindOnly").value(true));
+
+        mvc.perform(auth(put("/api/agents/" + agentId + "/conversations/" + convId + "/workspace"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"workspaceSelection\":{\"mode\":\"SELECTED\",\"workspaceId\":\"" + catalogId + "\"},\"expectedVersion\":0}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.selection.mode").value("SELECTED"))
+                .andExpect(jsonPath("$.version").value(1))
+                .andExpect(jsonPath("$.editable").value(false))
+                .andExpect(jsonPath("$.deferredBindOnly").value(false));
+        assertThat(conversations.workspaceProtocol(TENANT_A, agentId, convId)).isEqualTo(LocalProjectBinding.PROTOCOL);
+
+        // 5. 后续轮次立即获得补绑的项目外只读参考资料快照，且不可二次改绑。
+        mvc.perform(auth(post("/api/agents/" + agentId + "/conversations/" + convId + "/messages"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"input\":\"结合架构规范评审代码\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.run.status").value("SUCCEEDED"));
+        assertThat(lastRuntimeRequest.get().workspaceContext()).isNotNull();
+        assertThat(lastRuntimeRequest.get().workspaceContext().resources())
+                .extracting(WorkspaceContextResource::path)
+                .containsExactly("guide.md");
+
+        mvc.perform(auth(put("/api/agents/" + agentId + "/conversations/" + convId + "/workspace"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"workspaceSelection\":{\"mode\":\"NONE\"},\"expectedVersion\":1}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("WORKSPACE_SELECTION_CONFLICT"));
+
+        // 6. 普通会话（无项目来源）在 NONE 态发完首条消息后仍严格锁定，不能走延迟补绑。
+        reset(localProjectResources, localProjectRuns);
+        var ordinary = conversationService.create(owner, agentId, new com.cmagent.core.domain.WorkspaceSelection(
+                com.cmagent.core.domain.WorkspaceSelection.Mode.NONE, null));
+        mvc.perform(auth(post("/api/agents/" + agentId + "/conversations/" + ordinary.id() + "/messages"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"input\":\"普通首轮\"}"))
+                .andExpect(status().isOk());
+        mvc.perform(auth(get("/api/agents/" + agentId + "/conversations/" + ordinary.id() + "/workspace")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.editable").value(false))
+                .andExpect(jsonPath("$.deferredBindOnly").value(false));
+        mvc.perform(auth(put("/api/agents/" + agentId + "/conversations/" + ordinary.id() + "/workspace"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"workspaceSelection\":{\"mode\":\"SELECTED\",\"workspaceId\":\"" + catalogId + "\"},\"expectedVersion\":1}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("WORKSPACE_SELECTION_CONFLICT"));
     }

@@ -176,7 +176,27 @@ public class ConversationService {
     }
 
     /**
+     * 查询会话参考资料绑定视图，并附带服务端权威的“已有消息项目会话首次延迟补绑”准入判定。
+     *
+     * @param principal 已认证可信主体
+     * @param agentId 当前 Agent 标识
+     * @param conversationId 会话标识
+     * @return 当前绑定的安全只读视图
+     */
+    public WorkspaceSelectionService.View describeWorkspace(PrincipalRef principal, UUID agentId, UUID conversationId) {
+        if (workspaceSelections == null) {
+            throw new IllegalStateException("当前服务未装配工作区选择能力");
+        }
+        Conversation conversation = get(principal, agentId, conversationId);
+        return workspaceSelections.describe(principal, conversation, () -> resolveDeferredBindState(principal, conversation));
+    }
+
+    /**
      * 条件改绑与首发使用相同锁顺序；跨实例由 Repository 行锁串行化，事务不包含文件或模型调用。
+     *
+     * <p>已有消息但尚未附加额外参考资料的固定 Agent 项目会话会在持有会话锁之后再复核
+     * 无活动 Run、无待审批及项目 {@code ACTIVE} 状态，允许首次延迟补绑一次并立即锁定。</p>
+     *
      * @param principal 可信主体
      * @param agentId 当前 Agent
      * @param conversationId 会话标识
@@ -186,8 +206,49 @@ public class ConversationService {
      */
     public WorkspaceSelectionService.View updateWorkspace(PrincipalRef principal, UUID agentId, UUID conversationId,
             com.cmagent.core.domain.WorkspaceSelection selection, long expectedVersion) {
-        return executionService.controls().withConversation(conversationId, () -> inTransaction(() ->
-                workspaceSelections.update(principal, get(principal, agentId, conversationId), selection, expectedVersion)));
+        return executionService.controls().withConversation(conversationId, () -> inTransaction(() -> {
+            Conversation conversation = get(principal, agentId, conversationId);
+            return workspaceSelections.update(principal, conversation, selection, expectedVersion,
+                    () -> resolveDeferredBindState(principal, conversation));
+        }));
+    }
+
+    /**
+     * 计算固定 Agent 项目会话中途首次补绑额外参考资料的服务端准入状态。
+     *
+     * <p>此检查全程只读且不加项目行锁，仅在项目会话存在历史消息且当前未绑定额外资料时触发；
+     * 既确保运行/审批期间和已归档项目无法补绑，又避免在会话行锁内引入反向锁序。</p>
+     */
+    private WorkspaceSelectionService.DeferredBindState resolveDeferredBindState(
+            PrincipalRef principal, Conversation conversation) {
+        if (conversation.agentId() == null) {
+            return WorkspaceSelectionService.DeferredBindState.DISABLED;
+        }
+        int protocol = conversationRepository.supportsWorkspaceProtocol()
+                ? conversationRepository.workspaceProtocol(principal.tenantId(), conversation.agentId(), conversation.id())
+                : 0;
+        boolean localProject = protocol == LocalProjectBinding.PROTOCOL
+                || conversationRepository.hasLocalProjectSource(principal.tenantId(), conversation.agentId(), conversation.id());
+        boolean clientProject = protocol == ClientProjectBinding.PROTOCOL
+                || conversationRepository.hasClientProjectSource(principal.tenantId(), conversation.agentId(), conversation.id());
+        if (!localProject && !clientProject) {
+            return WorkspaceSelectionService.DeferredBindState.DISABLED;
+        }
+        if (localProject && clientProject) {
+            return WorkspaceSelectionService.DeferredBindState.BLOCKED_PROJECT_INACTIVE;
+        }
+        if (activeResolved(principal, conversation) != null
+                || (approvalService != null && approvalService.hasPending(principal, conversation.agentId(), conversation.id()))) {
+            return WorkspaceSelectionService.DeferredBindState.BLOCKED_ACTIVE_RUN;
+        }
+        if (localProject) {
+            return projectRuns != null && projectRuns.isProjectActive(principal, conversation)
+                    ? WorkspaceSelectionService.DeferredBindState.ALLOWED
+                    : WorkspaceSelectionService.DeferredBindState.BLOCKED_PROJECT_INACTIVE;
+        }
+        return clientProjectRuns != null && clientProjectRuns.isProjectActive(principal, conversation)
+                ? WorkspaceSelectionService.DeferredBindState.ALLOWED
+                : WorkspaceSelectionService.DeferredBindState.BLOCKED_PROJECT_INACTIVE;
     }
 
     /**

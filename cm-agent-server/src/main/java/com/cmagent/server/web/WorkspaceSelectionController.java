@@ -49,13 +49,13 @@ public final class WorkspaceSelectionController {
         return selections.catalog(principal, agentId);
     }
 
-    /** 无绑定的历史会话按 DEFAULT 视图返回，不补写或推断历史。 */
+    /** 无绑定的历史会话按 DEFAULT 视图返回，不补写或推断历史；项目会话附带服务端延迟补绑资格。 */
     @GetMapping("/conversations/{conversationId}/workspace")
     public WorkspaceSelectionService.View get(@PathVariable("agentId") UUID agentId, @PathVariable("conversationId") UUID conversationId,
             Authentication authentication) {
         var principal = principal(authentication);
         authorize(principal, "agent:read", agentId);
-        return selections.describe(principal, conversations.get(principal, agentId, conversationId));
+        return conversations.describeWorkspace(principal, agentId, conversationId);
     }
 
     /** 版本条件和创建者/空会话限制在锁内验证；写入失败不能自动重试。 */

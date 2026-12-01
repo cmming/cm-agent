@@ -250,6 +250,31 @@ final class LocalProjectRunService {
     }
     /** 供原owner历史差异/输出面板使用，不能把恢复检查点的TTL当作历史读取授权。 */
     void verifyResource(PrincipalRef principal,RunRecord run){resources.run(principal,run);}
+
+    /**
+     * 只读核验本机项目会话归属的项目当前是否仍处于 {@code ACTIVE} 状态且绑定身份未漂移。
+     *
+     * <p>仅查询持久化元数据，不触碰本机文件系统或解密根密文，也不会加项目行锁，避免在会话控制锁
+     * 内触发与 {@link #lock(LocalProjectBinding)} 相反的锁顺序。用于阻止已归档或根已变更的项目会话
+     * 执行中途首次延迟补绑额外参考资料。</p>
+     *
+     * @param principal 已认证可信主体
+     * @param conversation 已完成归属核验的本机项目会话
+     * @return 项目存在、处于活动状态且根与节点身份一致时返回 {@code true}
+     */
+    boolean isProjectActive(PrincipalRef principal, Conversation conversation) {
+        var binding = bindings.conversation(principal.tenantId(), principal.principalId(), conversation.id()).orElse(null);
+        if (binding == null) {
+            return false;
+        }
+        var project = projects.find(principal.tenantId(), principal.principalId(), binding.projectId()).orElse(null);
+        return project != null
+                && project.state() == LocalProject.State.ACTIVE
+                && project.rootBindingId().equals(binding.rootBindingId())
+                && project.rootIdentity().equals(binding.rootIdentity())
+                && project.nodeId().equals(binding.nodeId());
+    }
+
     private static String user(RunRecord run) { return run.tenantId() + ":" + run.principalId(); }
 
     /**
