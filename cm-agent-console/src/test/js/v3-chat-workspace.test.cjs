@@ -384,23 +384,47 @@ test("统一作用域驱动双槽位显隐、页内项目文件搜索与资源�
     assert.equal(projectSlot.hidden, true);
     assert.equal(filesSection.children[1].hidden, true, "统一模式应始终隐藏 legacyFiles");
 
-    // 2. 切入项目会话：双槽位同时展示项目文件与项目外额外参考资料，并显露项目外参考资料小节头；新标签页“当前项目文件”在页内切到文件标签。
-    const refHeading = referenceSlot.querySelector(".v3-workbench-slot-heading");
-    assert.ok(refHeading);
-    assert.equal(refHeading.hidden, true, "普通会话不重复显示项目外参考资料小节头");
+    // 2. 切入项目会话：顶部分段标签在「项目文件」与「项目外参考」间切换，默认显示项目文件与底部紧凑状态条；新标签页“当前项目文件”在页内切到文件标签。
+    const subtabs = get("v3FilesSubtabs");
+    const dock = get("v3ExtraRefDock");
+    assert.ok(subtabs);
+    assert.ok(dock);
+    assert.equal(subtabs.hidden, true, "普通会话不显示分段标签");
+    assert.equal(dock.hidden, true, "普通会话不显示底部项目外参考状态条");
     dom.document.body.dataset.chatScope = "project-local";
     projectCtx.hidden = false;
     adapter.setFilesProject({id: "proj-1", source: "local", state: "ACTIVE"}, {});
     assert.equal(currentProject.id, "proj-1");
-    assert.equal(referenceSlot.hidden, false);
-    assert.equal(refHeading.hidden, false);
+    assert.equal(subtabs.hidden, false);
     assert.equal(projectSlot.hidden, false);
+    assert.equal(referenceSlot.hidden, true, "默认激活「项目文件」分组，避免双浏览器纵向堆叠");
+    assert.equal(dock.hidden, false);
+
+    // 点击分段标签与键盘方向键可在「项目文件」与「项目外参考」间切换。
+    const refTabBtn = subtabs.querySelector('[data-files-tab="reference"]');
+    const projTabBtn = subtabs.querySelector('[data-files-tab="project"]');
+    subtabs.dispatchEvent({type: "click", target: refTabBtn});
+    assert.equal(projectSlot.hidden, true);
+    assert.equal(referenceSlot.hidden, false);
+    assert.equal(dock.hidden, true);
+    assert.equal(refTabBtn.getAttribute("aria-selected"), "true");
+    subtabs.dispatchEvent({type: "keydown", key: "ArrowLeft", target: refTabBtn, preventDefault() {}});
+    assert.equal(projectSlot.hidden, false);
+    assert.equal(referenceSlot.hidden, true);
+    assert.equal(projTabBtn.getAttribute("aria-selected"), "true");
+
+    // 点击底部紧凑状态条可直接切到「项目外参考」。
+    const dockBtn = dock.querySelector(".v3-extra-ref-dock-btn");
+    dockBtn.dispatchEvent({type: "click"});
+    assert.equal(referenceSlot.hidden, false);
+    assert.equal(projectSlot.hidden, true);
 
     const home = get("v3WorkbenchHome");
     const projectResource = [...home.querySelectorAll("button")].find(btn => btn.textContent.includes("当前项目文件"));
     assert.ok(projectResource, "常用资源中的当前项目文件应为页内按钮而非外跳链接");
     dom.context.dispatchEvent({type: "click", target: projectResource});
     assert.equal(filesSection.hidden, false);
+    assert.equal(projectSlot.hidden, false, "从常用资源「当前项目文件」进入时自动切回项目文件分组");
     assert.equal(visibleStates.at(-1), true);
 
     // 3. 工作台搜索在统一模式下只提供页内项目搜索并触发 focusSearch（不再外跳已下线的项目管理页），切回普通会话后移除项目搜索项。
@@ -560,12 +584,58 @@ test("输入栏文件弹出菜单按会话作用域和锁定态切换操作并�
     composerMenu.dispatchEvent({type: "click", target: composerMenu.querySelector('[data-composer-action="project-search"]')});
     assert.deepEqual(searchCalls, [""]);
     assert.equal(composerMenu.hidden, true);
-    // 项目会话双槽位同时可见（上方项目文件 + 下方项目外额外参考资料）。
+    // 项目会话通过分段切换呈现，默认显示项目文件与底部参考状态条，切到参考分组后显露项目外参考资料。
     assert.equal(dom.document.querySelector('[data-files-slot="project"]').hidden, false);
+    assert.equal(dom.document.querySelector('[data-files-slot="reference"]').hidden, true);
+    assert.equal(dom.document.getElementById("v3FilesSubtabs").hidden, false);
+
+    // 5. 项目会话已附加项目外资料时：图标透出指示标记，菜单回显资料名称并提供查看与一键移除。
+    let cleared = 0;
+    adapter.setClearWorkspaceHandler(() => { cleared += 1; });
+    dom.workspace.dataset.workspaceMode = "SELECTED";
+    dom.workspace.dataset.workspaceName = "产品只读参考";
+    dom.workspace.dataset.workspacePaused = "false";
+    dom.workspace.dataset.workspaceDeferred = "false";
+    dom.flush();
+    assert.equal(composerBtn.dataset.hasExtraRef, "true");
+    assert.match(composerBtn.getAttribute("aria-label"), /产品只读参考/);
+    composerBtn.dispatchEvent({type: "click"});
+    assert.match(composerMenu.textContent, /已选：产品只读参考/);
+    const openRefItem = composerMenu.querySelector('[data-composer-action="workspace-open"]');
+    assert.ok(openRefItem);
+    composerMenu.dispatchEvent({type: "click", target: openRefItem});
     assert.equal(dom.document.querySelector('[data-files-slot="reference"]').hidden, false);
+    assert.equal(dom.document.querySelector('[data-files-slot="project"]').hidden, true);
+    composerBtn.dispatchEvent({type: "click"});
+    const clearItem = composerMenu.querySelector('[data-composer-action="workspace-clear"]');
+    assert.ok(clearItem);
+    composerMenu.dispatchEvent({type: "click", target: clearItem});
+    assert.equal(cleared, 1);
+
+    // 5b. P2-2：已开始项目会话未附加资料且支持中途首次补绑时，子标签徽章、底部状态条与弹出菜单明确呈现“可补绑一次”。
+    dom.workspace.dataset.workspaceMode = "NONE";
+    dom.workspace.dataset.workspaceName = "";
+    dom.workspace.dataset.workspaceState = "editable";
+    dom.workspace.dataset.workspaceDeferred = "true";
+    chooseBtn.disabled = false;
+    dom.flush();
+    const refSubtabBadge = dom.document.querySelector('[data-files-tab="reference"] .v3-files-subtab-badge');
+    assert.equal(refSubtabBadge.textContent, "可补绑");
+    assert.equal(refSubtabBadge.dataset.tone, "active");
+    const dock = dom.document.getElementById("v3ExtraRefDock");
+    assert.match(dock.textContent, /会话中途可补绑一次/);
+    assert.match(dock.textContent, /去补绑/);
+    composerBtn.dispatchEvent({type: "click"});
+    assert.match(composerMenu.textContent, /可补绑一次/);
+    assert.match(composerMenu.textContent, /补绑项目外登记目录/);
+    assert.match(composerMenu.textContent, /从我的电脑导入并补绑/);
+    composerBtn.dispatchEvent({type: "click"});
 
     // 历史原生无 Agent 项目会话进入 unsupported 时，项目菜单展示只读引导而不给误导性配置按钮。
+    dom.workspace.dataset.workspaceMode = "NONE";
+    dom.workspace.dataset.workspaceName = "";
     dom.workspace.dataset.workspaceState = "unsupported";
+    dom.workspace.dataset.workspaceDeferred = "false";
     chooseBtn.disabled = true;
     dom.flush();
     composerBtn.dispatchEvent({type: "click"});

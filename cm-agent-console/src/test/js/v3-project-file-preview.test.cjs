@@ -279,6 +279,7 @@ test("普通会话参考资料 reader 与 workspace 变体支持会话/草稿查
     });
     assert.match(html, /id="v3WorkspaceFileFilter"/);
     assert.match(html, /data-file-variant="workspace"/);
+    assert.match(html, /自动只读注入模型，无需手动引用/);
     assert.doesNotMatch(html, /data-files-slot="project-extra"/);
     assert.equal(wsPanel.hasActive(), false);
     wsPanel.setProject({

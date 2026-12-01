@@ -423,13 +423,13 @@ class ConsoleResourceTest {
             String original = resource("META-INF/resources/console/v2/" + page + ".html");
             String workspace = resource("META-INF/resources/console/v3/" + page + ".html");
             assertThat(workspace).as("V3 页面 %s", page)
-                    .contains("data-console-version=\"v3\"", "/assets/console-core.js?v=2.0.24",
-                            "/assets/app.js?v=2.0.58", "/console/v2/assets/skills.js?v=2.1.2",
+                    .contains("data-console-version=\"v3\"", "/assets/console-core.js?v=2.0.25",
+                            "/assets/app.js?v=2.0.60", "/console/v2/assets/skills.js?v=2.1.2",
                             "/console/v2/assets/project-development.js?v=1.3.1",
                             "/console/v2/assets/local-projects.js?v=1.4.2",
                             "/console/v2/assets/client-projects.js?v=1.3.2",
-                            "/console/v3/assets/workspace.js?v=3.2.1", "/console/v3/assets/chat-workspace.js?v=3.11.0",
-                            "/console/v3/assets/project-file-preview.js?v=3.10.0",
+                            "/console/v3/assets/workspace.js?v=3.2.1", "/console/v3/assets/chat-workspace.js?v=3.13.0",
+                            "/console/v3/assets/project-file-preview.js?v=3.11.0",
                             "/console/v3/assets/project-operations.js?v=3.1.0",
                             "/console/v3/assets/chat-navigation.js?v=3.7.0")
                     .doesNotContain("localStorage", "sessionStorage", "模拟回答", "示例预览", "/console/v3/projects.html")
@@ -447,6 +447,10 @@ class ConsoleResourceTest {
                         "id=\"v3ContextToggle\"", "id=\"v3ContextPanel\"",
                         "id=\"v3ComposerFilesMenu\"", "aria-haspopup=\"menu\"",
                         "id=\"v3WorkspaceLockBadge\"", "id=\"v3WorkspaceMeta\"",
+                        "id=\"chatWorkspaceImport\"", "id=\"chatWorkspaceClear\"",
+                        "id=\"chatWorkspaceSubtitle\"", "id=\"chatNativeDraftNote\"",
+                        "id=\"chatNativeChooseFiles\"", "id=\"chatNativeFileInput\"",
+                        "id=\"v3ExtraReferenceBar\"", "id=\"v3ExtraReferenceChip\"",
                         "id=\"v3ReferencedFilesBar\"", "id=\"v3ReferencedFilesList\"", "id=\"v3ReferencedFilesClear\"");
             } else if (!"login".equals(page)) {
                 assertThat(workspace).as("V3 非聊天页 %s 不保留无效工作台控件和静态头像", page)

@@ -23,11 +23,12 @@
         const unified = () => Boolean($("v3UnifiedConversationNavigation"));
         let active = false, observer = null, pendingBefore = false;
         let selectedTab = null, nextTabId = 0, menuOpen = false, lastScope = "", lastMenuSignature = "";
+        let activeFilesTab = "project";
         const openTabs = [];
         const borrowed = [], projectBorrowed = [], listeners = [], created = [];
         let groups = null, tabs = null, searchInput = null, searchResults = null;
         let projectResource = null, projectManageResource = null, projectFiles = null, ordinaryNotice = null, projectNotice = null;
-        let filePreview = null, workspacePreview = null, referenceHandler = null, manageProjectHandler = null;
+        let filePreview = null, workspacePreview = null, referenceHandler = null, manageProjectHandler = null, clearWorkspaceHandler = null;
 
         function listen(node, name, action, options) {
             if (!node) return;
@@ -74,8 +75,21 @@
             if (activeProject && !activeProject.hidden) return "project-local";
             return isProject() ? "project-local" : "ordinary";
         }
+        function setFilesTab(tab, focus = false) {
+            activeFilesTab = tab === "reference" ? "reference" : "project";
+            if (!groups?.filesTabProject || !groups?.filesTabReference) return;
+            const projectSelected = activeFilesTab === "project";
+            groups.filesTabProject.setAttribute("aria-selected", String(projectSelected));
+            groups.filesTabProject.tabIndex = projectSelected ? 0 : -1;
+            groups.filesTabProject.classList.toggle("is-active", projectSelected);
+            groups.filesTabReference.setAttribute("aria-selected", String(!projectSelected));
+            groups.filesTabReference.tabIndex = projectSelected ? -1 : 0;
+            groups.filesTabReference.classList.toggle("is-active", !projectSelected);
+            if (focus) (projectSelected ? groups.filesTabProject : groups.filesTabReference).focus?.();
+        }
         function openProjectSearch(query = "") {
             const trimmed = typeof query === "string" ? query.trim() : "";
+            setFilesTab("project");
             if (trimmed) filePreview?.focusSearch?.(trimmed);
             openView("files", true, false);
             sync();
@@ -84,39 +98,54 @@
         }
         function openWorkspaceSearch(query = "") {
             const trimmed = typeof query === "string" ? query.trim() : "";
+            if (chatScope() !== "ordinary") setFilesTab("reference");
             if (trimmed) workspacePreview?.focusSearch?.(trimmed);
             openView("files", true, false);
             sync();
             if (!trimmed) workspacePreview?.focusSearch?.("");
             else $("v3WorkspaceFileFilter")?.focus?.();
         }
+        function openReferenceFiles(focus = false) {
+            if (chatScope() !== "ordinary") setFilesTab("reference");
+            openView("files", true, focus);
+            sync();
+        }
         function openWorkspaceDialog(source) {
             const choose = $("chatWorkspaceChoose");
             if (!choose || choose.disabled) {
-                openView("files", true, true);
-                sync();
+                openReferenceFiles(true);
                 return;
             }
             choose.click();
             if (source === "server") $("chatWorkspaceServer")?.click();
             else if (source === "computer") $("chatWorkspaceComputer")?.click();
         }
-        function ordinaryWorkspaceState() {
+        function workspaceCardMeta() {
             const card = $("v3OrdinaryWorkspaceContext");
-            if (card?.dataset?.workspaceState) return card.dataset.workspaceState;
             const choose = $("chatWorkspaceChoose"), renew = $("chatWorkspaceNew");
-            if (choose && !choose.disabled) return "editable";
-            return renew && !renew.hidden ? "locked" : "loading";
+            const state = card?.dataset?.workspaceState
+                || (choose && !choose.disabled ? "editable" : renew && !renew.hidden ? "locked" : "loading");
+            const mode = card?.dataset?.workspaceMode || "";
+            const name = card?.dataset?.workspaceName || "";
+            const paused = card?.dataset?.workspacePaused === "true";
+            const deferred = card?.dataset?.workspaceDeferred === "true";
+            const attached = mode === "SELECTED" || mode === "IMPORTED";
+            return {state, mode, name, paused, deferred, attached};
         }
         function menuSignature() {
             const scope = chatScope();
             const href = $("v3UnifiedProjectFiles")?.getAttribute("href") || "";
             const title = $("chatCurrentAgent")?.textContent || "";
+            const ws = workspaceCardMeta();
             return [
                 scope,
                 title,
                 href,
-                ordinaryWorkspaceState(),
+                ws.state,
+                ws.mode,
+                ws.name,
+                ws.paused,
+                ws.deferred,
                 $("chatWorkspaceSummary")?.textContent || "",
                 Boolean($("chatWorkspaceChoose")?.disabled),
                 Boolean($("chatWorkspaceNew")?.hidden),
@@ -156,7 +185,8 @@
             lastMenuSignature = signature;
             const scope = chatScope();
             menu.replaceChildren();
-            const state = ordinaryWorkspaceState();
+            const ws = workspaceCardMeta();
+            const state = ws.state;
             const choose = $("chatWorkspaceChoose"), renew = $("chatWorkspaceNew"), reload = $("chatWorkspaceReload");
             const canPreviewWorkspace = Boolean(workspacePreview?.hasActive?.());
             const head = node("div", "", "v3-composer-menu-head");
@@ -181,29 +211,59 @@
                 }
                 const divider = node("div", "", "v3-composer-menu-head v3-composer-menu-subhead");
                 const extraLabels = {
-                    editable: "可配置",
-                    locked: "已固定",
-                    unavailable: "不可用",
+                    editable: ws.deferred ? "可补绑一次" : "未附加",
+                    locked: "未附加 · 已固定",
+                    unavailable: "资料不可用",
                     unsupported: "仅新会话支持",
                     error: "读取失败",
                     loading: "读取中"
                 };
-                divider.append(node("strong", "项目外额外参考资料"), node("span", extraLabels[state] || "只读", "v3-composer-menu-tag"));
+                const tagText = ws.attached && ws.name
+                    ? (ws.paused ? `已暂停：${ws.name}` : state === "locked" ? `已固定：${ws.name}` : `已选：${ws.name}`)
+                    : (extraLabels[state] || "只读");
+                const tag = node("span", tagText, "v3-composer-menu-tag");
+                tag.title = tagText;
+                if (ws.attached) {
+                    tag.dataset.tone = ws.paused ? "paused" : state === "locked" ? "locked" : "active";
+                } else if (ws.deferred && state === "editable") {
+                    tag.dataset.tone = "active";
+                }
+                divider.append(node("strong", "项目外额外参考资料"), tag);
                 menu.append(divider);
                 if (state === "editable" && choose && !choose.disabled) {
-                    menu.append(
-                        composerMenuItem("button", "选择项目外登记目录", "为当前项目会话叠加管理员登记的只读目录", "workspace-server"),
-                        composerMenuItem("button", "从我的电脑导入项目外快照", "勾选项目外本机文件并上传为只读快照", "workspace-computer")
-                    );
-                    if (canPreviewWorkspace) {
-                        menu.append(composerMenuItem("button", "搜索项目外参考文件", "在工作台定位参考资料搜索框", "workspace-search"));
+                    if (ws.attached) {
+                        menu.append(
+                            composerMenuItem("button", "查看与预览已选资料", `在工作台查看「${ws.name || "已选资料"}」`, "workspace-open"),
+                            composerMenuItem("button", "更换项目外登记目录", "从管理员登记的只读目录重新选择", "workspace-server"),
+                            composerMenuItem("button", "从我的电脑重新导入快照", "重新选择本机文件或文件夹并上传", "workspace-computer")
+                        );
+                        if (canPreviewWorkspace) {
+                            menu.append(composerMenuItem("button", "搜索项目外参考文件", "在工作台定位参考资料搜索框", "workspace-search"));
+                        }
+                        if (typeof clearWorkspaceHandler === "function") {
+                            menu.append(composerMenuItem("button", "移除项目外参考资料", "取消附加，仅使用当前项目目录", "workspace-clear"));
+                        }
+                    } else if (ws.deferred) {
+                        menu.append(
+                            composerMenuItem("button", "补绑项目外登记目录", "首次补充绑定后即随本会话固定，不可更换", "workspace-server"),
+                            composerMenuItem("button", "从我的电脑导入并补绑", "直接选择本机文件或文件夹并上传，绑定后即固定", "workspace-computer")
+                        );
+                    } else {
+                        menu.append(
+                            composerMenuItem("button", "选择项目外登记目录", "为当前项目会话叠加管理员登记的只读目录", "workspace-server"),
+                            composerMenuItem("button", "从我的电脑导入项目外快照", "直接选择本机文件或文件夹并上传为只读快照", "workspace-computer")
+                        );
                     }
                 } else if (state === "locked" || state === "unavailable") {
+                    if (ws.attached || canPreviewWorkspace) {
+                        menu.append(composerMenuItem("button", "查看已固定参考资料", ws.name ? `在工作台浏览「${ws.name}」` : "在右侧工作台查看参考资料状态", "workspace-open"));
+                    }
                     if (canPreviewWorkspace) {
                         menu.append(composerMenuItem("button", "搜索项目外参考文件", "在工作台定位已固定的额外参考资料", "workspace-search"));
                     }
                     menu.append(
-                        composerMenuItem("button", "新项目会话换资料", "在当前项目下新建会话以更换项目外参考资料", "workspace-new", Boolean(renew?.disabled)),
+                        composerMenuItem("button", ws.attached ? "新项目会话换资料" : "新项目会话配置资料",
+                            "在当前项目下新建会话以重新配置项目外参考资料", "workspace-new", Boolean(renew?.disabled)),
                         node("p", "项目外额外参考资料随首条消息固定，不允许中途更换。", "v3-composer-menu-note")
                     );
                 } else if (state === "unsupported") {
@@ -480,6 +540,7 @@
             const links = node("div", "", "v3-workbench-resources");
             projectResource = resource("button", "当前项目文件", "在工作台浏览目录、搜索正文与预览文件", "skills");
             projectResource.setAttribute("data-workbench-view", "files");
+            projectResource.setAttribute("data-workbench-project-files", "true");
             projectManageResource = resource("button", "当前项目设置", "重命名、归档与项目聊天模型配置", "agents");
             projectManageResource.setAttribute("data-workbench-project-manage", "true");
             const runs = resource("a", "全部运行记录", "查看完整输出、受控操作与错误编号", "runs");
@@ -527,20 +588,79 @@
             hide(groups.projectApprovals, !project || !ready);
             hide(groups.runs, view !== "runs");
             hide($("v3ProjectOperationsContext"), !project || !ready);
-            // 统一 V3 会话下项目文件与项目外参考资料通过双槽位并列承载：普通会话展示参考资料，项目会话同时呈现项目文件与额外参考资料。
-            hide(groups.legacyFiles, unified() || !project);
-            hide(groups.referenceFiles, false);
-            hide(groups.referenceHeading, !inProjectScope);
-            hide(groups.settingsControls, project);
+            const ws = workspaceCardMeta();
+            if (scope !== lastScope) {
+                setFilesTab("project");
+            }
             const activeProject = $("v3UnifiedProjectContext");
             const client = $("v3OrdinaryClientContext");
             const hasSettings = client && !client.hidden;
             hide(groups.settingsHint, !project && Boolean(hasSettings));
             const hasProjectAccess = Boolean(activeProject && !activeProject.hidden) || (unified() && inProjectScope);
-            hide(groups.projectFileAccess, !hasProjectAccess);
+            const showProjectSubtabs = inProjectScope && hasProjectAccess;
+            // 项目会话通过顶部分段标签在「项目文件」与「项目外参考」间切换，避免双文件浏览器纵向堆叠造成嵌套滚动。
+            hide(groups.legacyFiles, unified() || !project);
+            hide(groups.filesSubtabs, !showProjectSubtabs);
+            hide(groups.projectFileAccess, !hasProjectAccess || (showProjectSubtabs && activeFilesTab !== "project"));
+            hide(groups.referenceFiles, showProjectSubtabs && activeFilesTab !== "reference");
+            hide(groups.referenceHeading, true);
+            hide(groups.extraRefDock, !showProjectSubtabs || activeFilesTab !== "project");
+            hide(groups.settingsControls, project);
+            if (groups.filesTabReferenceBadge) {
+                const badgeText = ws.attached
+                    ? (ws.paused ? "已暂停" : ws.state === "locked" ? "已固定" : "已选")
+                    : ws.deferred && ws.state === "editable" ? "可补绑"
+                        : ws.state === "error" || ws.state === "unavailable" ? "不可用"
+                            : ws.state === "unsupported" ? "不支持"
+                                : ws.state === "loading" ? "读取中" : "未附加";
+                const badgeTone = ws.attached
+                    ? (ws.paused ? "paused" : ws.state === "locked" ? "locked" : "active")
+                    : ws.deferred && ws.state === "editable" ? "active"
+                        : ws.state === "error" || ws.state === "unavailable" ? "error" : "neutral";
+                if (groups.filesTabReferenceBadge.textContent !== badgeText) groups.filesTabReferenceBadge.textContent = badgeText;
+                groups.filesTabReferenceBadge.dataset.tone = badgeTone;
+            }
+            if (showProjectSubtabs && groups.extraRefDockText && groups.extraRefDockAction) {
+                const renew = $("chatWorkspaceNew");
+                const name = ws.name || "已选参考资料";
+                let dockText = ws.deferred && ws.state === "editable"
+                    ? "项目外参考：未附加（会话中途可补绑一次）"
+                    : "项目外参考：未附加（首条消息前可配置）";
+                let dockActionLabel = ws.deferred && ws.state === "editable" ? "去补绑" : "去配置";
+                let dockAction = "reference";
+                let dockDisabled = false;
+                if (ws.attached) {
+                    dockText = ws.paused ? `项目外参考：${name}（配对设备暂停）`
+                        : ws.state === "locked" ? `项目外参考：${name}（已固定）` : `项目外参考：${name}`;
+                    dockActionLabel = "查看";
+                } else if (ws.state === "locked") {
+                    dockText = "项目外参考：未附加（已随首条消息固定）";
+                    dockActionLabel = "新会话配置";
+                    dockAction = "new";
+                    dockDisabled = Boolean(!renew || renew.hidden || renew.disabled);
+                } else if (ws.state === "unavailable") {
+                    dockText = "项目外参考：原资料已失效";
+                    dockActionLabel = "查看处理";
+                } else if (ws.state === "unsupported") {
+                    dockText = "项目外参考：当前会话暂不支持";
+                    dockActionLabel = "查看说明";
+                } else if (ws.state === "error" || ws.state === "loading") {
+                    dockText = ws.state === "error" ? "项目外参考：读取失败" : "项目外参考：正在读取…";
+                    dockActionLabel = "查看";
+                }
+                if (groups.extraRefDockText.textContent !== dockText) groups.extraRefDockText.textContent = dockText;
+                groups.extraRefDockText.title = dockText;
+                if (groups.extraRefDockAction.textContent !== dockActionLabel) groups.extraRefDockAction.textContent = dockActionLabel;
+                groups.extraRefDockAction.dataset.dockAction = dockAction;
+                groups.extraRefDockAction.disabled = dockDisabled;
+                groups.extraRefDock.dataset.tone = ws.attached
+                    ? (ws.paused ? "paused" : ws.state === "locked" ? "locked" : "active")
+                    : ws.deferred && ws.state === "editable" ? "active"
+                        : ws.state === "error" || ws.state === "unavailable" ? "error" : "neutral";
+            }
             const panelOpen = !$("v3ContextPanel")?.hidden;
-            filePreview?.setVisible(view === "files" && hasProjectAccess && panelOpen);
-            workspacePreview?.setVisible(view === "files" && panelOpen);
+            filePreview?.setVisible(view === "files" && hasProjectAccess && (!showProjectSubtabs || activeFilesTab === "project") && panelOpen);
+            workspacePreview?.setVisible(view === "files" && (!showProjectSubtabs || activeFilesTab === "reference") && panelOpen);
             hide(groups.approvalEmpty, project ? pending || ready
                 : pending || ($("chatApprovalHistoryRegion") && !$("chatApprovalHistoryRegion").hidden));
             const fileHref = projectSearchHref();
@@ -557,11 +677,16 @@
             }
             const composer = $("v3ComposerFiles");
             if (composer) {
-                const composerLabel = inProjectScope ? "项目文件与资料" : "打开文件与参考资料";
+                const composerLabel = inProjectScope
+                    ? (ws.attached && ws.name ? `项目文件与资料（已附加：${ws.name}）` : "项目文件与资料")
+                    : "打开文件与参考资料";
                 if (composer.getAttribute("aria-label") !== composerLabel) {
                     composer.setAttribute("aria-label", composerLabel);
                     composer.title = composerLabel;
                 }
+                composer.dataset.hasExtraRef = String(inProjectScope && ws.attached);
+                composer.dataset.extraRefTone = inProjectScope && ws.attached
+                    ? (ws.paused ? "paused" : ws.state === "locked" ? "locked" : "active") : "";
             }
             if (menuOpen) renderComposerMenu();
 
@@ -606,6 +731,27 @@
             const projectLink = node("a", "打开项目文件与搜索", "button ghost");
             projectLink.href = "/console/v3/chat.html";
             groups.legacyFiles.append(projectLink);
+            groups.filesSubtabs = node("div", "", "v3-files-subtabs");
+            groups.filesSubtabs.id = "v3FilesSubtabs";
+            groups.filesSubtabs.setAttribute("role", "tablist");
+            groups.filesSubtabs.setAttribute("aria-label", "文件与资料分组");
+            groups.filesSubtabs.hidden = true;
+            groups.filesTabProject = node("button", "", "v3-files-subtab is-active");
+            groups.filesTabProject.type = "button";
+            groups.filesTabProject.setAttribute("role", "tab");
+            groups.filesTabProject.setAttribute("aria-selected", "true");
+            groups.filesTabProject.setAttribute("data-files-tab", "project");
+            groups.filesTabProject.tabIndex = 0;
+            groups.filesTabProject.append(node("span", "项目文件"));
+            groups.filesTabReference = node("button", "", "v3-files-subtab");
+            groups.filesTabReference.type = "button";
+            groups.filesTabReference.setAttribute("role", "tab");
+            groups.filesTabReference.setAttribute("aria-selected", "false");
+            groups.filesTabReference.setAttribute("data-files-tab", "reference");
+            groups.filesTabReference.tabIndex = -1;
+            groups.filesTabReferenceBadge = node("span", "未附加", "v3-files-subtab-badge");
+            groups.filesTabReference.append(node("span", "项目外参考"), groups.filesTabReferenceBadge);
+            groups.filesSubtabs.append(groups.filesTabProject, groups.filesTabReference);
             groups.projectFileAccess = node("div", "", "v3-workbench-project-files");
             groups.projectFileAccess.setAttribute("data-files-slot", "project");
             groups.referenceFiles = node("div", "", "v3-workbench-reference-files");
@@ -614,7 +760,15 @@
             groups.referenceHeading.hidden = true;
             groups.referenceHeading.append(node("h4", "项目外额外参考资料"), node("span", "只读注入"));
             groups.referenceFiles.append(groups.referenceHeading);
-            groups.files.append(groups.legacyFiles, groups.projectFileAccess, groups.referenceFiles);
+            groups.extraRefDock = node("div", "", "v3-extra-ref-dock");
+            groups.extraRefDock.id = "v3ExtraRefDock";
+            groups.extraRefDock.hidden = true;
+            groups.extraRefDockText = node("span", "项目外参考：未附加", "v3-extra-ref-dock-text");
+            groups.extraRefDockAction = node("button", "去配置", "button ghost compact v3-extra-ref-dock-btn");
+            groups.extraRefDockAction.type = "button";
+            groups.extraRefDockAction.setAttribute("data-dock-action", "reference");
+            groups.extraRefDock.append(groups.extraRefDockText, groups.extraRefDockAction);
+            groups.files.append(groups.legacyFiles, groups.filesSubtabs, groups.projectFileAccess, groups.referenceFiles, groups.extraRefDock);
             groups.settingsControls = node("div", "", "v3-workbench-settings-controls");
             groups.settingsHint = node("p", "执行来源与授权由当前项目会话决定。", "field-help");
             groups.settings.append(groups.settingsControls, groups.settingsHint);
@@ -629,6 +783,31 @@
             makeHome();
             selectTab(addTab("home"));
 
+            listen(groups.filesSubtabs, "click", event => {
+                const target = event.target?.closest?.("[data-files-tab]");
+                if (!target) return;
+                setFilesTab(target.getAttribute("data-files-tab"), false);
+                sync();
+            });
+            listen(groups.filesSubtabs, "keydown", event => {
+                const target = event.target?.closest?.("[data-files-tab]");
+                if (!target) return;
+                if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                event.preventDefault();
+                const next = event.key === "Home" ? "project"
+                    : event.key === "End" ? "reference"
+                        : activeFilesTab === "project" ? "reference" : "project";
+                setFilesTab(next, true);
+                sync();
+            });
+            listen(groups.extraRefDockAction, "click", () => {
+                if (groups.extraRefDockAction.dataset.dockAction === "new") {
+                    $("chatWorkspaceNew")?.click();
+                    return;
+                }
+                setFilesTab("reference", true);
+                sync();
+            });
             listen(tabs, "click", event => {
                 const close = event.target?.closest?.("[data-workbench-close]");
                 const button = event.target?.closest?.("[data-workbench-tab]");
@@ -647,25 +826,32 @@
                 if (!item || item.disabled) return;
                 const action = item.getAttribute("data-composer-action");
                 closeMenu(false);
-                if (action === "project-browse" || action === "open-files") {
+                if (action === "project-browse") {
+                    setFilesTab("project");
+                    openView("files", true, true);
+                    sync();
+                } else if (action === "open-files") {
                     openView("files", true, true);
                     sync();
                 } else if (action === "project-search") {
                     openProjectSearch("");
                 } else if (action === "project-manage") {
                     manageProjectHandler?.();
+                } else if (action === "workspace-open") {
+                    openReferenceFiles(true);
                 } else if (action === "workspace-search") {
                     openWorkspaceSearch("");
                 } else if (action === "workspace-server") {
                     openWorkspaceDialog("server");
                 } else if (action === "workspace-computer") {
                     openWorkspaceDialog("computer");
+                } else if (action === "workspace-clear") {
+                    clearWorkspaceHandler?.();
                 } else if (action === "workspace-new") {
                     $("chatWorkspaceNew")?.click();
                 } else if (action === "workspace-reload") {
                     $("chatWorkspaceReload")?.click();
-                    openView("files", true, true);
-                    sync();
+                    openReferenceFiles(true);
                 }
             });
             listen($("v3ComposerFilesMenu"), "keydown", handleMenuKey);
@@ -709,8 +895,12 @@
                     openWorkspaceSearch(workspaceSearch.getAttribute("data-workbench-workspace-search") || "");
                     return;
                 }
-                const view = event.target?.closest?.("[data-workbench-view]")?.dataset.workbenchView;
+                const viewTrigger = event.target?.closest?.("[data-workbench-view]");
+                const view = viewTrigger?.dataset.workbenchView;
                 if (view && Object.hasOwn(views, view)) {
+                    if (view === "files" && viewTrigger?.hasAttribute?.("data-workbench-project-files")) {
+                        setFilesTab("project");
+                    }
                     openView(view, false, true);
                     sync();
                     body.scrollTop = 0;
@@ -750,11 +940,18 @@
                 updateSearch();
                 sync();
             },
+            openReferenceFiles(focus = false) {
+                openReferenceFiles(focus);
+            },
             setReferenceHandler(handler) {
                 referenceHandler = typeof handler === "function" ? handler : null;
             },
             setManageProjectHandler(handler) {
                 manageProjectHandler = typeof handler === "function" ? handler : null;
+                sync();
+            },
+            setClearWorkspaceHandler(handler) {
+                clearWorkspaceHandler = typeof handler === "function" ? handler : null;
                 sync();
             },
             getProjectOperationsContainer() {
@@ -840,10 +1037,15 @@
                     observer = new host.MutationObserver(sync);
                     observer.observe(document.body, {
                         subtree: true, childList: true, attributes: true,
-                        attributeFilter: ["hidden", "data-chat-scope", "data-workspace-state"]
+                        attributeFilter: [
+                            "hidden", "data-chat-scope", "data-workspace-state",
+                            "data-workspace-mode", "data-workspace-name", "data-workspace-paused"
+                        ]
                     });
                     const projectLink = $("v3UnifiedProjectFiles");
                     if (projectLink) observer.observe(projectLink, {attributes: true, attributeFilter: ["href"]});
+                    const renewBtn = $("chatWorkspaceNew");
+                    if (renewBtn) observer.observe(renewBtn, {attributes: true, attributeFilter: ["disabled", "hidden"]});
                 }
                 if ($("v3ProjectConversationNavigation")) layoutHooks.afterProjectClone();
                 sync();
@@ -869,6 +1071,8 @@
                 $("v3ContextBody")?.removeAttribute("aria-labelledby");
                 groups = tabs = searchInput = searchResults = projectResource = projectManageResource = null;
                 projectFiles = ordinaryNotice = selectedTab = null;
+                clearWorkspaceHandler = null;
+                activeFilesTab = "project";
                 nextTabId = 0;
                 pendingBefore = false;
                 lastScope = "";

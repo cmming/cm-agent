@@ -136,11 +136,15 @@
             : '<button class="button ghost compact v3-file-reference-btn" type="button" data-file-action="reference-file" hidden>引用到对话</button>';
         const contentCheckbox = workspace ? ""
             : '<label class="v3-file-search-content"><input id="v3ProjectFileSearchContent" type="checkbox" data-file-search-content><span>同时搜索脱敏正文</span></label>';
+        const autoInjectNote = workspace
+            ? '<p class="v3-file-auto-inject-note">本目录内有效文本文件会在每轮对话中自动只读注入模型，无需手动引用。</p>'
+            : "";
         return `<section class="v3-file-browser" data-file-variant="${workspace ? "workspace" : "project"}" aria-label="${regionLabel}" hidden>
         <div class="v3-file-toolbar">
             <div><h3>${heading}</h3><span class="v3-file-source-tag" data-file-source hidden></span><span data-file-project></span></div>
             <div data-file-management></div>
         </div>
+        ${autoInjectNote}
         <div class="v3-file-grid">
             <section class="v3-file-index" aria-label="文件列表">
                 <form class="v3-file-filter">

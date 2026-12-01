@@ -123,10 +123,12 @@
     let nativeWorkspaceSource = "server", readyNativeImport = null, unknownNativeBinding = null;
     const nativeWorkspaceImport = core.createNativeWorkspaceImportState({
         api: {request: (...args) => api.request(...args)}, host: window, getEpoch: () => sessionEpoch.capture(),
-        getDirectoryInput: () => $("chatNativeDirectoryInput"), getContext: () => {
+        getDirectoryInput: () => $("chatNativeDirectoryInput"),
+        getFileInput: () => $("chatNativeFileInput"),
+        getContext: () => {
             const choice = workspaceChoice.value();
             return {agent: chatWorkspaceAgent(), conversation: state.selectedConversationId || "", bindingVersion: choice.view?.version,
-                editable: !!choice.view?.editable && !state.chatBusy && !state.chatLoading};
+                editable: !!choice.view?.editable && !state.chatBusy && !state.chatLoading && !state.activeChatRun};
         }, onChange: renderNativeWorkspaceImport
     });
 
@@ -3090,29 +3092,96 @@
         });
     }
 
+    function renderExtraReferenceBar(project, choice, workspaceState, pairedDeviceActive) {
+        const bar = $("v3ExtraReferenceBar"), wrap = $("v3ExtraReferenceChip");
+        if (!bar || !wrap || typeof element !== "function") return;
+        const view = choice?.view;
+        const mode = view?.selection?.mode || "";
+        const attached = mode === "SELECTED" || mode === "IMPORTED";
+        const show = Boolean(unifiedChat() && project && !choice?.loading
+            && (attached || workspaceState === "unavailable"));
+        bar.hidden = !show;
+        wrap.replaceChildren();
+        if (!show) return;
+        const name = view?.displayName || (mode === "IMPORTED" ? "已导入快照" : "参考目录");
+        const sourceShort = mode === "IMPORTED" ? "本机快照" : "登记目录";
+        const tone = workspaceState === "unavailable" ? "error"
+            : pairedDeviceActive ? "paused"
+                : workspaceState === "locked" ? "locked" : "editable";
+        const chip = element("span", {className: "v3-extra-reference-chip"});
+        chip.dataset.tone = tone;
+        const trigger = element("button", {type: "button", className: "v3-extra-reference-trigger"});
+        const titleText = workspaceState === "unavailable" ? `${name}（不可用）` : name;
+        const metaText = workspaceState === "unavailable" ? "需新建会话"
+            : pairedDeviceActive ? "配对设备暂停"
+                : workspaceState === "locked" ? "已固定 · 只读" : `${sourceShort} · 首条消息后锁定`;
+        trigger.title = `${titleText} · ${metaText}`;
+        trigger.append(
+            element("span", {className: "v3-extra-reference-name", text: titleText}),
+            element("span", {className: "v3-extra-reference-meta", text: metaText})
+        );
+        trigger.addEventListener("click", () => {
+            window.CmAgentV3Chat?.openReferenceFiles?.(true);
+        });
+        chip.append(trigger);
+        if (workspaceState === "editable" && attached) {
+            const remove = element("button", {type: "button", className: "v3-extra-reference-remove", text: "×"});
+            remove.setAttribute("aria-label", `移除项目外参考资料 ${name}`);
+            remove.title = "移除项目外参考资料";
+            remove.disabled = Boolean(state.chatBusy);
+            remove.addEventListener("click", () => { void clearWorkspaceSelection(); });
+            chip.append(remove);
+        }
+        wrap.append(chip);
+    }
+
+    async function clearWorkspaceSelection() {
+        const choice = workspaceChoice.value();
+        const mode = choice?.view?.selection?.mode || "";
+        if (choice.loading || choice.error || !choice.view?.editable || state.chatBusy || mode === "NONE") return false;
+        try {
+            const saved = await workspaceChoice.save({mode: "NONE", workspaceId: null});
+            if (saved && $("chatFormStatus")) {
+                setStatus($("chatFormStatus"), "已移除项目外参考资料，当前仅使用项目目录。", "neutral");
+            }
+            return saved;
+        } catch (error) {
+            if ($("chatFormStatus")) setStatus($("chatFormStatus"), error.message, "error");
+            return false;
+        }
+    }
+
     function renderWorkspaceChoice() {
         if (!$("chatWorkspaceSummary")) return;
         const project = unifiedChat() ? state.chatProject : null;
         const card = $("v3OrdinaryWorkspaceContext");
+        const importBtn = $("chatWorkspaceImport"), clearBtn = $("chatWorkspaceClear");
         if (project && !chatUsesWorkspace()) {
             const archived = project.state === "ARCHIVED";
             const clientDraft = project.source === "client" && !state.selectedConversationId;
-            const summaryText = archived ? "额外参考资料：已归档项目仅支持只读回看"
-                : clientDraft ? "额外参考资料：请先打开设备项目会话"
-                    : "额外参考资料：历史原生项目会话未绑定固定 Agent";
-            const statusText = archived ? "已归档项目不再发起新运行，不支持配置额外参考资料。"
-                : clientDraft ? "请从左侧打开已有设备项目会话，或在活动本地项目新建会话以配置项目外参考资料。"
-                    : "如需在项目会话中叠加项目外参考资料，请在当前项目下新建会话。";
+            const summaryText = archived ? "已归档项目仅支持只读回看"
+                : clientDraft ? "请先打开设备项目会话"
+                    : "当前历史会话暂不支持附加资料";
+            const statusText = archived ? "已归档项目不再发起新运行，不支持配置项目外参考资料。"
+                : clientDraft ? "请从左侧打开已有设备项目会话，或在活动本地项目新建会话后配置。"
+                    : "历史原生项目会话未绑定固定 Agent；如需叠加项目外参考资料，请在当前项目下新建会话。";
             $("chatWorkspaceSummary").textContent = summaryText;
             $("chatWorkspaceStatus").textContent = statusText;
             $("chatWorkspaceChoose").disabled = true;
             $("chatWorkspaceReload").disabled = true;
+            $("chatWorkspaceReload").textContent = "刷新";
+            if (importBtn) importBtn.hidden = true;
+            if (clearBtn) clearBtn.hidden = true;
             $("chatWorkspaceNew").hidden = archived || clientDraft;
             $("chatWorkspaceNew").textContent = "新项目会话配置资料";
             $("chatWorkspaceNew").disabled = state.chatBusy || state.chatLoading || Boolean(state.activeChatRun);
             if (card) {
                 card.dataset.workspaceState = "unsupported";
                 card.dataset.workspaceMode = "NONE";
+                card.dataset.workspaceName = "";
+                card.dataset.workspacePaused = "false";
+                card.dataset.workspaceDeferred = "false";
+                card.dataset.workspaceCompact = "true";
                 const badge = $("v3WorkspaceLockBadge");
                 if (badge) {
                     badge.textContent = "仅新会话支持";
@@ -3122,39 +3191,102 @@
                 const meta = $("v3WorkspaceMeta");
                 if (meta) meta.hidden = true;
                 const hint = $("v3WorkspaceHint");
-                if (hint) hint.textContent = "项目外额外参考资料仅对固定 Agent 项目会话开放，且随首条消息固定。";
+                if (hint) {
+                    hint.textContent = "";
+                    hint.hidden = true;
+                }
             }
+            if (typeof renderExtraReferenceBar === "function") renderExtraReferenceBar(project, null, "unsupported", false);
             window.CmAgentV3Chat?.setWorkspaceFiles?.(null, null);
             updateChatSendAvailability();
             return;
         }
         const choice = workspaceChoice.value(), view = choice.view;
         nativeWorkspaceImport.activate(choice.agent, choice.conversation);
-        const prefix = project ? "额外参考资料" : "工作区";
+        const mode = view?.selection?.mode || "";
+        const attached = mode === "SELECTED" || mode === "IMPORTED";
+        const activeRun = Boolean(state.activeChatRun);
+        const deferredBind = Boolean(project && view?.editable && !attached && view?.deferredBindOnly && !activeRun);
+        const workspaceState = choice.loading ? "loading" : choice.error ? "error"
+            : !view?.available ? "unavailable" : (view.editable && !activeRun) ? "editable" : "locked";
         const pairedDeviceActive = Boolean(project && $("chatLocalClientDevice")?.value);
-        $("chatWorkspaceSummary").textContent = view?.selection?.mode === "IMPORTED"
-            ? `${prefix}：我的电脑 · ${view.displayName} · 已导入快照` : `${prefix}：${view?.displayName || "尚未确认"}`;
-        $("chatWorkspaceStatus").textContent = choice.loading ? "正在读取目录状态…" : choice.error
-            || (pairedDeviceActive ? "本轮已选择配对设备，项目外额外参考资料将在本轮暂停注入。"
-                : !view?.available ? "原目录已停用或变更，请联系管理员并新建会话。" : !view?.editable
+        const displayName = view?.displayName || "";
+        if (project) {
+            // 项目会话通过「项目外参考」独立子标签呈现，去掉冗余前缀与重复免责声明，仅在已附加资料时展开结构化元数据。
+            $("chatWorkspaceSummary").textContent = choice.loading ? "正在读取参考资料…"
+                : choice.error ? "项目外参考资料读取失败"
+                    : attached ? (displayName || (mode === "IMPORTED" ? "已导入快照" : "已选参考目录"))
+                        : "未附加项目外参考资料";
+            $("chatWorkspaceStatus").textContent = choice.loading ? "正在从服务端核对可用参考目录…"
+                : choice.error ? choice.error
+                    : !view?.available ? "原参考目录已停用或变更，无法继续发送，请新建会话重新选择。"
+                        : pairedDeviceActive && attached ? "本轮已选择配对设备，项目外参考资料将在本轮暂停注入。"
+                            : attached ? ""
+                                : activeRun && view?.editable ? "当前会话有进行中或待审批任务，请等待结束后再补充绑定参考资料。"
+                                    : !view?.editable ? "会话已开始，当前无法补充绑定项目外参考资料，请新建会话配置。"
+                                        : deferredBind
+                                            ? "会话已开始，但尚未附加项目外参考资料；你仍可补充绑定一次，绑定后即固定不可更换。"
+                                            : choice.catalog?.enabled
+                                                ? "可叠加项目外只读规范或文档，每轮自动注入模型；发送首条消息后不可更改。"
+                                                : "管理员尚未启用服务器登记目录，你仍可从我的电脑导入只读快照或仅使用项目目录。";
+            const chooseBtn = $("chatWorkspaceChoose");
+            chooseBtn.textContent = attached ? "更换资料" : deferredBind ? "补绑登记目录" : "选择登记目录";
+            if (typeof chooseBtn.classList?.toggle === "function") {
+                chooseBtn.classList.toggle("primary", !attached);
+                chooseBtn.classList.toggle("ghost", attached);
+            }
+            if (importBtn) {
+                importBtn.textContent = deferredBind ? "从电脑补绑导入" : "从我的电脑导入";
+            }
+            $("chatWorkspaceReload").textContent = "刷新";
+            $("chatWorkspaceNew").textContent = attached ? "新项目会话换资料" : "新项目会话配置";
+        } else {
+            $("chatWorkspaceSummary").textContent = mode === "IMPORTED"
+                ? `工作区：我的电脑 · ${displayName} · 已导入快照` : `工作区：${displayName || "尚未确认"}`;
+            $("chatWorkspaceStatus").textContent = choice.loading ? "正在读取目录状态…" : choice.error
+                || (!view?.available ? "原目录已停用或变更，请联系管理员并新建会话。" : !view?.editable
                     ? "只读参考 · 已随会话固定，换目录请新建会话。" : choice.catalog?.enabled
-                        ? (project ? "可选叠加项目外只读参考 · 首条消息后固定" : "只读参考 · 首条消息后固定")
-                        : (project ? "项目外参考资料未启用，项目目录仍可正常使用。" : "工作区参考未启用，可继续普通会话。"));
-        $("chatWorkspaceChoose").disabled = choice.loading || !!choice.error || !view?.editable || state.chatBusy;
+                        ? "只读参考 · 首条消息后固定"
+                        : "工作区参考未启用，可继续普通会话。");
+            const chooseBtn = $("chatWorkspaceChoose");
+            chooseBtn.textContent = "选择目录";
+            if (typeof chooseBtn.classList?.add === "function") {
+                chooseBtn.classList.add("primary");
+                chooseBtn.classList.remove("ghost");
+            }
+            $("chatWorkspaceReload").textContent = "重新读取";
+            $("chatWorkspaceNew").textContent = "新会话换目录";
+        }
+        const canEdit = !choice.loading && !choice.error && Boolean(view?.editable) && !state.chatBusy && !activeRun;
+        $("chatWorkspaceChoose").disabled = !canEdit;
         $("chatWorkspaceReload").disabled = choice.loading || state.chatBusy;
-        $("chatWorkspaceNew").textContent = project ? "新项目会话换资料" : "新会话换目录";
-        $("chatWorkspaceNew").hidden = Boolean(!view || view.editable || (project && (project.source === "client" || project.state === "ARCHIVED")));
-        $("chatWorkspaceNew").disabled = state.chatBusy || state.chatLoading || Boolean(state.activeChatRun);
+        if (importBtn) {
+            importBtn.hidden = !project || !canEdit || attached;
+            importBtn.disabled = !canEdit;
+        }
+        if (clearBtn) {
+            clearBtn.hidden = !project || !canEdit || !attached;
+            clearBtn.disabled = !canEdit;
+        }
+        $("chatWorkspaceNew").hidden = Boolean(!view || (view.editable && !activeRun) || (project && (project.source === "client" || project.state === "ARCHIVED")));
+        $("chatWorkspaceNew").disabled = state.chatBusy || state.chatLoading || activeRun;
         // V3 结构化参考资料卡片仅在对应容器存在时渲染，不改变 V1/V2 既有工作区条行为。
         if (card) {
-            const mode = view?.selection?.mode || "";
-            const workspaceState = choice.loading ? "loading" : choice.error ? "error"
-                : !view?.available ? "unavailable" : view.editable ? "editable" : "locked";
             card.dataset.workspaceState = workspaceState;
             card.dataset.workspaceMode = mode;
+            card.dataset.workspaceName = attached ? displayName : "";
+            card.dataset.workspacePaused = String(Boolean(pairedDeviceActive && attached));
+            card.dataset.workspaceDeferred = String(deferredBind);
+            card.dataset.workspaceCompact = String(Boolean(project && !attached && workspaceState !== "unavailable"));
             const badge = $("v3WorkspaceLockBadge");
             if (badge) {
-                const badgeLabels = {
+                const badgeLabels = project ? {
+                    loading: "读取中",
+                    error: "读取失败",
+                    unavailable: "资料不可用",
+                    editable: attached ? "首条消息前可改" : deferredBind ? "可补绑一次" : "可选",
+                    locked: attached ? "已固定 · 不可更换" : activeRun ? "运行中暂锁" : "已固定"
+                } : {
                     loading: "读取中",
                     error: "读取失败",
                     unavailable: "资料不可用",
@@ -3163,12 +3295,13 @@
                 };
                 badge.textContent = badgeLabels[workspaceState] || "";
                 badge.dataset.tone = workspaceState === "error" || workspaceState === "unavailable" ? "error"
-                    : workspaceState === "locked" ? "locked" : workspaceState === "editable" ? "editable" : "neutral";
+                    : workspaceState === "locked" ? (project && !attached ? "neutral" : "locked")
+                        : workspaceState === "editable" ? (deferredBind ? "editable" : project && !attached ? "neutral" : "editable") : "neutral";
                 badge.hidden = !badge.textContent;
             }
             const meta = $("v3WorkspaceMeta");
             if (meta) {
-                const hasMeta = !choice.loading && !choice.error && Boolean(view);
+                const hasMeta = !choice.loading && !choice.error && Boolean(view) && (!project || attached || workspaceState === "unavailable");
                 meta.hidden = !hasMeta;
                 if (hasMeta) {
                     const source = $("v3WorkspaceSource");
@@ -3181,7 +3314,8 @@
                     const binding = $("v3WorkspaceBindingState");
                     if (binding) {
                         binding.textContent = !view.available ? "原目录已停用或变更，需新建会话"
-                            : view.editable ? "待首条消息后固定（只读）" : "已随会话固定，不允许中途更换";
+                            : view.editable ? (project ? "发送首条消息后固定" : "待首条消息后固定（只读）")
+                                : "已随会话固定，不允许中途更换";
                     }
                     const budgetRow = $("v3WorkspaceBudgetRow"), budget = $("v3WorkspaceBudget");
                     if (budgetRow && budget) {
@@ -3197,17 +3331,20 @@
             }
             const hint = $("v3WorkspaceHint");
             if (hint) {
-                hint.textContent = workspaceState === "locked"
-                    ? (project
-                        ? "项目会话发送首条消息后项目外参考资料即锁定，不允许中途更换；如需换资料，请点击「新项目会话换资料」。"
-                        : "普通会话发送首条消息后参考资料即锁定，不允许中途更换；如需换目录，请点击「新会话换目录」。")
-                    : workspaceState === "unavailable"
-                        ? "当前会话绑定的参考目录已停用或变更，无法继续发送；请新建会话后重新选择。"
-                        : (project
-                            ? "项目外额外参考资料仅作只读上下文注入，与项目目录并存；发送首条消息后固定，不允许中途更换。"
-                            : "参考资料仅作只读上下文注入；发送首条消息后固定，不允许中途更换。");
+                if (project) {
+                    hint.textContent = "";
+                    hint.hidden = true;
+                } else {
+                    hint.hidden = false;
+                    hint.textContent = workspaceState === "locked"
+                        ? "普通会话发送首条消息后参考资料即锁定，不允许中途更换；如需换目录，请点击「新会话换目录」。"
+                        : workspaceState === "unavailable"
+                            ? "当前会话绑定的参考目录已停用或变更，无法继续发送；请新建会话后重新选择。"
+                            : "参考资料仅作只读上下文注入；发送首条消息后固定，不允许中途更换。";
+                }
             }
         }
+        if (typeof renderExtraReferenceBar === "function") renderExtraReferenceBar(project, choice, workspaceState, pairedDeviceActive);
         const dialog = $("chatWorkspaceDialog");
         if (dialog?.open && (choice.agent !== dialog.dataset.agent || choice.conversation !== dialog.dataset.conversation || !choice.loading && !view?.editable)) dialog.close();
         syncWorkspaceFilesPreview(choice);
@@ -3217,20 +3354,39 @@
     function renderNativeWorkspaceImport() {
         if (!$("chatNativeStatus")) return;
         const value = nativeWorkspaceImport.value(), choice = workspaceChoice.value(), busy = nativeWorkspaceImport.busy();
+        const project = unifiedChat() ? state.chatProject : null;
+        const deferredBind = Boolean(project && choice.view?.editable && choice.view?.deferredBindOnly);
         const focused = document.activeElement?.id;
         $("chatWorkspaceServerPanel").hidden = nativeWorkspaceSource !== "server";
         $("chatWorkspaceComputerPanel").hidden = nativeWorkspaceSource !== "computer";
         $("chatWorkspaceServer").setAttribute("aria-pressed", String(nativeWorkspaceSource === "server"));
         $("chatWorkspaceComputer").setAttribute("aria-pressed", String(nativeWorkspaceSource === "computer"));
         $("chatWorkspaceServer").disabled = busy; $("chatWorkspaceComputer").disabled = busy;
-        $("chatNativeChoose").disabled = !nativeWorkspaceImport.canPick();
-        $("chatNativeFolder").textContent = value.name ? `本机文件夹：${value.name}` : "尚未选择本机文件夹";
+        const canPick = nativeWorkspaceImport.canPick();
+        $("chatNativeChoose").disabled = !canPick;
+        if ($("chatNativeChooseFiles")) $("chatNativeChooseFiles").disabled = !canPick;
+        $("chatNativeFolder").textContent = value.name
+            ? (value.selectionKind === "files" ? `已选本机文件：${value.name}` : `本机文件夹：${value.name}`)
+            : "尚未选择本机文件或文件夹";
         $("chatNativeStatus").textContent = [value.message, value.progress].filter(Boolean).join(" ");
         const budget = nativeWorkspaceImport.budget(), caps = value.capabilities;
         const size = bytes => bytes >= 1024 ? `${(bytes / 1024).toFixed(bytes % 1024 ? 1 : 0)} KiB` : `${bytes} B`;
         $("chatNativeBudget").textContent = caps ? `已勾选 ${budget.count}/${caps.maxFiles} 个文件 · ${size(budget.bytes)}/${size(caps.maxTotalBytes)}；单文件上限 ${size(caps.maxFileBytes)}。${budget.count && !budget.allowed ? "已超过预算，请取消部分勾选。" : ""}` : "正在预加载导入能力与预算…";
         $("chatNativeBudget").dataset.over = String(budget.count > 0 && !budget.allowed);
-        const list = $("chatNativeCandidates"); list.replaceChildren(element("legend", {text: "本机候选资料 · 默认不勾选"}));
+        const list = $("chatNativeCandidates");
+        list.hidden = !value.candidates.length;
+        list.replaceChildren(element("legend", {
+            text: value.selectionKind === "files" ? "已选本机文件 · 核对后点击下方按钮上传" : "本机候选资料 · 默认不勾选"
+        }));
+        if ($("chatNativeDraftNote")) {
+            const draftNote = !choice.conversation
+                ? "确认上传后将立即创建一条新会话并绑定该只读快照。"
+                : deferredBind
+                    ? "确认上传后将立即绑定到当前会话并锁定，后续轮次生效且不可再次更换。"
+                    : "";
+            $("chatNativeDraftNote").textContent = draftNote;
+            $("chatNativeDraftNote").hidden = !draftNote;
+        }
         value.candidates.forEach((file, index) => {
             const row = element("div", {className: "workspace-option"}), label = element("label");
             const input = element("input", {id: `chatNativeFile${index}`, type: "checkbox"}); input.checked = value.selected.has(file.path); input.disabled = busy || value.phase !== "LOCAL";
@@ -3251,10 +3407,18 @@
         $("chatNativeComplete").hidden = !value.batch || value.batch.state !== "DRAFT" || value.attempted !== value.manifest?.files.length;
         $("chatNativeComplete").disabled = busy || !!unknownNativeBinding;
         $("chatNativeRevoke").hidden = !value.requestId; $("chatNativeRevoke").disabled = busy || !!unknownNativeBinding;
+        const dialog = $("chatWorkspaceDialog");
+        const serverDraftMode = dialog?.dataset?.draftMode || choice.view?.selection?.mode || "";
         const save = $("chatWorkspaceSave");
-        save.textContent = nativeWorkspaceSource === "computer" ? value.phase === "READY" ? "绑定已导入资料" : "上传所选文件并用于会话" : "保存选择";
-        save.disabled = nativeWorkspaceSource === "computer" ? busy || !!unknownNativeBinding || !(value.canConfirm || value.phase === "READY" && value.batch?.bindable)
-            : choice.loading || !!choice.error || !choice.view?.editable;
+        save.textContent = nativeWorkspaceSource === "computer"
+            ? value.phase === "READY"
+                ? (deferredBind ? "确认补绑已导入资料" : "绑定已导入资料")
+                : (deferredBind ? "上传并补绑（绑定后锁定）" : "上传所选文件并用于会话")
+            : (deferredBind ? "确认补绑（绑定后锁定）" : "保存选择");
+        save.disabled = nativeWorkspaceSource === "computer"
+            ? busy || !!unknownNativeBinding || !(value.canConfirm || value.phase === "READY" && value.batch?.bindable)
+            : choice.loading || !!choice.error || !choice.view?.editable || Boolean(state.activeChatRun)
+                || (deferredBind && serverDraftMode !== "SELECTED");
         if (focused?.startsWith("chatNativeFile") || focused?.startsWith("chatNativePreview")) $(focused)?.focus({preventScroll: true});
     }
 
@@ -3320,7 +3484,13 @@
             unknownNativeBinding = {context: scope, batch: result.batch, previousIds: new Set(state.conversations.map(item => item.id))};
             try {
                 if (scope.conversation) {
-                    if (await workspaceChoice.save(selection, result.batch, scope.bindingVersion, result.isCurrent) && sameScope(scope)) dialog.close();
+                    const wasDeferred = Boolean(project && workspaceChoice.value().view?.deferredBindOnly);
+                    if (await workspaceChoice.save(selection, result.batch, scope.bindingVersion, result.isCurrent) && sameScope(scope)) {
+                        dialog.close();
+                        if (wasDeferred && $("chatFormStatus") && typeof setStatus === "function") {
+                            setStatus($("chatFormStatus"), "已完成项目外参考资料首次补绑，后续轮次将自动只读注入。", "neutral");
+                        }
+                    }
                 } else {
                     const createBody = project?.source === "local"
                         ? {projectId: project.id, requestId: (state.chatCreateIntent ||= {agentId: scope.agent,
@@ -3342,10 +3512,13 @@
         function options() {
             const choice = workspaceChoice.value(), list = $("chatWorkspaceOptions"), needle = $("chatWorkspaceSearch").value.toLocaleLowerCase();
             const project = unifiedChat() ? state.chatProject : null;
+            const deferredBind = Boolean(project && choice.view?.deferredBindOnly);
             list.replaceChildren(element("legend", {text: "可选目录"}));
             const items = project
-                ? [{id: "NONE", name: "不使用额外参考资料", directory: "仅使用当前项目目录，不叠加项目外参考资料", available: true},
-                    ...(choice.catalog?.items || [])]
+                ? (deferredBind
+                    ? [...(choice.catalog?.items || [])]
+                    : [{id: "NONE", name: "不使用额外参考资料", directory: "仅使用当前项目目录，不叠加项目外参考资料", available: true},
+                        ...(choice.catalog?.items || [])])
                 : [{id: "DEFAULT", name: "沿用 Agent 配置", directory: "使用管理员原有映射", available: true},
                     {id: "NONE", name: "不使用工作区", directory: "本会话不加入参考资料", available: true}, ...(choice.catalog?.items || [])];
             items.filter(item => item.id === "DEFAULT" || item.id === "NONE" || `${item.name} ${item.directory}`.toLocaleLowerCase().includes(needle))
@@ -3356,21 +3529,51 @@
                     radio.name = "workspace";
                     radio.checked = (draft?.workspaceId || draft?.mode) === item.id;
                     radio.disabled = !item.available;
-                    radio.addEventListener("change", () => { draft = {mode: ["DEFAULT", "NONE"].includes(item.id) ? item.id : "SELECTED",
-                        workspaceId: ["DEFAULT", "NONE"].includes(item.id) ? null : item.id}; });
-                    const copy = element("span"); copy.append(element("strong", {text: item.name}), element("small", {text: `${item.directory} · ${item.available ? "只读" : "已停用"}`}));
+                    radio.addEventListener("change", () => {
+                        draft = {mode: ["DEFAULT", "NONE"].includes(item.id) ? item.id : "SELECTED",
+                            workspaceId: ["DEFAULT", "NONE"].includes(item.id) ? null : item.id};
+                        dialog.dataset.draftMode = draft.mode;
+                        renderNativeWorkspaceImport();
+                    });
+                    const isSentinel = item.id === "DEFAULT" || item.id === "NONE";
+                    const copy = element("span"); copy.append(element("strong", {text: item.name}),
+                        element("small", {text: isSentinel ? item.directory : `${item.directory} · ${item.available ? "只读" : "已停用"}`}));
                     label.append(radio, copy); list.append(label);
                 });
-            if (!choice.catalog?.enabled) list.append(element("p", {text: "管理员尚未启用工作区参考。"}));
-            else if (!choice.catalog.items?.length) list.append(element("p", {text: "当前 Agent 没有可选的登记目录，请联系管理员。"}));
+            if (!choice.catalog?.enabled) list.append(element("p", {text: deferredBind ? "管理员尚未启用服务器登记目录，请切换至「我的电脑」导入文件或文件夹补绑。" : "管理员尚未启用工作区参考。"}));
+            else if (!choice.catalog.items?.length) list.append(element("p", {text: deferredBind ? "当前 Agent 没有可选的登记目录，请切换至「我的电脑」导入本机文件或文件夹补绑。" : "当前 Agent 没有可选的登记目录，请联系管理员。"}));
         }
         $("chatWorkspaceChoose").addEventListener("click", () => {
             const choice = workspaceChoice.value(); draft = {...choice.view.selection};
+            const project = unifiedChat() ? state.chatProject : null;
+            const deferredBind = Boolean(project && choice.view?.deferredBindOnly);
+            if ($("chatWorkspaceHeading")) {
+                $("chatWorkspaceHeading").textContent = project
+                    ? (deferredBind ? "首次补充绑定项目外参考资料" : "选择项目外参考资料")
+                    : "选择工作区参考目录";
+            }
+            if ($("chatWorkspaceSubtitle")) {
+                $("chatWorkspaceSubtitle").textContent = project
+                    ? (deferredBind
+                        ? "当前会话已开始，本次补充绑定生效后将立即随会话固定，不允许再次更换或撤销。"
+                        : "仅作为只读参考叠加注入模型，不会修改或覆盖当前项目目录；发送首条消息后锁定。")
+                    : "资料仅作只读参考，首条消息后固定；换目录请新建会话。";
+            }
             readyNativeImport = null; unknownNativeBinding = null;
             nativeWorkspaceImport.discard(); nativeWorkspaceSource = choice.view.selection.mode === "IMPORTED" ? "computer" : "server";
             dialog.dataset.agent = choice.agent; dialog.dataset.conversation = choice.conversation;
+            dialog.dataset.draftMode = draft?.mode || "";
             $("chatWorkspaceSearch").value = ""; $("chatWorkspaceDialogStatus").textContent = "";
-            options(); renderNativeWorkspaceImport(); dialog.showModal(); (nativeWorkspaceSource === "computer" ? $("chatNativeChoose") : $("chatWorkspaceSearch")).focus();
+            options(); renderNativeWorkspaceImport(); dialog.showModal(); (nativeWorkspaceSource === "computer" ? ($("chatNativeChooseFiles") || $("chatNativeChoose")) : $("chatWorkspaceSearch")).focus();
+        });
+        $("chatWorkspaceImport")?.addEventListener?.("click", () => {
+            const choose = $("chatWorkspaceChoose");
+            if (!choose || choose.disabled) return;
+            choose.click();
+            $("chatWorkspaceComputer")?.click?.();
+        });
+        $("chatWorkspaceClear")?.addEventListener?.("click", () => {
+            if (typeof clearWorkspaceSelection === "function") void clearWorkspaceSelection();
         });
         ["chatWorkspaceClose", "chatWorkspaceCancel"].forEach(id => $(id).addEventListener("click", () => dialog.close()));
         dialog.addEventListener("close", () => {
@@ -3382,9 +3585,11 @@
         $("chatWorkspaceServer").addEventListener("click", () => {
             nativeWorkspaceSource = "server"; nativeWorkspaceImport.discard(); readyNativeImport = null; unknownNativeBinding = null;
             if (draft?.mode === "IMPORTED") draft = {mode: unifiedChat() && state.chatProject ? "NONE" : "DEFAULT", workspaceId: null};
+            dialog.dataset.draftMode = draft?.mode || "";
             options(); renderNativeWorkspaceImport(); $("chatWorkspaceSearch").focus();
         });
-        $("chatWorkspaceComputer").addEventListener("click", () => { nativeWorkspaceSource = "computer"; renderNativeWorkspaceImport(); $("chatNativeChoose").focus(); });
+        $("chatWorkspaceComputer").addEventListener("click", () => { nativeWorkspaceSource = "computer"; renderNativeWorkspaceImport(); ($("chatNativeChooseFiles") || $("chatNativeChoose")).focus(); });
+        $("chatNativeChooseFiles")?.addEventListener?.("click", () => { readyNativeImport = null; unknownNativeBinding = null; nativeWorkspaceImport.pickFiles?.(); });
         $("chatNativeChoose").addEventListener("click", () => { readyNativeImport = null; unknownNativeBinding = null; nativeWorkspaceImport.pick(); });
         $("chatNativeCheck").addEventListener("click", async () => {
             const pending = unknownNativeBinding;
@@ -3410,9 +3615,24 @@
         });
         $("chatWorkspaceForm").addEventListener("submit", async event => {
             event.preventDefault(); const button = $("chatWorkspaceSave"); if (button.disabled) return;
-            if (nativeWorkspaceSource === "computer") { await bindReady(nativeWorkspaceImport.value().phase === "READY" ? readyNativeImport : await nativeWorkspaceImport.confirm()); return; }
+            const wasDeferred = Boolean(unifiedChat() && state.chatProject && workspaceChoice.value().view?.deferredBindOnly);
+            if (nativeWorkspaceSource === "computer") {
+                await bindReady(nativeWorkspaceImport.value().phase === "READY" ? readyNativeImport : await nativeWorkspaceImport.confirm());
+                return;
+            }
+            if (wasDeferred && draft?.mode !== "SELECTED") {
+                $("chatWorkspaceDialogStatus").textContent = "会话已开始，请先选择一个可用的登记目录，或切换至「我的电脑」导入文件。";
+                return;
+            }
             button.disabled = true;
-            try { if (await workspaceChoice.save(draft)) dialog.close(); }
+            try {
+                if (await workspaceChoice.save(draft)) {
+                    dialog.close();
+                    if (wasDeferred && $("chatFormStatus") && typeof setStatus === "function") {
+                        setStatus($("chatFormStatus"), "已完成项目外参考资料首次补绑，后续轮次将自动只读注入。", "neutral");
+                    }
+                }
+            }
             catch (error) { $("chatWorkspaceDialogStatus").textContent = `${error.message} 关闭后重新读取目录状态。`; }
             finally { button.disabled = false; }
         });
@@ -5288,6 +5508,7 @@
         window.clearTimeout(chatRunTimer);
         state.activeChatRun = run?.id && ["RUNNING", "WAITING_APPROVAL", "CANCELLING"].includes(run.status) ? run : null;
         updateChatSendAvailability();
+        if (typeof renderWorkspaceChoice === "function") renderWorkspaceChoice();
         if (!state.activeChatRun || run.status === "WAITING_APPROVAL") return;
         const session = sessionEpoch.capture();
         const agentId = state.selectedAgentId;
@@ -6531,7 +6752,14 @@
                 state.unifiedNavigation?.rememberAgent(agentId);
                 updateChatSendAvailability();
                 if (chatUsesWorkspace() && !state.selectedConversationId && agentId) {
+                    const prev = workspaceChoice.value();
+                    const prevMode = prev?.view?.selection?.mode || "";
+                    const prevAttached = (prevMode === "SELECTED" || prevMode === "IMPORTED") && prev.agent && prev.agent !== agentId;
+                    const prevName = prev?.view?.displayName || "已选参考资料";
                     void workspaceChoice.load(agentId, "");
+                    if (prevAttached) {
+                        setStatus($("chatFormStatus"), `已切换 Agent，原附加的参考资料「${prevName}」已重置，如需继续使用请重新选择。`, "neutral");
+                    }
                 }
                 return;
             }
@@ -6563,6 +6791,7 @@
         });
         if (consoleVersion === "v3") {
             window.CmAgentV3Chat?.setReferenceHandler?.(addReferencedProjectPath);
+            window.CmAgentV3Chat?.setClearWorkspaceHandler?.(clearWorkspaceSelection);
             window.CmAgentV3Chat?.setManageProjectHandler?.(() => {
                 if (state.chatProject) void state.unifiedNavigation?.openProjectManage?.(state.chatProject);
             });

@@ -399,14 +399,14 @@ test("V3 二轮样式收敛已清除 V2 蓝色硬编码、统一焦点与运行�
         const html = fs.readFileSync(path.join(v3Dir, `${page}.html`), "utf8");
         assert.match(html, /compatibility\.css\?v=3\.2\.0/, `${page}.html 应引用 compatibility.css?v=3.2.0`);
         assert.match(html, /workspace\.css\?v=3\.8\.0/, `${page}.html 应引用 workspace.css?v=3.8.0`);
-        assert.match(html, /chat-workspace\.css\?v=3\.12\.0/, `${page}.html 应引用 chat-workspace.css?v=3.12.0`);
-        assert.match(html, /project-file-preview\.css\?v=3\.9\.0/, `${page}.html 应引用 project-file-preview.css?v=3.9.0`);
-        assert.match(html, /console-core\.js\?v=2\.0\.24/, `${page}.html 应引用 console-core.js?v=2.0.24`);
+        assert.match(html, /chat-workspace\.css\?v=3\.14\.0/, `${page}.html 应引用 chat-workspace.css?v=3.14.0`);
+        assert.match(html, /project-file-preview\.css\?v=3\.10\.0/, `${page}.html 应引用 project-file-preview.css?v=3.10.0`);
+        assert.match(html, /console-core\.js\?v=2\.0\.25/, `${page}.html 应引用 console-core.js?v=2.0.25`);
         assert.match(html, /chat-navigation\.js\?v=3\.7\.0/, `${page}.html 应引用 chat-navigation.js?v=3.7.0`);
-        assert.match(html, /project-file-preview\.js\?v=3\.10\.0/, `${page}.html 应引用 project-file-preview.js?v=3.10.0`);
+        assert.match(html, /project-file-preview\.js\?v=3\.11\.0/, `${page}.html 应引用 project-file-preview.js?v=3.11.0`);
         assert.match(html, /project-operations\.js\?v=3\.1\.0/, `${page}.html 应引用 project-operations.js?v=3.1.0`);
-        assert.match(html, /chat-workspace\.js\?v=3\.11\.0/, `${page}.html 应引用 chat-workspace.js?v=3.11.0`);
-        assert.match(html, /app\.js\?v=2\.0\.58/, `${page}.html 应引用 app.js?v=2.0.58`);
+        assert.match(html, /chat-workspace\.js\?v=3\.13\.0/, `${page}.html 应引用 chat-workspace.js?v=3.13.0`);
+        assert.match(html, /app\.js\?v=2\.0\.60/, `${page}.html 应引用 app.js?v=2.0.60`);
     }
 
     const compatCss = fs.readFileSync(path.join(v3Dir, "assets/compatibility.css"), "utf8");
@@ -744,15 +744,270 @@ test("V3 普通会话参考资料卡片呈现真实元数据、固定锁定规�
     assert.equal(elements.v3OrdinaryWorkspaceContext.dataset.workspaceState, "unsupported");
     assert.equal(setFilesCalls.length, 4);
 
-    // 4. 样式防回归：消除 220px 垂直留白、锁定态隐藏选择目录，且支持双槽位与引用芯片栏。
+    // 4. 样式防回归：消除 220px 垂直留白、锁定态隐藏选择目录，且支持分段切换、额外参考芯片栏与弹窗分段控件。
     const chatWorkspaceCss = fs.readFileSync(path.join(v3Dir, "assets/chat-workspace.css"), "utf8");
     assert.match(chatWorkspaceCss, /\.chat-workspace-bar > div\s*\{\s*flex:\s*0 0 auto;\s*min-width:\s*0;\s*\}/);
     assert.match(chatWorkspaceCss, /\.v3-reference-card\[data-workspace-state="locked"\] #chatWorkspaceChoose/);
     assert.match(chatWorkspaceCss, /\.v3-referenced-file-chip/);
+    assert.match(chatWorkspaceCss, /\.v3-extra-reference-chip/);
+    assert.match(chatWorkspaceCss, /\.workspace-source-switch \.button\[aria-pressed="true"\]/);
     const previewCss = fs.readFileSync(path.join(v3Dir, "assets/project-file-preview.css"), "utf8");
     assert.match(previewCss, /#v3ContextBody:has\(#v3WorkbenchFiles:not\(\[hidden\]\) \.v3-workbench-project-files:not\(\[hidden\]\) \.v3-file-browser:not\(\[hidden\]\)\)/);
     assert.match(previewCss, /\.v3-file-browser\[data-file-variant="workspace"\]/);
-    assert.match(previewCss, /\.v3-workbench-slot-heading/);
+    assert.match(previewCss, /\.v3-files-subtabs/);
+    assert.match(previewCss, /\.v3-extra-ref-dock/);
+    assert.match(previewCss, /\.v3-file-auto-inject-note/);
+});
+
+test("项目会话额外参考资料 UX 优化：输入区芯片、卡片瘦身、弹窗语义修复与一键移除", async () => {
+    const node = (extra = {}) => ({
+        textContent: "", value: "", hidden: false, disabled: false, title: "", dataset: {}, children: [], listeners: {},
+        attrs: {}, classList: {toggle() {}, add() {}, remove() {}},
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        addEventListener(type, fn) { this.listeners[type] = fn; },
+        append(...items) { this.children.push(...items); },
+        replaceChildren(...items) { this.children = [...items]; },
+        focus() {}, showModal() { this.open = true; }, close() { this.open = false; this.listeners.close?.(); },
+        ...extra
+    });
+    const elements = {
+        v3OrdinaryWorkspaceContext: node(),
+        chatWorkspaceSummary: node(),
+        chatWorkspaceStatus: node(),
+        chatWorkspaceChoose: node(),
+        chatWorkspaceImport: node({hidden: true}),
+        chatWorkspaceClear: node({hidden: true}),
+        chatWorkspaceReload: node(),
+        chatWorkspaceNew: node({hidden: true}),
+        v3WorkspaceLockBadge: node({hidden: true}),
+        v3WorkspaceMeta: node({hidden: true}),
+        v3WorkspaceSource: node(),
+        v3WorkspaceBindingState: node(),
+        v3WorkspaceBudgetRow: node({hidden: true}),
+        v3WorkspaceBudget: node(),
+        v3WorkspaceHint: node(),
+        v3ExtraReferenceBar: node({hidden: true}),
+        v3ExtraReferenceChip: node(),
+        chatWorkspaceDialog: node(),
+        chatWorkspaceHeading: node(),
+        chatWorkspaceSubtitle: node(),
+        chatWorkspaceSearch: node(),
+        chatWorkspaceOptions: node(),
+        chatWorkspaceDialogStatus: node(),
+        chatWorkspaceClose: node(),
+        chatWorkspaceCancel: node(),
+        chatWorkspaceServer: node(),
+        chatWorkspaceComputer: node(),
+        chatWorkspaceForm: node(),
+        chatWorkspaceSave: node(),
+        chatNativeChoose: node(),
+        chatNativeCheck: node(),
+        chatNativeComplete: node(),
+        chatNativeRevoke: node(),
+        chatNativeCandidates: node(),
+        chatLocalClientDevice: node({value: ""}),
+        chatFormStatus: node(),
+        chatSendBtn: node(),
+        chatInput: node(),
+        chatStopBtn: node({hidden: true}),
+        chatLiveStatus: node(),
+        chatAgentSelect: node({value: "agent-1"})
+    };
+    const project = {id: "p1", name: "aidemotest", source: "local", state: "ACTIVE"};
+    const state = {
+        chatBusy: false, chatLoading: false, activeChatRun: null, chatProject: project, chatSource: null,
+        selectedAgentId: "agent-1", selectedConversationId: "",
+        pendingApprovals: new Map(), approvalSubmissions: new Set(), approvalHistory: [],
+        approvalFeedback: new Map(), chatCancelPending: false
+    };
+    let currentChoice = {
+        agent: "agent-1", conversation: "", loading: false, error: "",
+        catalog: {enabled: true, readOnly: true, items: [{id: "ws-1", name: "产品只读参考", directory: "product-reference", available: true}], maxFiles: 4, maxTotalBytes: 32768},
+        view: {selection: {mode: "NONE", workspaceId: null}, displayName: "不使用额外参考资料", directory: "", version: 0, editable: true, available: true}
+    };
+    const openedReference = [];
+    const savedSelections = [];
+    const context = {
+        $: (id) => elements[id] || null,
+        document: {
+            body: {dataset: {}},
+            createElement: (tag) => node({tagName: tag.toUpperCase()})
+        },
+        window: {
+            CmAgentV3ConversationNavigation: {headersFor: () => ({"X-CM-Agent-Local-Project": "1"})},
+            CmAgentV3Chat: {
+                setWorkspaceFiles() {},
+                openReferenceFiles: (focus) => openedReference.push(focus)
+            }
+        },
+        state,
+        sessionEpoch: {capture: () => 1, isCurrent: () => true},
+        workspaceChoice: {
+            value: () => currentChoice,
+            ready: () => true,
+            async save(selection) {
+                savedSelections.push({...selection});
+                currentChoice = {
+                    ...currentChoice,
+                    view: {
+                        ...currentChoice.view,
+                        selection,
+                        displayName: selection.mode === "NONE" ? "不使用额外参考资料" : "产品只读参考",
+                        directory: selection.mode === "NONE" ? "" : "product-reference"
+                    }
+                };
+                context.renderWorkspaceChoice();
+                return true;
+            },
+            load: async () => {}
+        },
+        nativeWorkspaceImport: {activate() {}, discard() {}, pick() {}, refresh() {}},
+        nativeWorkspaceSource: "server",
+        readyNativeImport: null,
+        unknownNativeBinding: null,
+        renderNativeWorkspaceImport() {},
+        chatUx: {isUnknown: () => false, enabled: () => false},
+        unifiedChat: () => true,
+        chatWorkspaceAgent: () => currentChoice.agent,
+        api: {request: () => {}},
+        setStatus: (el, msg, tone) => { if (el) { el.textContent = msg; el.dataset.tone = tone; } },
+        shortIdentifier: (id) => id
+    };
+    vm.runInNewContext([
+        extractFunction(appSource, "element"),
+        extractFunction(appSource, "chatUsesWorkspace"),
+        extractFunction(appSource, "formatWorkspaceBytes"),
+        extractFunction(appSource, "syncWorkspaceFilesPreview"),
+        extractFunction(appSource, "renderExtraReferenceBar"),
+        extractFunction(appSource, "clearWorkspaceSelection"),
+        extractFunction(appSource, "renderWorkspaceChoice"),
+        extractFunction(appSource, "updateChatSendAvailability"),
+        extractFunction(appSource, "bindWorkspaceChoice"),
+        "this.renderWorkspaceChoice = renderWorkspaceChoice;",
+        "this.bindWorkspaceChoice = bindWorkspaceChoice;",
+        "this.clearWorkspaceSelection = clearWorkspaceSelection;"
+    ].join("\n"), context);
+    context.bindWorkspaceChoice();
+
+    // 1. 项目草稿态 NONE：紧凑无重复、隐藏元数据与底注、提供直达「从电脑导入」、输入区芯片隐藏。
+    context.renderWorkspaceChoice();
+    assert.equal(elements.chatWorkspaceSummary.textContent, "未附加项目外参考资料");
+    assert.equal(elements.v3WorkspaceLockBadge.textContent, "可选");
+    assert.equal(elements.v3WorkspaceLockBadge.dataset.tone, "neutral");
+    assert.equal(elements.v3WorkspaceMeta.hidden, true);
+    assert.equal(elements.v3WorkspaceHint.hidden, true);
+    assert.equal(elements.chatWorkspaceImport.hidden, false);
+    assert.equal(elements.chatWorkspaceClear.hidden, true);
+    assert.equal(elements.v3ExtraReferenceBar.hidden, true);
+
+    // 2. 打开弹窗：项目会话标题切换为「选择项目外参考资料」，哨兵项不再拼接「· 只读」。
+    elements.chatWorkspaceChoose.listeners.click();
+    assert.equal(elements.chatWorkspaceHeading.textContent, "选择项目外参考资料");
+    assert.match(elements.chatWorkspaceSubtitle.textContent, /不会修改或覆盖当前项目目录/);
+    const optionTexts = elements.chatWorkspaceOptions.children
+        .filter(item => item.tagName === "LABEL")
+        .map(label => label.children[1].children.map(n => n.textContent).join("|"));
+    assert.equal(optionTexts[0], "不使用额外参考资料|仅使用当前项目目录，不叠加项目外参考资料");
+    assert.equal(optionTexts[1], "产品只读参考|product-reference · 只读");
+
+    // 3. 项目草稿态 SELECTED：输入区芯片立即出现并支持点击查看与一键移除。
+    currentChoice = {
+        ...currentChoice,
+        view: {selection: {mode: "SELECTED", workspaceId: "ws-1"}, displayName: "产品只读参考", directory: "product-reference", version: 0, editable: true, available: true}
+    };
+    context.renderWorkspaceChoice();
+    assert.equal(elements.v3OrdinaryWorkspaceContext.dataset.workspaceName, "产品只读参考");
+    assert.equal(elements.chatWorkspaceSummary.textContent, "产品只读参考");
+    assert.equal(elements.v3WorkspaceMeta.hidden, false);
+    assert.equal(elements.chatWorkspaceClear.hidden, false);
+    assert.equal(elements.v3ExtraReferenceBar.hidden, false);
+    const chip = elements.v3ExtraReferenceChip.children[0];
+    assert.equal(chip.dataset.tone, "editable");
+    chip.children[0].listeners.click();
+    assert.deepEqual(openedReference, [true]);
+
+    // 配对设备模式下芯片切换为暂停态。
+    elements.chatLocalClientDevice.value = "dev-1";
+    context.renderWorkspaceChoice();
+    assert.equal(elements.v3OrdinaryWorkspaceContext.dataset.workspacePaused, "true");
+    assert.equal(elements.v3ExtraReferenceChip.children[0].dataset.tone, "paused");
+
+    // 取消设备后点击芯片「×」一键移除。
+    elements.chatLocalClientDevice.value = "";
+    context.renderWorkspaceChoice();
+    elements.v3ExtraReferenceChip.children[0].children[1].listeners.click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(savedSelections, [{mode: "NONE", workspaceId: null}]);
+    assert.equal(elements.v3ExtraReferenceBar.hidden, true);
+
+    // 4. 锁定态 NONE 使用中性徽章，不再误用琥珀色锁定警告。
+    currentChoice = {
+        ...currentChoice,
+        conversation: "conv-1",
+        view: {selection: {mode: "NONE", workspaceId: null}, displayName: "不使用额外参考资料", directory: "", version: 1, editable: false, available: true}
+    };
+    context.renderWorkspaceChoice();
+    assert.equal(elements.v3WorkspaceLockBadge.textContent, "已固定");
+    assert.equal(elements.v3WorkspaceLockBadge.dataset.tone, "neutral");
+    assert.equal(elements.v3WorkspaceMeta.hidden, true);
+    assert.equal(elements.v3ExtraReferenceBar.hidden, true);
+
+    // 5. 锁定态 SELECTED 在输入区显示带锁态芯片且不提供移除按钮。
+    currentChoice = {
+        ...currentChoice,
+        view: {selection: {mode: "SELECTED", workspaceId: "ws-1"}, displayName: "产品只读参考", directory: "product-reference", version: 1, editable: false, available: true}
+    };
+    context.renderWorkspaceChoice();
+    assert.equal(elements.v3WorkspaceLockBadge.dataset.tone, "locked");
+    assert.equal(elements.v3ExtraReferenceBar.hidden, false);
+    const lockedChip = elements.v3ExtraReferenceChip.children[0];
+    assert.equal(lockedChip.dataset.tone, "locked");
+    assert.equal(lockedChip.children.length, 1, "锁定态芯片不应提供移除按钮");
+
+    // 6. P2-2：已有消息项目会话在 NONE 且 deferredBindOnly=true 时开放一次中途补绑，弹窗隐藏 NONE 并阻止空提交，补绑后立刻锁定。
+    savedSelections.length = 0;
+    state.selectedConversationId = "conv-deferred";
+    state.chatSource = {id: "conv-deferred", agentId: "agent-1"};
+    currentChoice = {
+        ...currentChoice,
+        conversation: "conv-deferred",
+        view: {selection: {mode: "NONE", workspaceId: null}, displayName: "不使用额外参考资料", directory: "", version: 0, editable: true, available: true, deferredBindOnly: true}
+    };
+    context.renderWorkspaceChoice();
+    assert.equal(elements.v3WorkspaceLockBadge.textContent, "可补绑一次");
+    assert.equal(elements.v3WorkspaceLockBadge.dataset.tone, "editable");
+    assert.equal(elements.v3OrdinaryWorkspaceContext.dataset.workspaceDeferred, "true");
+    assert.equal(elements.chatWorkspaceChoose.textContent, "补绑登记目录");
+    assert.equal(elements.chatWorkspaceImport.textContent, "从电脑补绑导入");
+    assert.equal(elements.chatWorkspaceImport.hidden, false);
+
+    // 存在活动 Run 时即时收紧补绑入口，避免运行中途误触发补绑。
+    state.activeChatRun = {id: "run-1", status: "RUNNING"};
+    context.renderWorkspaceChoice();
+    assert.equal(elements.chatWorkspaceChoose.disabled, true);
+    assert.equal(elements.chatWorkspaceImport.hidden, true);
+    assert.equal(elements.v3WorkspaceLockBadge.textContent, "运行中暂锁");
+
+    // 运行结束后恢复可补绑：打开弹窗应显示补绑标题、省略 NONE 哨兵项并在未选目录时阻止提交。
+    state.activeChatRun = null;
+    context.renderWorkspaceChoice();
+    elements.chatWorkspaceChoose.listeners.click();
+    assert.equal(elements.chatWorkspaceHeading.textContent, "首次补充绑定项目外参考资料");
+    assert.match(elements.chatWorkspaceSubtitle.textContent, /立即随会话固定/);
+    const optionRadios = elements.chatWorkspaceOptions.children
+        .filter(child => child.tagName === "LABEL")
+        .map(label => label.children[0]);
+    assert.deepEqual(optionRadios.map(radio => radio.value), ["ws-1"], "延迟补绑弹窗不应提供无意义的 NONE 选项");
+    await elements.chatWorkspaceForm.listeners.submit({preventDefault() {}});
+    assert.equal(savedSelections.length, 0, "未选择登记目录时不应提交补绑请求");
+    assert.match(elements.chatWorkspaceDialogStatus.textContent, /请先选择一个可用的登记目录/);
+
+    // 选中目录并提交补绑：保存成功并提示后续轮次自动只读注入。
+    optionRadios[0].checked = true;
+    optionRadios[0].listeners.change();
+    await elements.chatWorkspaceForm.listeners.submit({preventDefault() {}});
+    assert.deepEqual(savedSelections, [{mode: "SELECTED", workspaceId: "ws-1"}]);
+    assert.match(elements.chatFormStatus.textContent, /首次补绑/);
 });
 
 test("第三期：项目文件引用芯片栏去重/上限校验、requestPayload 与项目工作区默认 NONE 契约", async () => {

@@ -1,11 +1,13 @@
-/* 项目文件浏览器在右栏顶部全宽铺展；项目会话双槽位下下方参考资料区保留清晰分区内边距。 */
-#v3ContextBody:has(#v3WorkbenchFiles:not([hidden]) .v3-workbench-project-files:not([hidden]) .v3-file-browser:not([hidden])) {
+/* 项目会话「文件与资料」以顶部分段标签在「项目文件」与「项目外参考」间切换，避免双浏览器纵向堆叠。 */
+#v3ContextBody:has(#v3WorkbenchFiles:not([hidden]) .v3-workbench-project-files:not([hidden]) .v3-file-browser:not([hidden])),
+#v3ContextBody:has(#v3WorkbenchFiles:not([hidden]) #v3FilesSubtabs:not([hidden])) {
     display: flex;
     flex-direction: column;
     padding: 0;
 }
 
-#v3WorkbenchFiles:has(.v3-workbench-project-files:not([hidden]) .v3-file-browser:not([hidden])) {
+#v3WorkbenchFiles:has(.v3-workbench-project-files:not([hidden]) .v3-file-browser:not([hidden])),
+#v3WorkbenchFiles:has(#v3FilesSubtabs:not([hidden])) {
     display: flex;
     flex: 1 0 auto;
     flex-direction: column;
@@ -14,19 +16,159 @@
 
 #v3WorkbenchFiles .v3-workbench-project-files:has(.v3-file-browser:not([hidden])) {
     display: flex;
-    flex: 0 0 auto;
+    flex: 1 0 auto;
     flex-direction: column;
     min-width: 0;
 }
 
+#v3WorkbenchFiles:has(#v3FilesSubtabs:not([hidden])) .v3-workbench-reference-files:not([hidden]),
 #v3WorkbenchFiles:has(.v3-workbench-project-files:not([hidden]) .v3-file-browser:not([hidden])) .v3-workbench-reference-files:not([hidden]) {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
     padding: 14px 13px 18px;
+    background: var(--v3-side);
+}
+
+#v3WorkbenchFiles:has(.v3-workbench-project-files:not([hidden]) .v3-file-browser:not([hidden])) > h3,
+#v3WorkbenchFiles:has(#v3FilesSubtabs:not([hidden])) > h3 {
+    display: none;
+}
+
+.v3-files-subtabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+    flex: none;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--v3-border);
+    background: var(--v3-side);
+}
+
+.v3-files-subtabs[hidden] { display: none; }
+
+.v3-files-subtab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-width: 0;
+    min-height: 34px;
+    padding: 4px 10px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--v3-muted);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.v3-files-subtab:hover {
+    background: var(--v3-surface);
+    color: var(--v3-ink);
+}
+
+.v3-files-subtab.is-active {
+    border-color: var(--v3-border);
+    background: var(--v3-bg);
+    color: var(--v3-ink);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(32, 32, 39, 0.05);
+}
+
+.v3-files-subtab-badge {
+    flex: none;
+    max-width: 72px;
+    overflow: hidden;
+    padding: 1px 6px;
+    border: 1px solid var(--v3-border);
+    border-radius: 999px;
+    background: var(--v3-surface);
+    color: var(--v3-muted);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.4;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.v3-files-subtab-badge[data-tone="active"] {
+    border-color: color-mix(in srgb, var(--v3-workbench-accent) 28%, var(--v3-border));
+    background: var(--v3-workbench-tint);
+    color: var(--v3-workbench-accent);
+}
+
+.v3-files-subtab-badge[data-tone="locked"],
+.v3-files-subtab-badge[data-tone="paused"] {
+    border-color: #ead9b8;
+    background: #fff8eb;
+    color: #7b5318;
+}
+
+.v3-files-subtab-badge[data-tone="error"] {
+    border-color: #f0c9c4;
+    background: #fff5f4;
+    color: var(--error, #b42318);
+}
+
+.v3-extra-ref-dock {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex: none;
+    margin-top: auto;
+    padding: 8px 13px;
     border-top: 1px solid var(--v3-border);
     background: var(--v3-side);
 }
 
-#v3WorkbenchFiles:has(.v3-workbench-project-files:not([hidden]) .v3-file-browser:not([hidden])) > h3 {
-    display: none;
+.v3-extra-ref-dock[hidden] { display: none; }
+
+.v3-extra-ref-dock-text {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--v3-muted);
+    font-size: 12px;
+    line-height: 1.45;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.v3-extra-ref-dock[data-tone="active"] .v3-extra-ref-dock-text {
+    color: var(--v3-workbench-accent);
+    font-weight: 500;
+}
+
+.v3-extra-ref-dock[data-tone="locked"] .v3-extra-ref-dock-text,
+.v3-extra-ref-dock[data-tone="paused"] .v3-extra-ref-dock-text {
+    color: #7b5318;
+    font-weight: 500;
+}
+
+.v3-extra-ref-dock[data-tone="error"] .v3-extra-ref-dock-text {
+    color: var(--error, #b42318);
+    font-weight: 500;
+}
+
+#v3ContextBody .v3-extra-ref-dock-btn {
+    flex: none;
+    min-height: 28px;
+    padding: 3px 9px;
+    font-size: 12px;
+}
+
+.v3-file-auto-inject-note {
+    flex: none;
+    margin: 0;
+    padding: 7px 13px;
+    border-bottom: 1px solid var(--v3-border);
+    background: var(--v3-side);
+    color: var(--v3-muted);
+    font-size: 12px;
+    line-height: 1.5;
 }
 
 .v3-workbench-slot-heading {
@@ -292,6 +434,10 @@
     color: var(--v3-muted);
     font-size: 12px;
     line-height: 1.55;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .v3-files-subtab { transition: none; }
 }
 
 @container (max-width: 399px) {
