@@ -18,7 +18,7 @@
         modelConfigsPage: `${consoleBasePath}/model-configs.html`,
         toolsPage: `${consoleBasePath}/tools.html`,
         skillsPage: `${consoleBasePath}/skills.html`,
-        projectsPage: `${consoleBasePath}/projects.html`,
+        ...(consoleVersion === "v3" ? {} : {projectsPage: `${consoleBasePath}/projects.html`}),
         localClientPage: `${consoleBasePath}/local-client.html`,
         chatPage: `${consoleBasePath}/chat.html`,
         runsPage: `${consoleBasePath}/runs.html`,
@@ -67,6 +67,7 @@
         chatProject: null,
         chatSource: null,
         chatCreateIntent: null,
+        referencedProjectPaths: [],
         pendingApprovals: new Map(),
         approvalSubmissions: new Set(),
         approvalFeedback: new Map(),
@@ -108,8 +109,17 @@
     const localExampleLoadRevision = core.createLoadRevisionGate();
     const localExampleInstallRevision = core.createKeyedLoadRevisionGate();
     const sessionEpoch = core.createSessionEpochGate();
-    const workspaceChoice = core.createWorkspaceSelectionState({api: {request: (...args) => api.request(...args)}, getEpoch: () => sessionEpoch.capture(),
-        isContextCurrent: context => chatWorkspaceAgent() === context.agent && (state.selectedConversationId || "") === context.conversation, onChange: renderWorkspaceChoice});
+    const workspaceChoice = core.createWorkspaceSelectionState({
+        api: {request: (...args) => api.request(...args)},
+        getEpoch: () => sessionEpoch.capture(),
+        isContextCurrent: context => chatWorkspaceAgent() === context.agent && (state.selectedConversationId || "") === context.conversation,
+        getHeaders: () => unifiedChat() && state.chatProject
+            ? window.CmAgentV3ConversationNavigation.headersFor(state.chatProject) : {},
+        getDefaultSelection: () => unifiedChat() && state.chatProject
+            ? {mode: "NONE", workspaceId: null, displayName: "不使用额外参考资料"}
+            : {mode: "DEFAULT", workspaceId: null, displayName: "沿用 Agent 配置"},
+        onChange: renderWorkspaceChoice
+    });
     let nativeWorkspaceSource = "server", readyNativeImport = null, unknownNativeBinding = null;
     const nativeWorkspaceImport = core.createNativeWorkspaceImportState({
         api: {request: (...args) => api.request(...args)}, host: window, getEpoch: () => sessionEpoch.capture(),
@@ -253,8 +263,12 @@
         const beforeHash = hashIndex >= 0 ? rawTarget.slice(0, hashIndex) : rawTarget;
         const hash = hashIndex >= 0 ? rawTarget.slice(hashIndex) : "";
         const queryIndex = beforeHash.indexOf("?");
-        const pathname = queryIndex >= 0 ? beforeHash.slice(0, queryIndex) : beforeHash;
+        let pathname = queryIndex >= 0 ? beforeHash.slice(0, queryIndex) : beforeHash;
         const search = queryIndex >= 0 ? beforeHash.slice(queryIndex) : "";
+        // V3 已下线独立项目管理页；旧书签或残留链接在前端同步收敛到统一聊天工作区。
+        if (consoleVersion === "v3" && pathname === "/console/v3/projects.html") {
+            pathname = "/console/v3/chat.html";
+        }
         const pageId = pageIdForPath(pathname);
         if (!pageId) throw new Error("目标控制台页面不受支持。");
 
@@ -324,6 +338,8 @@
         state.projectsPage?.dispose();
         state.clientProjectsPage?.dispose();
         state.projectChatPage?.dispose();
+        state.chatProjectOperationsPanel?.dispose();
+        state.runProjectOperationsPanel?.dispose();
         state.unifiedNavigation?.dispose();
         state.unifiedNavigation = null;
         state.skillsPage = null;
@@ -331,6 +347,10 @@
         state.projectsPage = null;
         state.clientProjectsPage = null;
         state.projectChatPage = null;
+        state.chatProjectOperationsPanel = null;
+        state.runProjectOperationsPanel = null;
+        state.projectToolsInstalling = false;
+        state.projectToolsInstallUnknown = false;
         if (consoleVersion === "v3") window.CmAgentV3?.dispose?.();
     }
 
@@ -645,7 +665,8 @@
                 const [agentsResult, toolsResult] = await Promise.allSettled([
                     loadAgents(session),
                     loadTools(undefined, session),
-                    loadLocalExamples(undefined, false, session)
+                    loadLocalExamples(undefined, false, session),
+                    typeof loadProjectToolCatalog === "function" ? loadProjectToolCatalog(session) : Promise.resolve()
                 ]);
                 if (!sessionEpoch.isCurrent(session)) return "";
                 if (agentsResult.status === "rejected") {
@@ -1561,6 +1582,66 @@
                 throw error;
             }
             return false;
+        }
+    }
+
+    async function loadProjectToolCatalog(session = sessionEpoch.capture()) {
+        const section = $("projectToolCatalogSection");
+        if (!section) return false;
+        section.hidden = true;
+        try {
+            const cap = await api.request("/api/projects/capabilities", {
+                headers: {"X-CM-Agent-Local-Project": "1"}
+            });
+            if (!sessionEpoch.isCurrent(session)) return false;
+            const available = Boolean(cap?.enabled && cap?.conversations);
+            section.hidden = !available;
+            if (available) {
+                const button = $("installProjectToolsBtn");
+                if (button) {
+                    button.disabled = Boolean(state.projectToolsInstalling || state.projectToolsInstallUnknown);
+                    if (!state.projectToolsInstallUnknown) button.textContent = "登记固定项目工具目录";
+                }
+            }
+            return available;
+        } catch (error) {
+            if (!sessionEpoch.isCurrent(session)) return false;
+            // 未开放本机项目或无 project:read 权限时静默隐藏该区域，避免误导普通租户。
+            section.hidden = true;
+            return false;
+        }
+    }
+
+    async function installProjectToolCatalog() {
+        const button = $("installProjectToolsBtn");
+        const status = $("projectToolCatalogStatus");
+        if (!button || state.projectToolsInstalling || state.projectToolsInstallUnknown) return;
+        const session = sessionEpoch.capture();
+        state.projectToolsInstalling = true;
+        button.disabled = true;
+        setStatus(status, "正在登记固定项目工具目录；只登记定义，不向 Agent 自动授权。", "neutral");
+        try {
+            await api.request("/api/projects/tools", {
+                method: "POST",
+                headers: {"X-CM-Agent-Local-Project": "1"}
+            });
+            if (!sessionEpoch.isCurrent(session)) return;
+            button.textContent = "固定项目工具目录已登记";
+            setStatus(status, "固定项目工具目录已登记；新建项目会话时仍只为所选 Agent 补齐缺失授权。", "success");
+            await loadTools(undefined, session).catch(() => {});
+        } catch (error) {
+            if (!sessionEpoch.isCurrent(session)) return;
+            if ([400, 403, 404, 409].includes(error.status)) {
+                button.disabled = false;
+                setStatus(status, `${error.message} 请核对权限或服务配置后重试。`, "error");
+            } else {
+                // 网络未知时不自动重放登记，避免重复写入或误判已知失败。
+                state.projectToolsInstallUnknown = true;
+                button.disabled = true;
+                setStatus(status, `${error.message} 登记结果尚未确认，请刷新页面并核对工具列表，不会自动重复提交。`, "error");
+            }
+        } finally {
+            if (sessionEpoch.isCurrent(session)) state.projectToolsInstalling = false;
         }
     }
 
@@ -2884,21 +2965,252 @@
         return [...groups];
     }
 
+    function formatWorkspaceBytes(bytes) {
+        if (!Number.isFinite(bytes) || bytes < 0) return "";
+        if (bytes >= 1024) {
+            const kib = bytes / 1024;
+            return `${Number.isInteger(kib) ? kib : kib.toFixed(1)} KiB`;
+        }
+        return `${bytes} B`;
+    }
+
+    const MAX_REFERENCED_PROJECT_PATHS = 8;
+
+    function normalizeReferencedProjectPath(raw) {
+        const value = String(raw || "").trim().replace(/^\/+/, "");
+        if (!value || value.length > 1024 || value.includes("\\") || /[\u0000-\u001f\u007f]/.test(value)) return "";
+        const segments = value.split("/");
+        if (segments.length > 32 || segments.some(part => !part || part === "." || part === "..")) return "";
+        return value;
+    }
+
+    function renderReferencedProjectPaths() {
+        const bar = $("v3ReferencedFilesBar"), list = $("v3ReferencedFilesList");
+        if (!bar || !list) return;
+        const allowed = unifiedChat() && Boolean(state.chatProject) && !$("chatLocalClientDevice")?.value;
+        const items = allowed ? state.referencedProjectPaths : [];
+        bar.hidden = !items.length;
+        list.replaceChildren();
+        for (const path of items) {
+            const chip = element("span", {className: "v3-referenced-file-chip"});
+            chip.title = path;
+            const text = element("span", {text: `@${path}`});
+            const remove = element("button", {type: "button", text: "×"});
+            remove.setAttribute("aria-label", `移除引用 ${path}`);
+            remove.addEventListener("click", () => removeReferencedProjectPath(path));
+            chip.append(text, remove);
+            list.append(chip);
+        }
+    }
+
+    function addReferencedProjectPath(rawPath) {
+        if (!unifiedChat() || !state.chatProject) {
+            return {ok: false, message: "仅项目会话支持引用项目文件到对话。"};
+        }
+        if ($("chatLocalClientDevice")?.value) {
+            return {ok: false, message: "本轮已选择配对设备，请取消设备选择后再引用项目文件。"};
+        }
+        const normalized = normalizeReferencedProjectPath(rawPath);
+        if (!normalized) {
+            return {ok: false, message: "文件路径格式无效，无法引用到对话。"};
+        }
+        if (state.referencedProjectPaths.includes(normalized)) {
+            renderReferencedProjectPaths();
+            return {ok: true, added: false, duplicate: true};
+        }
+        if (state.referencedProjectPaths.length >= MAX_REFERENCED_PROJECT_PATHS) {
+            const message = `单次最多引用 ${MAX_REFERENCED_PROJECT_PATHS} 个项目文件。`;
+            setStatus($("chatFormStatus"), message, "error");
+            return {ok: false, message};
+        }
+        state.referencedProjectPaths = [...state.referencedProjectPaths, normalized];
+        renderReferencedProjectPaths();
+        setStatus($("chatFormStatus"), `已引用 @${normalized}（仅提供路径定位提示，不预读正文）。`, "neutral");
+        return {ok: true, added: true, duplicate: false};
+    }
+
+    function removeReferencedProjectPath(path) {
+        state.referencedProjectPaths = state.referencedProjectPaths.filter(item => item !== path);
+        renderReferencedProjectPaths();
+    }
+
+    function clearReferencedProjectPaths() {
+        if (!state.referencedProjectPaths.length) {
+            renderReferencedProjectPaths();
+            return;
+        }
+        state.referencedProjectPaths = [];
+        renderReferencedProjectPaths();
+    }
+
+    function syncWorkspaceFilesPreview(choice) {
+        if (!unifiedChat()) return;
+        if (!chatUsesWorkspace()) {
+            window.CmAgentV3Chat?.setWorkspaceFiles?.(null, null);
+            return;
+        }
+        const project = state.chatProject;
+        const view = choice?.view, mode = view?.selection?.mode || "";
+        const agentId = choice?.agent || "";
+        const conversationId = choice?.conversation || "";
+        const canPreview = Boolean(agentId) && !choice?.loading && !choice?.error && Boolean(view?.available)
+            && mode !== "NONE"
+            && (!project || mode === "SELECTED" || mode === "IMPORTED")
+            && (mode !== "DEFAULT" || Boolean(choice?.catalog?.enabled))
+            && (Boolean(conversationId) || mode === "DEFAULT" || mode === "SELECTED");
+        if (!canPreview) {
+            window.CmAgentV3Chat?.setWorkspaceFiles?.(null, null);
+            return;
+        }
+        const workspaceId = view?.selection?.workspaceId || "";
+        const sourceLabel = mode === "IMPORTED" ? "已导入快照"
+            : mode === "SELECTED" ? "登记目录" : "默认配置";
+        const endpoint = conversationId
+            ? `/api/agents/${encodeURIComponent(agentId)}/conversations/${encodeURIComponent(conversationId)}/workspace`
+            : `/api/agents/${encodeURIComponent(agentId)}/workspaces`;
+        const baseParams = conversationId ? null : {mode, ...(workspaceId ? {workspaceId} : {})};
+        const reloadToken = state.workspacePreviewReloadToken || 0;
+        const projectKey = project ? `${project.source}:${project.id}` : "ordinary";
+        const id = [projectKey, conversationId || "draft", agentId, mode, workspaceId, view.version ?? 0, reloadToken].join(":");
+        const session = sessionEpoch.capture();
+        const headers = project ? window.CmAgentV3ConversationNavigation.headersFor(project) : {};
+        window.CmAgentV3Chat?.setWorkspaceFiles?.({
+            id,
+            source: "workspace",
+            endpoint,
+            baseParams,
+            sourceLabel,
+            name: view.displayName || ""
+        }, {
+            request: api.request,
+            headers,
+            valid: () => sessionEpoch.isCurrent(session)
+                && (state.chatProject ? `${state.chatProject.source}:${state.chatProject.id}` : "ordinary") === projectKey
+                && chatWorkspaceAgent() === agentId && (state.selectedConversationId || "") === conversationId
+        });
+    }
+
     function renderWorkspaceChoice() {
         if (!$("chatWorkspaceSummary")) return;
+        const project = unifiedChat() ? state.chatProject : null;
+        const card = $("v3OrdinaryWorkspaceContext");
+        if (project && !chatUsesWorkspace()) {
+            const archived = project.state === "ARCHIVED";
+            const clientDraft = project.source === "client" && !state.selectedConversationId;
+            const summaryText = archived ? "额外参考资料：已归档项目仅支持只读回看"
+                : clientDraft ? "额外参考资料：请先打开设备项目会话"
+                    : "额外参考资料：历史原生项目会话未绑定固定 Agent";
+            const statusText = archived ? "已归档项目不再发起新运行，不支持配置额外参考资料。"
+                : clientDraft ? "请从左侧打开已有设备项目会话，或在活动本地项目新建会话以配置项目外参考资料。"
+                    : "如需在项目会话中叠加项目外参考资料，请在当前项目下新建会话。";
+            $("chatWorkspaceSummary").textContent = summaryText;
+            $("chatWorkspaceStatus").textContent = statusText;
+            $("chatWorkspaceChoose").disabled = true;
+            $("chatWorkspaceReload").disabled = true;
+            $("chatWorkspaceNew").hidden = archived || clientDraft;
+            $("chatWorkspaceNew").textContent = "新项目会话配置资料";
+            $("chatWorkspaceNew").disabled = state.chatBusy || state.chatLoading || Boolean(state.activeChatRun);
+            if (card) {
+                card.dataset.workspaceState = "unsupported";
+                card.dataset.workspaceMode = "NONE";
+                const badge = $("v3WorkspaceLockBadge");
+                if (badge) {
+                    badge.textContent = "仅新会话支持";
+                    badge.dataset.tone = "neutral";
+                    badge.hidden = false;
+                }
+                const meta = $("v3WorkspaceMeta");
+                if (meta) meta.hidden = true;
+                const hint = $("v3WorkspaceHint");
+                if (hint) hint.textContent = "项目外额外参考资料仅对固定 Agent 项目会话开放，且随首条消息固定。";
+            }
+            window.CmAgentV3Chat?.setWorkspaceFiles?.(null, null);
+            updateChatSendAvailability();
+            return;
+        }
         const choice = workspaceChoice.value(), view = choice.view;
         nativeWorkspaceImport.activate(choice.agent, choice.conversation);
+        const prefix = project ? "额外参考资料" : "工作区";
+        const pairedDeviceActive = Boolean(project && $("chatLocalClientDevice")?.value);
         $("chatWorkspaceSummary").textContent = view?.selection?.mode === "IMPORTED"
-            ? `工作区：我的电脑 · ${view.displayName} · 已导入快照` : `工作区：${view?.displayName || "尚未确认"}`;
+            ? `${prefix}：我的电脑 · ${view.displayName} · 已导入快照` : `${prefix}：${view?.displayName || "尚未确认"}`;
         $("chatWorkspaceStatus").textContent = choice.loading ? "正在读取目录状态…" : choice.error
-            || (!view?.available ? "原目录已停用或变更，请联系管理员并新建会话。" : !view?.editable
-                ? "只读参考 · 已随会话固定，换目录请新建会话。" : choice.catalog?.enabled ? "只读参考 · 首条消息后固定" : "工作区参考未启用，可继续普通会话。");
+            || (pairedDeviceActive ? "本轮已选择配对设备，项目外额外参考资料将在本轮暂停注入。"
+                : !view?.available ? "原目录已停用或变更，请联系管理员并新建会话。" : !view?.editable
+                    ? "只读参考 · 已随会话固定，换目录请新建会话。" : choice.catalog?.enabled
+                        ? (project ? "可选叠加项目外只读参考 · 首条消息后固定" : "只读参考 · 首条消息后固定")
+                        : (project ? "项目外参考资料未启用，项目目录仍可正常使用。" : "工作区参考未启用，可继续普通会话。"));
         $("chatWorkspaceChoose").disabled = choice.loading || !!choice.error || !view?.editable || state.chatBusy;
         $("chatWorkspaceReload").disabled = choice.loading || state.chatBusy;
-        $("chatWorkspaceNew").hidden = !view || view.editable;
+        $("chatWorkspaceNew").textContent = project ? "新项目会话换资料" : "新会话换目录";
+        $("chatWorkspaceNew").hidden = Boolean(!view || view.editable || (project && (project.source === "client" || project.state === "ARCHIVED")));
         $("chatWorkspaceNew").disabled = state.chatBusy || state.chatLoading || Boolean(state.activeChatRun);
+        // V3 结构化参考资料卡片仅在对应容器存在时渲染，不改变 V1/V2 既有工作区条行为。
+        if (card) {
+            const mode = view?.selection?.mode || "";
+            const workspaceState = choice.loading ? "loading" : choice.error ? "error"
+                : !view?.available ? "unavailable" : view.editable ? "editable" : "locked";
+            card.dataset.workspaceState = workspaceState;
+            card.dataset.workspaceMode = mode;
+            const badge = $("v3WorkspaceLockBadge");
+            if (badge) {
+                const badgeLabels = {
+                    loading: "读取中",
+                    error: "读取失败",
+                    unavailable: "资料不可用",
+                    editable: "首条消息前可配置",
+                    locked: "已固定 · 不可更换"
+                };
+                badge.textContent = badgeLabels[workspaceState] || "";
+                badge.dataset.tone = workspaceState === "error" || workspaceState === "unavailable" ? "error"
+                    : workspaceState === "locked" ? "locked" : workspaceState === "editable" ? "editable" : "neutral";
+                badge.hidden = !badge.textContent;
+            }
+            const meta = $("v3WorkspaceMeta");
+            if (meta) {
+                const hasMeta = !choice.loading && !choice.error && Boolean(view);
+                meta.hidden = !hasMeta;
+                if (hasMeta) {
+                    const source = $("v3WorkspaceSource");
+                    if (source) {
+                        source.textContent = mode === "IMPORTED" ? "我的电脑 · 只读快照"
+                            : mode === "SELECTED" ? (view.directory ? `服务器登记目录（${view.directory}）` : "服务器登记目录")
+                                : mode === "NONE" ? (project ? "未附加项目外参考资料" : "不使用参考资料")
+                                    : "沿用 Agent 默认配置";
+                    }
+                    const binding = $("v3WorkspaceBindingState");
+                    if (binding) {
+                        binding.textContent = !view.available ? "原目录已停用或变更，需新建会话"
+                            : view.editable ? "待首条消息后固定（只读）" : "已随会话固定，不允许中途更换";
+                    }
+                    const budgetRow = $("v3WorkspaceBudgetRow"), budget = $("v3WorkspaceBudget");
+                    if (budgetRow && budget) {
+                        const catalog = choice.catalog;
+                        const showBudget = mode !== "NONE" && Number.isFinite(catalog?.maxFiles) && catalog.maxFiles > 0
+                            && Number.isFinite(catalog?.maxTotalBytes) && catalog.maxTotalBytes > 0;
+                        budgetRow.hidden = !showBudget;
+                        if (showBudget) {
+                            budget.textContent = `单轮最多 ${catalog.maxFiles} 个文件 · 总计 ≤ ${formatWorkspaceBytes(catalog.maxTotalBytes)}`;
+                        }
+                    }
+                }
+            }
+            const hint = $("v3WorkspaceHint");
+            if (hint) {
+                hint.textContent = workspaceState === "locked"
+                    ? (project
+                        ? "项目会话发送首条消息后项目外参考资料即锁定，不允许中途更换；如需换资料，请点击「新项目会话换资料」。"
+                        : "普通会话发送首条消息后参考资料即锁定，不允许中途更换；如需换目录，请点击「新会话换目录」。")
+                    : workspaceState === "unavailable"
+                        ? "当前会话绑定的参考目录已停用或变更，无法继续发送；请新建会话后重新选择。"
+                        : (project
+                            ? "项目外额外参考资料仅作只读上下文注入，与项目目录并存；发送首条消息后固定，不允许中途更换。"
+                            : "参考资料仅作只读上下文注入；发送首条消息后固定，不允许中途更换。");
+            }
+        }
         const dialog = $("chatWorkspaceDialog");
         if (dialog?.open && (choice.agent !== dialog.dataset.agent || choice.conversation !== dialog.dataset.conversation || !choice.loading && !view?.editable)) dialog.close();
+        syncWorkspaceFilesPreview(choice);
         updateChatSendAvailability();
     }
 
@@ -2954,15 +3266,17 @@
             && state.selectedConversationId === scope.conversation;
         async function adoptConversation(id, scope, batch, operationCurrent) {
             if (!sameScope(scope) || !operationCurrent()) return false;
-            const view = await api.request(`/api/agents/${encodeURIComponent(scope.agent)}/conversations/${encodeURIComponent(id)}/workspace`);
+            const project = unifiedChat() ? state.chatProject : null;
+            const options = chatOptions({}, project);
+            const view = await api.request(`/api/agents/${encodeURIComponent(scope.agent)}/conversations/${encodeURIComponent(id)}/workspace`, options);
             if (!sameScope(scope) || !operationCurrent() || view.selection?.mode !== "IMPORTED" || view.selection.workspaceId !== batch.id) return false;
-            const conversation = await api.request(`/api/agents/${encodeURIComponent(scope.agent)}/conversations/${encodeURIComponent(id)}`);
+            const conversation = await api.request(`/api/agents/${encodeURIComponent(scope.agent)}/conversations/${encodeURIComponent(id)}`, options);
             if (!sameScope(scope) || !operationCurrent() || conversation?.id !== id) return false;
             state.selectedConversationId = id;
             state.conversationAgentId = scope.agent;
             if (unifiedChat()) {
                 state.chatSource = conversation;
-                state.unifiedNavigation?.setCurrent(id, null, state.selectedAgentId);
+                state.unifiedNavigation?.setCurrent(id, project, state.selectedAgentId);
                 await refreshChatNavigation(scope.agent);
             }
             state.conversations = [conversation, ...state.conversations.filter(item => item.id !== id)].slice(0, 50);
@@ -2974,6 +3288,7 @@
         async function reconcileBinding() {
             const pending = unknownNativeBinding; if (!pending || !sameScope(pending.context)) return false;
             const current = () => unknownNativeBinding === pending && dialog.open && sameScope(pending.context);
+            const project = unifiedChat() ? state.chatProject : null;
             if (pending.context.conversation) {
                 await workspaceChoice.load(pending.context.agent, pending.context.conversation);
                 if (!current()) return false;
@@ -2981,12 +3296,15 @@
                 if (selection?.mode === "IMPORTED" && selection.workspaceId === pending.batch.id) { dialog.close(); return true; }
                 return false;
             }
-            const page = await api.request(`/api/agents/${encodeURIComponent(pending.context.agent)}/conversations?limit=50`);
+            const page = project?.source === "local"
+                ? {items: await api.request(`/api/projects/${encodeURIComponent(project.id)}/conversations?limit=50`, chatOptions({}, project))}
+                : await api.request(`/api/agents/${encodeURIComponent(pending.context.agent)}/conversations?limit=50`);
             if (!current()) return false;
             const matches = [];
             for (const conversation of page?.items || []) {
-                if (pending.previousIds.has(conversation.id)) continue;
-                const view = await api.request(`/api/agents/${encodeURIComponent(pending.context.agent)}/conversations/${encodeURIComponent(conversation.id)}/workspace`);
+                if (pending.previousIds.has(conversation.id) || (project && conversation.agentId !== pending.context.agent)) continue;
+                const view = await api.request(`/api/agents/${encodeURIComponent(pending.context.agent)}/conversations/${encodeURIComponent(conversation.id)}/workspace`,
+                    chatOptions({}, project));
                 if (!current()) return false;
                 if (view.selection?.mode === "IMPORTED" && view.selection.workspaceId === pending.batch.id) matches.push(conversation.id);
             }
@@ -2997,14 +3315,21 @@
             if (!workspaceChoice.value().view?.editable || state.chatBusy || state.chatLoading) { nativeWorkspaceImport.bindingFailed("当前会话已经开始或正在执行，请在新会话绑定资料；原选择未被覆盖。"); return; }
             readyNativeImport = result;
             const selection = {mode: "IMPORTED", workspaceId: result.batch.id}, scope = result.context;
+            const project = unifiedChat() ? state.chatProject : null;
             nativeWorkspaceImport.markBinding();
             unknownNativeBinding = {context: scope, batch: result.batch, previousIds: new Set(state.conversations.map(item => item.id))};
             try {
                 if (scope.conversation) {
                     if (await workspaceChoice.save(selection, result.batch, scope.bindingVersion, result.isCurrent) && sameScope(scope)) dialog.close();
                 } else {
-                    const created = await api.request(`/api/agents/${encodeURIComponent(scope.agent)}/conversations`, {method: "POST", body: JSON.stringify({workspaceSelection: selection})});
+                    const createBody = project?.source === "local"
+                        ? {projectId: project.id, requestId: (state.chatCreateIntent ||= {agentId: scope.agent,
+                            requestId: window.CmAgentLocalProjects.createRequestId(window.crypto)}).requestId, workspaceSelection: selection}
+                        : {workspaceSelection: selection};
+                    const created = await api.request(`/api/agents/${encodeURIComponent(scope.agent)}/conversations`,
+                        chatOptions({method: "POST", body: JSON.stringify(createBody)}, project));
                     if (!result.isCurrent() || !sameScope(scope)) return;
+                    state.chatCreateIntent = null;
                     if (!created?.id || !await adoptConversation(created.id, scope, result.batch, result.isCurrent)) throw new Error("新会话绑定尚未确认。");
                 }
             } catch (error) {
@@ -3016,9 +3341,13 @@
         }
         function options() {
             const choice = workspaceChoice.value(), list = $("chatWorkspaceOptions"), needle = $("chatWorkspaceSearch").value.toLocaleLowerCase();
+            const project = unifiedChat() ? state.chatProject : null;
             list.replaceChildren(element("legend", {text: "可选目录"}));
-            const items = [{id: "DEFAULT", name: "沿用 Agent 配置", directory: "使用管理员原有映射", available: true},
-                {id: "NONE", name: "不使用工作区", directory: "本会话不加入参考资料", available: true}, ...(choice.catalog?.items || [])];
+            const items = project
+                ? [{id: "NONE", name: "不使用额外参考资料", directory: "仅使用当前项目目录，不叠加项目外参考资料", available: true},
+                    ...(choice.catalog?.items || [])]
+                : [{id: "DEFAULT", name: "沿用 Agent 配置", directory: "使用管理员原有映射", available: true},
+                    {id: "NONE", name: "不使用工作区", directory: "本会话不加入参考资料", available: true}, ...(choice.catalog?.items || [])];
             items.filter(item => item.id === "DEFAULT" || item.id === "NONE" || `${item.name} ${item.directory}`.toLocaleLowerCase().includes(needle))
                 .forEach(item => {
                     const label = element("label", {className: "workspace-option"});
@@ -3044,10 +3373,15 @@
             options(); renderNativeWorkspaceImport(); dialog.showModal(); (nativeWorkspaceSource === "computer" ? $("chatNativeChoose") : $("chatWorkspaceSearch")).focus();
         });
         ["chatWorkspaceClose", "chatWorkspaceCancel"].forEach(id => $(id).addEventListener("click", () => dialog.close()));
-        dialog.addEventListener("close", () => { nativeWorkspaceImport.discard(); readyNativeImport = null; unknownNativeBinding = null; $("chatWorkspaceChoose")?.focus(); });
+        dialog.addEventListener("close", () => {
+            nativeWorkspaceImport.discard(); readyNativeImport = null; unknownNativeBinding = null;
+            // 右侧工作台收起时从输入栏菜单打开弹窗，关闭后焦点退回输入栏入口，避免焦点丢失到 body。
+            const choose = $("chatWorkspaceChoose");
+            (choose && !choose.disabled && choose.getClientRects?.().length ? choose : $("v3ComposerFiles") || choose)?.focus();
+        });
         $("chatWorkspaceServer").addEventListener("click", () => {
             nativeWorkspaceSource = "server"; nativeWorkspaceImport.discard(); readyNativeImport = null; unknownNativeBinding = null;
-            if (draft?.mode === "IMPORTED") draft = {mode: "DEFAULT", workspaceId: null};
+            if (draft?.mode === "IMPORTED") draft = {mode: unifiedChat() && state.chatProject ? "NONE" : "DEFAULT", workspaceId: null};
             options(); renderNativeWorkspaceImport(); $("chatWorkspaceSearch").focus();
         });
         $("chatWorkspaceComputer").addEventListener("click", () => { nativeWorkspaceSource = "computer"; renderNativeWorkspaceImport(); $("chatNativeChoose").focus(); });
@@ -3062,10 +3396,18 @@
         $("chatNativeComplete").addEventListener("click", async () => bindReady(await nativeWorkspaceImport.check(true)));
         $("chatNativeRevoke").addEventListener("click", () => nativeWorkspaceImport.revoke());
         $("chatWorkspaceSearch").addEventListener("input", options);
-        $("chatWorkspaceReload").addEventListener("click", () => { nativeWorkspaceImport.refresh(); workspaceChoice.load(chatWorkspaceAgent(), state.selectedConversationId); });
+        $("chatWorkspaceReload").addEventListener("click", () => {
+            state.workspacePreviewReloadToken = (state.workspacePreviewReloadToken || 0) + 1;
+            nativeWorkspaceImport.refresh();
+            workspaceChoice.load(chatWorkspaceAgent(), state.selectedConversationId);
+        });
         $("chatNativeCandidates").addEventListener("keydown", event => { if (event.key === "Enter" && event.target?.matches?.('input[type="checkbox"]')) event.preventDefault(); });
-        $("chatWorkspaceNew").addEventListener("click", () => createChatConversation().then(() => $("chatWorkspaceChoose").click())
-            .catch(error => setStatus($("chatFormStatus"), error.message, "error")));
+        $("chatWorkspaceNew").addEventListener("click", () => {
+            const action = unifiedChat() ? openUnifiedDraft(state.chatProject || null) : createChatConversation();
+            action.then(() => {
+                if (chatUsesWorkspace() && !$("chatWorkspaceChoose").disabled) $("chatWorkspaceChoose").click();
+            }).catch(error => setStatus($("chatFormStatus"), error.message, "error"));
+        });
         $("chatWorkspaceForm").addEventListener("submit", async event => {
             event.preventDefault(); const button = $("chatWorkspaceSave"); if (button.disabled) return;
             if (nativeWorkspaceSource === "computer") { await bindReady(nativeWorkspaceImport.value().phase === "READY" ? readyNativeImport : await nativeWorkspaceImport.confirm()); return; }
@@ -3111,7 +3453,12 @@
     }
 
     function chatUsesWorkspace() {
-        return Boolean($("chatWorkspaceSummary")) && (!unifiedChat() || !state.chatProject);
+        if (!$("chatWorkspaceSummary")) return false;
+        if (!unifiedChat() || !state.chatProject) return true;
+        if (state.selectedConversationId) {
+            return Boolean(state.chatSource?.id === state.selectedConversationId && state.chatSource?.agentId);
+        }
+        return state.chatProject.source === "local" && state.chatProject.state === "ACTIVE";
     }
 
     function chatBase(agentId, conversationId) {
@@ -3142,10 +3489,95 @@
     async function initializeUnifiedNavigation(workspaceTarget) {
         const session = sessionEpoch.capture();
         if (!state.unifiedNavigation) chooseChatScope(null, "");
-        await initializeWorkspaceSidebar({remember: !workspaceTarget});
+        const params = new URLSearchParams(window.location.search || "");
+        const linkedLocalId = !workspaceTarget ? params.get("projectId") : null;
+        const linkedClientId = !workspaceTarget && !linkedLocalId ? params.get("clientProjectId") : null;
+        const hasLinkedProject = Boolean(linkedLocalId || linkedClientId);
+        await initializeWorkspaceSidebar({remember: !workspaceTarget && !hasLinkedProject});
         if (!sessionEpoch.isCurrent(session)) return;
-        if (workspaceTarget) await openFromWorkspaceSidebar(workspaceTarget);
-        else if (!state.selectedConversationId) await openUnifiedDraft(null);
+        if (workspaceTarget) {
+            await openFromWorkspaceSidebar(workspaceTarget);
+        } else if (hasLinkedProject) {
+            const opened = await state.unifiedNavigation?.openProjectById?.(
+                linkedLocalId ? "local" : "client",
+                linkedLocalId || linkedClientId
+            ).catch((error) => {
+                if (sessionEpoch.isCurrent(session)) setStatus($("chatFormStatus"), error.message, "error");
+                return false;
+            });
+            if (!sessionEpoch.isCurrent(session)) return;
+            if (!opened && !state.selectedConversationId) await openUnifiedDraft(null);
+        } else if (!state.selectedConversationId) {
+            await openUnifiedDraft(null);
+        }
+    }
+
+    function handleUnifiedProjectUpdated(updated) {
+        if (!updated?.id || !state.chatProject) return;
+        if (state.chatProject.id !== updated.id || state.chatProject.source !== updated.source) return;
+        state.chatProject = {...state.chatProject, ...updated};
+        updateUnifiedProjectContext();
+        updateChatSendAvailability();
+    }
+
+    function collectChatKnownRunIds() {
+        const ordered = [];
+        const add = (id) => { if (id && !ordered.includes(id)) ordered.push(id); };
+        add(state.activeChatRun?.id);
+        for (let i = (state.chatMessages?.length || 0) - 1; i >= 0; i -= 1) {
+            add(state.chatMessages[i]?.runId);
+        }
+        for (const approval of state.pendingApprovals?.values?.() || []) add(approval?.runId);
+        for (const approval of state.approvalHistory || []) add(approval?.runId);
+        for (const runId of Object.keys(state.chatRunStatuses || {})) add(runId);
+        return ordered;
+    }
+
+    function collectChatClientCommandIds() {
+        const helper = window.CmAgentV3ProjectOperations;
+        if (!helper?.extractCommandIds) return [];
+        const texts = [];
+        for (const approval of state.pendingApprovals?.values?.() || []) {
+            for (const item of approval?.items || []) texts.push(item?.inputSummary || "");
+        }
+        for (const approval of state.approvalHistory || []) {
+            for (const item of approval?.items || []) texts.push(item?.inputSummary || "");
+        }
+        return helper.extractCommandIds(texts);
+    }
+
+    function syncChatProjectOperations() {
+        if (!unifiedChat()) return;
+        const runIds = collectChatKnownRunIds();
+        const latestRunId = runIds[0] || "";
+        const agentId = chatWorkspaceAgent();
+        const runLinkHref = agentId && latestRunId
+            ? `/console/v3/runs.html?${new URLSearchParams({agentId, runId: latestRunId})}`
+            : "/console/v3/runs.html";
+        window.CmAgentV3Chat?.setRunsLinkHref?.(runLinkHref);
+        const container = window.CmAgentV3Chat?.getProjectOperationsContainer?.();
+        if (!container || !window.CmAgentV3ProjectOperations) return;
+        if (!state.chatProject) {
+            state.chatProjectOperationsPanel?.setContext({project: null, runIds: []});
+            return;
+        }
+        if (!state.chatProjectOperationsPanel) {
+            const session = sessionEpoch.capture();
+            state.chatProjectOperationsPanel = window.CmAgentV3ProjectOperations.createPanel({
+                document,
+                host: window,
+                container,
+                api,
+                isCurrent: () => sessionEpoch.isCurrent(session) && unifiedChat(),
+                title: "本会话项目受控操作"
+            });
+        }
+        state.chatProjectOperationsPanel.setContext({
+            project: state.chatProject,
+            runIds,
+            commandIds: state.chatProject.source === "client" ? collectChatClientCommandIds() : [],
+            autoLoad: runIds.length > 0
+        });
     }
 
     async function initializeWorkspaceSidebar(options) {
@@ -3171,6 +3603,7 @@
             onDelete: deletedId => {
                 if (typeof handleUnifiedConversationDeleted === "function") handleUnifiedConversationDeleted(deletedId);
             },
+            onProjectUpdated: updated => handleUnifiedProjectUpdated(updated),
             onError: report
         });
         await state.unifiedNavigation.mount(options).catch(report);
@@ -3193,6 +3626,7 @@
         state.chatProject = project;
         state.chatSource = null;
         state.chatCreateIntent = null;
+        clearReferencedProjectPaths();
         state.selectedConversationId = conversationId;
         state.chatLoading = Boolean(conversationId);
         state.pendingApprovals.clear();
@@ -3212,6 +3646,9 @@
     function updateUnifiedProjectContext() {
         if (!unifiedChat()) return;
         const project = state.chatProject;
+        // 以 body.dataset.chatScope 作为 V3 工作台与输入栏入口的单一会话作用域来源。
+        document.body.dataset.chatScope = !project ? "ordinary"
+            : project.source === "client" ? "project-client" : "project-local";
         const name = project?.name || project?.displayName || "项目";
         const deviceSelect = $("chatLocalClientDevice");
         const device = deviceSelect?.value && deviceSelect.selectedOptions[0]?.textContent;
@@ -3223,11 +3660,11 @@
         scopeName.textContent = project ? name : "独立会话";
         scopeName.title = scopeName.textContent;
         $("v3UnifiedProjectContext").hidden = !project;
-        $("v3OrdinaryWorkspaceContext").hidden = Boolean(project);
+        $("v3OrdinaryWorkspaceContext").hidden = false;
         $("v3OrdinaryClientContext").hidden = project?.source === "client";
         $("v3UnifiedProjectModeRow").hidden = project?.source !== "local" || Boolean($("chatLocalClientDevice")?.value);
-        if (project) {
-            $("v3UnifiedProjectFiles").href = `/console/v3/projects.html?${new URLSearchParams({[project.source === "client" ? "clientProjectId" : "projectId"]: project.id})}`;
+        if (project && $("v3UnifiedProjectFiles")) {
+            $("v3UnifiedProjectFiles").disabled = false;
         }
         const session = sessionEpoch.capture();
         window.CmAgentV3Chat?.setFilesProject?.(project, {
@@ -3235,6 +3672,9 @@
             headers: window.CmAgentV3ConversationNavigation.headersFor(project),
             valid: () => sessionEpoch.isCurrent(session)
         });
+        renderReferencedProjectPaths();
+        renderWorkspaceChoice();
+        if (typeof syncChatProjectOperations === "function") syncChatProjectOperations();
     }
 
     async function openUnifiedDraft(project) {
@@ -3277,13 +3717,25 @@
     async function ensureUnifiedConversation(agentId) {
         if (state.selectedConversationId) return state.selectedConversationId;
         const project = state.chatProject;
-        if (project?.source === "client" || project?.state === "ARCHIVED") throw new Error("请打开已有会话，或选择可新建会话的本地项目。");
+        if (project?.state === "ARCHIVED") throw new Error("已归档项目仅支持只读查看，不能新建会话。");
         const session = sessionEpoch.capture();
-        const intent = project ? state.chatCreateIntent ||= {agentId, requestId: window.CmAgentLocalProjects.createRequestId(window.crypto)} : null;
+        const idGenerator = project?.source === "client" ? window.CmAgentClientProjects : window.CmAgentLocalProjects;
+        const intent = project ? state.chatCreateIntent ||= {agentId, requestId: idGenerator.createRequestId(window.crypto)} : null;
         const targetAgentId = intent?.agentId || agentId;
-        const body = project ? {projectId: project.id, requestId: intent.requestId} : workspaceChoice.payload();
-        const created = await api.request(`/api/agents/${encodeURIComponent(targetAgentId)}/conversations`,
-            chatOptions({method: "POST", body: JSON.stringify(body)}, project));
+        let created;
+        if (project?.source === "client") {
+            created = await api.request(`/api/client-projects/${encodeURIComponent(project.id)}/conversations`,
+                chatOptions({method: "POST", body: JSON.stringify({requestId: intent.requestId, agentId: targetAgentId})}, project));
+        } else {
+            const selectedExtra = project ? workspaceChoice.payload().workspaceSelection : null;
+            const body = project
+                ? {projectId: project.id, requestId: intent.requestId,
+                    ...(selectedExtra && selectedExtra.mode !== "NONE" && selectedExtra.mode !== "DEFAULT"
+                        ? {workspaceSelection: selectedExtra} : {})}
+                : workspaceChoice.payload();
+            created = await api.request(`/api/agents/${encodeURIComponent(targetAgentId)}/conversations`,
+                chatOptions({method: "POST", body: JSON.stringify(body)}, project));
+        }
         if (!sessionEpoch.isCurrent(session) || state.chatProject !== project) return "";
         // 第一次发送成功建会话后，输入改由会话 ID 管理。原项目的新会话入口应恢复为空。
         chatUx.forgetDraft();
@@ -3577,6 +4029,7 @@
         const selected = Boolean($("chatLocalClientDevice")?.value);
         [$("chatLocalClientMode"), ...document.querySelectorAll(".chat-local-client-categories input")].filter(Boolean)
             .forEach((control) => { control.disabled = !selected || (!unifiedChat() && state.chatBusy); });
+        if (selected) clearReferencedProjectPaths();
         updateUnifiedProjectContext();
     }
 
@@ -3723,6 +4176,7 @@
             renderChatApprovals();
             scrollChatApprovalIntoView();
             renderApprovalHistory();
+            if (typeof syncChatProjectOperations === "function") syncChatProjectOperations();
             return true;
         } catch (error) {
             if (!isCurrent()) return false;
@@ -4668,6 +5122,11 @@
             || (unifiedChat() && state.chatProject?.state === "ARCHIVED");
         if (sendButton) sendButton.disabled = criteria || (unifiedChat() && !$("chatAgentSelect")?.value);
         if (input) input.disabled = criteria;
+        const workspaceNew = $("chatWorkspaceNew");
+        // loadChatMessages 或运行终态收口后会刷新此处，同步解除“新会话换目录”在加载期间的禁用态。
+        if (workspaceNew) {
+            workspaceNew.disabled = state.chatBusy || state.chatLoading || active;
+        }
         const stop = $("chatStopBtn");
         if (stop) {
             stop.hidden = !active;
@@ -4713,7 +5172,8 @@
         let body;
         try {
             const localClient = selectedLocalClient();
-            body = unifiedChat() ? window.CmAgentV3ConversationNavigation.requestPayload(input, localClient, project, $("v3UnifiedProjectMode")?.value)
+            body = unifiedChat() ? window.CmAgentV3ConversationNavigation.requestPayload(
+                input, localClient, project, $("v3UnifiedProjectMode")?.value, state.referencedProjectPaths)
                 : {input, localClient};
         } catch (error) {
             setStatus($("chatFormStatus"), error.message, "error");
@@ -4776,6 +5236,7 @@
                     if (!isCurrent()) return;
                     if (event.type === "started") {
                         chatUx.acceptSubmission();
+                        if (typeof clearReferencedProjectPaths === "function") clearReferencedProjectPaths();
                         setActiveChatRun({id: event.data?.runId, agentId, status: "RUNNING"});
                     } else if (event.type === "delta") {
                         const updated = streamText.append(event.data);
@@ -4786,10 +5247,12 @@
                     } else if (event.type === "completed") {
                         streamRenderer.flush();
                         chatUx.acceptSubmission();
+                        if (typeof clearReferencedProjectPaths === "function") clearReferencedProjectPaths();
                         result = event.data;
                     } else if (event.type === "approval-required") {
                         streamRenderer.flush();
                         chatUx.acceptSubmission();
+                        if (typeof clearReferencedProjectPaths === "function") clearReferencedProjectPaths();
                         approvalRequired = event.data;
                     } else if (event.type === "error") {
                         streamRenderer.flush();
@@ -5465,6 +5928,8 @@
     }
 
     function renderRunDetail(detail) {
+        state.runProjectOperationsPanel?.dispose?.();
+        state.runProjectOperationsPanel = null;
         const run = detail?.run || {};
         const container = $("runDetail");
         container.classList.remove("is-streaming");
@@ -5480,12 +5945,14 @@
         const output = element("div", {className: "markdown-output"});
         renderMarkdown(output, run.output || "暂无输出");
         outputSection.append(output);
+        const projectCtx = detail?.projectContext;
         const dl = definitionList([
             ["错误", run.errorMessage],
             ["错误码", run.errorCode],
             ["错误编号", run.errorId],
             ["耗时", typeof core.formatDuration === "function" ? core.formatDuration(run.durationMillis) : "—"],
             ["Token 用量", typeof core.formatTokenUsage === "function" ? core.formatTokenUsage(run) : "—"],
+            ["所属项目", projectCtx ? `${projectCtx.projectName || projectCtx.projectId}（${projectCtx.source === "client" ? "配对设备项目" : "本机项目"}${projectCtx.state === "ARCHIVED" ? " · 已归档" : ""}）` : "—"],
             ["工作区", detail?.workspaceSelection?.displayName || "沿用 Agent 配置"],
             ["只读参考目录", detail?.workspaceSelection?.directory || "—"],
             ["执行主体", run.principalId],
@@ -5507,6 +5974,35 @@
         skillsSection.id = "runSkillLoads";
         skillsSection.append(element("h3", {text: "技能读取记录"}), emptyState(core.formatSkillLoadState({loading: true})));
         container.replaceChildren(heading, inputSection, outputSection, metadataSection, callsSection, skillsSection);
+        if (projectCtx?.projectId && run.id && window.CmAgentV3ProjectOperations) {
+            const opsHost = element("section", {className: "detail-section run-project-operations-section"});
+            container.append(opsHost);
+            const session = sessionEpoch.capture();
+            state.runProjectOperationsPanel = window.CmAgentV3ProjectOperations.createPanel({
+                document,
+                host: window,
+                container: opsHost,
+                api,
+                isCurrent: () => sessionEpoch.isCurrent(session) && state.selectedRunId === run.id && opsHost.isConnected,
+                title: "项目受控操作与对账"
+            });
+            const commandIds = projectCtx.source === "client"
+                ? window.CmAgentV3ProjectOperations.extractCommandIds(
+                    toolCalls.flatMap((call) => [call?.inputSummary || "", call?.outputSummary || ""])
+                )
+                : [];
+            state.runProjectOperationsPanel.setContext({
+                project: {
+                    id: projectCtx.projectId,
+                    name: projectCtx.projectName,
+                    source: projectCtx.source,
+                    state: projectCtx.state
+                },
+                runIds: [run.id],
+                commandIds,
+                autoLoad: true
+            });
+        }
         if (run.id && run.agentId && artifactManager) {
             const files = element("section", {className: "detail-section"});
             container.append(files);
@@ -6058,6 +6554,19 @@
                 .catch((error) => setStatus($("chatFormStatus"), error.message, "error"));
         });
         bindWorkspaceChoice();
+        bind("installProjectToolsBtn", "click", () => { void installProjectToolCatalog(); });
+        bind("v3ReferencedFilesClear", "click", clearReferencedProjectPaths);
+        bind("v3UnifiedProjectFiles", "click", (event) => {
+            if (consoleVersion !== "v3" || !state.chatProject) return;
+            event.preventDefault();
+            void state.unifiedNavigation?.openProjectManage?.(state.chatProject);
+        });
+        if (consoleVersion === "v3") {
+            window.CmAgentV3Chat?.setReferenceHandler?.(addReferencedProjectPath);
+            window.CmAgentV3Chat?.setManageProjectHandler?.(() => {
+                if (state.chatProject) void state.unifiedNavigation?.openProjectManage?.(state.chatProject);
+            });
+        }
         bind("newChatConversationBtn", "click", () => createChatConversation()
             .catch((error) => setStatus($("chatFormStatus"), error.message, "error")));
         bind("newChatConversationTopBtn", "click", () => createChatConversation()
@@ -6117,7 +6626,9 @@
             logout("已切换到旧版控制台。", "/console/v1/");
             return;
         }
-        if (!pageIdForPath(target.pathname)) return;
+        const isRetiredV3Projects = typeof consoleVersion === "string" && consoleVersion === "v3"
+                && target.pathname === "/console/v3/projects.html";
+        if (!isRetiredV3Projects && !pageIdForPath(target.pathname)) return;
         event.preventDefault();
         loadMultiPage(`${target.pathname}${target.search}${target.hash}`).catch(reportPageNavigationError);
     }

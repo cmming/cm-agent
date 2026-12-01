@@ -16,7 +16,8 @@
         folder: "M3 7V5h7l2 3h9v12H3Z",
         thread: "M20 11.5a8 8 0 0 1-8 8 8.4 8.4 0 0 1-3.2-.7L4 21l1.6-4.8a8 8 0 1 1 14.4-4.7Z",
         edit: "M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z",
-        trash: "M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"
+        trash: "M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14",
+        more: "M5 12h.01M12 12h.01M19 12h.01"
     };
     // 静态对话框放在侧栏之外。移动端侧栏关闭时会 inert，搜索快捷键仍需能打开对话框。
     const dialogs = `
@@ -84,13 +85,17 @@
         </dialog>
         <dialog id="v3ProjectRegistration" class="v3-project-registration" aria-labelledby="v3ProjectRegistrationTitle"
                 aria-describedby="v3ProjectRegistrationHelp">
+            <header class="v3-project-registration-heading">
+                <h2 id="v3ProjectRegistrationTitle">新建项目</h2>
+                <button id="v3ProjectRegistrationDismiss" class="v3-icon-button" type="button" aria-label="关闭新建项目">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+                </button>
+            </header>
+            <div id="v3ProjectRegistrationSourceSwitch" class="v3-project-source-switch" role="group" aria-label="项目来源" hidden>
+                <button id="v3ProjectSourceLocal" class="button primary compact" type="button" aria-pressed="true">服务端本机目录</button>
+                <button id="v3ProjectSourceClient" class="button ghost compact" type="button" aria-pressed="false">已配对电脑</button>
+            </div>
             <form id="v3ProjectRegistrationForm">
-                <header class="v3-project-registration-heading">
-                    <h2 id="v3ProjectRegistrationTitle">新建项目</h2>
-                    <button id="v3ProjectRegistrationDismiss" class="v3-icon-button" type="button" aria-label="关闭新建项目">
-                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
-                    </button>
-                </header>
                 <p id="v3ProjectRegistrationHelp" class="v3-project-registration-help">先选择服务端本机文件夹，再填写项目名称。</p>
                 <div class="v3-project-registration-field">
                     <label for="v3ProjectRegistrationName">项目名称</label>
@@ -112,6 +117,59 @@
                     <button id="v3ProjectRegistrationSave" class="button primary" type="submit" disabled>新建项目</button>
                 </footer>
             </form>
+            <form id="v3ClientProjectRegistrationForm" hidden>
+                <p class="v3-project-registration-help">由目标已配对电脑上的用户确认文件夹；浏览器不提交本机绝对路径。</p>
+                <div class="v3-project-registration-field">
+                    <div class="v3-project-field-head">
+                        <label for="v3ClientProjectDevice">执行电脑</label>
+                        <button id="v3ClientProjectDevicesRefresh" class="button ghost compact" type="button">刷新设备</button>
+                    </div>
+                    <select id="v3ClientProjectDevice" required><option value="">正在读取已配对设备…</option></select>
+                </div>
+                <div class="v3-project-registration-field">
+                    <label for="v3ClientProjectSuggestedName">建议项目名称（可选）</label>
+                    <input id="v3ClientProjectSuggestedName" type="text" placeholder="留空则沿用目标目录名" maxlength="120" autocomplete="off">
+                </div>
+                <p id="v3ClientProjectRegistrationStatus" class="v3-project-registration-status" role="status" aria-live="polite"></p>
+                <footer class="v3-project-registration-actions">
+                    <button id="v3ClientProjectRegistrationClose" class="button ghost" type="button">取消</button>
+                    <button id="v3ClientProjectPickBtn" class="button primary" type="submit" disabled>在目标电脑选择文件夹</button>
+                </footer>
+            </form>
+        </dialog>
+        <dialog id="v3ProjectManageDialog" class="v3-project-registration v3-project-manage-dialog" aria-labelledby="v3ProjectManageTitle">
+            <header class="v3-project-registration-heading">
+                <h2 id="v3ProjectManageTitle">项目设置</h2>
+                <button id="v3ProjectManageDismiss" class="v3-icon-button" type="button" aria-label="关闭项目设置">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+                </button>
+            </header>
+            <p id="v3ProjectManageMeta" class="v3-project-registration-help"></p>
+            <form id="v3ProjectManageRenameForm" class="v3-project-manage-section">
+                <div class="v3-project-registration-field">
+                    <label for="v3ProjectManageName">项目名称</label>
+                    <div class="v3-project-inline-row">
+                        <input id="v3ProjectManageName" type="text" maxlength="120" autocomplete="off" required>
+                        <button id="v3ProjectManageRenameSave" class="button primary compact" type="submit">保存名称</button>
+                    </div>
+                </div>
+                <p id="v3ProjectManageRenameStatus" class="v3-project-registration-status" role="status" aria-live="polite"></p>
+            </form>
+            <section id="v3ProjectManageModelSection" class="v3-project-manage-section" aria-label="项目聊天模型">
+                <div id="v3ProjectManageModelHost"></div>
+            </section>
+            <section id="v3ProjectManageArchiveSection" class="v3-project-manage-section v3-project-archive-section" aria-labelledby="v3ProjectManageArchiveHeading">
+                <h3 id="v3ProjectManageArchiveHeading">归档项目</h3>
+                <p class="v3-project-registration-help">归档后将从活动列表移出，本地文件与会话历史均保留；存在在途任务或未确认操作时请先停止并核对。</p>
+                <label class="v3-project-archive-confirm"><input id="v3ProjectManageArchiveConfirm" type="checkbox"> <span>我已核对并确认归档该项目登记</span></label>
+                <div class="v3-project-archive-actions">
+                    <button id="v3ProjectManageArchiveBtn" class="button danger compact" type="button" disabled>归档项目</button>
+                </div>
+                <p id="v3ProjectManageArchiveStatus" class="v3-project-registration-status" role="status" aria-live="polite"></p>
+            </section>
+            <footer class="v3-project-registration-actions">
+                <button id="v3ProjectManageClose" class="button ghost" type="button">关闭</button>
+            </footer>
         </dialog>`;
 
     function rootEntries(threads, projects, query = "") {
@@ -123,10 +181,14 @@
             .sort((a, b) => (Date.parse(b.date) || 0) - (Date.parse(a.date) || 0) || String(b.id).localeCompare(String(a.id)));
     }
 
-    function requestPayload(input, localClient, project, mode) {
+    function requestPayload(input, localClient, project, mode, referencedPaths = []) {
         if (project?.source === "client" && localClient) throw new Error("设备项目使用已绑定的执行设备。");
+        const refs = project && !localClient && Array.isArray(referencedPaths)
+            ? [...new Set(referencedPaths.map(item => String(item || "").trim()).filter(Boolean))]
+            : [];
         return {input, localClient, useSelectedAgent: true,
-            ...(project && !localClient ? {projectAuthorizationMode: project.source === "client" ? "ASK_ON_EFFECT" : mode} : {})};
+            ...(project && !localClient ? {projectAuthorizationMode: project.source === "client" ? "ASK_ON_EFFECT" : mode} : {}),
+            ...(refs.length ? {referencedPaths: refs} : {})};
     }
 
     function threadAge(date, now = new Date()) {
@@ -192,7 +254,7 @@
         return {search, reset, value: () => state};
     }
 
-    function create({document, host, api, isCurrent, onSelect, onDraft, onRename, onDelete, onError, localProjects, storageKey}) {
+    function create({document, host, api, isCurrent, onSelect, onDraft, onRename, onDelete, onProjectUpdated, onError, localProjects, storageKey}) {
         const $ = id => document.getElementById(id);
         const list = $("chatConversationList");
         const projectList = $("v3SidebarProjects");
@@ -236,10 +298,12 @@
             return node;
         };
         let stopped = false, scope = null, conversationId = "", cursor = "", independent = [];
-        let loading = false, mounted = false, registrationTimer = null, capabilities = {};
+        let loading = false, mounted = false, registrationTimer = null, capabilities = {}, showArchived = false;
         let searchActiveKey = "", searchItems = [], searchComposing = false, searchReturnFocus = null;
         let pendingRenameThread = null, pendingDeleteThread = null;
-        const projects = new Map(), branches = new Map(), expanded = new Set(), menus = [];
+        let managedProject = null, managedProjectModel = null, manageRevision = 0;
+        let registrationSource = "local", clientSelectionRevision = 0, clientDevices = [];
+        const projects = new Map(), branches = new Map(), expanded = new Set(), menus = [], archiveLocks = new Set();
         const valid = () => !stopped && isCurrent();
         const request = (path, project, options = {}) =>
             api.request(path, {...options, headers: {...options.headers, ...headersFor(project)}});
@@ -364,12 +428,95 @@
             return shell;
         }
 
+        function replaceCachedProject(updated) {
+            if (!updated?.id || !updated?.source) return;
+            const page = projects.get(updated.source);
+            if (!page) return;
+            const exists = page.rows.some(item => item.id === updated.id);
+            page.rows = exists
+                ? page.rows.map(item => item.id === updated.id ? {...item, ...updated} : item)
+                : [updated, ...page.rows];
+        }
+
+        function disposeManagedProjectModel() {
+            managedProjectModel?.dispose?.();
+            managedProjectModel = null;
+            $("v3ProjectManageModelHost")?.replaceChildren();
+        }
+
+        function updateManageDialogMeta(project) {
+            const meta = $("v3ProjectManageMeta");
+            if (!meta || !project) return;
+            const sourceText = project.source === "client"
+                ? `配对设备项目${project.deviceId ? ` · 设备 ${String(project.deviceId).slice(0, 8)}` : ""}`
+                : "服务端本机项目";
+            const stateText = project.state === "ARCHIVED" ? "已归档（只读）" : "活动中";
+            const versionText = Number.isSafeInteger(project.version) ? ` · 版本 ${project.version}` : "";
+            meta.textContent = `${sourceText} · ${stateText}${versionText}`;
+        }
+
+        async function openProjectManage(project) {
+            const dialog = $("v3ProjectManageDialog");
+            if (!valid() || !dialog || !project?.id || !Object.hasOwn(sourcePaths, project.source)) return;
+            const stamp = ++manageRevision;
+            disposeManagedProjectModel();
+            let current = project;
+            // 打开管理弹窗前向服务端核对最新元数据与版本号，避免使用侧栏缓存的旧版本提交重命名或归档。
+            try {
+                const fresh = await request(`${sourcePaths[project.source]}/${encodeURIComponent(project.id)}`, project);
+                if (!valid() || stamp !== manageRevision) return;
+                if (fresh && idOf(fresh)) {
+                    current = {...project, ...fresh, id: idOf(fresh), source: project.source};
+                    replaceCachedProject(current);
+                    render();
+                }
+            } catch (error) {
+                if (!valid() || stamp !== manageRevision) return;
+                onError?.(error);
+                return;
+            }
+            managedProject = current;
+            const archived = current.state === "ARCHIVED";
+            const key = projectKey(current);
+            const name = current.name || current.displayName || "项目";
+            $("v3ProjectManageTitle").textContent = `项目设置 · ${name}`;
+            updateManageDialogMeta(current);
+            $("v3ProjectManageName").value = name;
+            $("v3ProjectManageName").disabled = archived;
+            $("v3ProjectManageRenameSave").disabled = archived;
+            $("v3ProjectManageRenameStatus").textContent = archived ? "已归档项目不支持修改名称。" : "";
+            $("v3ProjectManageRenameStatus").dataset.phase = "";
+            $("v3ProjectManageArchiveSection").hidden = archived;
+            $("v3ProjectManageArchiveConfirm").checked = false;
+            $("v3ProjectManageArchiveConfirm").disabled = archived || archiveLocks.has(key);
+            $("v3ProjectManageArchiveBtn").disabled = true;
+            $("v3ProjectManageArchiveStatus").textContent = archiveLocks.has(key)
+                ? "上次归档结果尚未确认，请关闭并刷新列表核对，不会自动重复归档。" : "";
+            $("v3ProjectManageArchiveStatus").dataset.phase = archiveLocks.has(key) ? "UNKNOWN" : "";
+            if (host.CmAgentV3ProjectModelConfiguration && $("v3ProjectManageModelHost")) {
+                managedProjectModel = host.CmAgentV3ProjectModelConfiguration.create({
+                    document,
+                    container: $("v3ProjectManageModelHost"),
+                    request: (path, options) => request(path, current, options),
+                    isCurrent: () => valid() && stamp === manageRevision && dialog.open,
+                    project: current,
+                    kind: current.source
+                });
+                void managedProjectModel.load();
+            }
+            if (!dialog.open) dialog.showModal();
+            if (!archived) $("v3ProjectManageName").focus();
+            else $("v3ProjectManageClose")?.focus();
+        }
+
         function projectRow(project) {
             const group = document.createElement("div");
             group.className = "v3-unified-project";
             const key = projectKey(project), open = expanded.has(key);
             const branch = branches.get(key);
             const name = project.name || project.displayName || "项目";
+            const shell = document.createElement("div");
+            shell.className = "v3-project-row-shell" + (sameProject(scope, project) ? " active" : "");
             const row = button("", "v3-project-row", async () => {
                 if (expanded.has(key)) expanded.delete(key);
                 else expanded.add(key);
@@ -380,14 +527,26 @@
             row.setAttribute("aria-expanded", String(open));
             row.title = name;
             row.append(label("span", name + (project.state === "ARCHIVED" ? " · 已归档" : ""), "v3-nav-label"));
-            group.append(row);
+            const actions = document.createElement("div");
+            actions.className = "v3-project-row-actions";
+            const manageBtn = button("", "v3-icon-button v3-thread-action v3-project-manage-btn", () => openProjectManage(project));
+            manageBtn.setAttribute("aria-label", `管理项目 ${name}`);
+            manageBtn.title = "项目设置与管理";
+            manageBtn.append(icon("more"));
+            actions.append(manageBtn);
+            shell.append(row, actions);
+            group.append(shell);
             if (open) {
                 const nested = document.createElement("div");
                 nested.className = "v3-project-threads";
                 for (const thread of branch?.rows || []) nested.append(threadButton(thread, project));
                 if (branch?.busy && !branch.loaded) nested.append(label("p", "正在加载会话…", "v3-sidebar-empty"));
                 if (branch?.cursor) nested.append(button("加载更多会话", "v3-project-thread", () => loadBranch(project, true)));
-                if (project.source === "local" && project.state !== "ARCHIVED" && capabilities.local?.conversations === true) {
+                const canCreateThread = project.state !== "ARCHIVED" && (
+                    (project.source === "local" && capabilities.local?.conversations === true)
+                    || (project.source === "client" && capabilities.client?.conversations === true)
+                );
+                if (canCreateThread) {
                     const add = button("", "v3-project-thread v3-thread-add", () => onDraft(project));
                     add.setAttribute("aria-label", "在 " + name + " 中新建会话");
                     add.append(icon("plus"), label("span", "新建会话", "v3-nav-label"));
@@ -401,16 +560,29 @@
         function render() {
             if (!valid()) return;
             const focusKey = document.activeElement?.dataset.sidebarKey;
-            const entries = rootEntries(independent, [...projects.values()].flatMap(page => page.rows));
+            const allProjects = [...projects.values()].flatMap(page => page.rows);
+            const archivedCount = allProjects.filter(project => project.state === "ARCHIVED").length;
+            const visibleProjects = allProjects.filter(project =>
+                project.state !== "ARCHIVED" || showArchived || sameProject(scope, project));
+            const entries = rootEntries(independent, visibleProjects);
             projectList.replaceChildren(...entries.filter(row => row.project).map(row => projectRow(row.project)));
             list.replaceChildren(...entries.filter(row => row.thread).map(row => threadButton(row.thread, null)));
             if (!projectList.childElementCount)
-                projectList.append(label("p", mounted ? "暂无可见项目。" : "正在加载项目…", "v3-sidebar-empty"));
+                projectList.append(label("p", mounted ? (archivedCount ? "暂无活动项目。" : "暂无可见项目。") : "正在加载项目…", "v3-sidebar-empty"));
             if (loading && !list.childElementCount) list.append(label("p", "正在加载会话…", "v3-sidebar-empty"));
             if (cursor) list.append(button("加载更多会话", "v3-project-thread", () => loadIndependent(true)));
             for (const [source, page] of projects) {
                 if (page.cursor) projectList.append(button(source === "client" ? "加载更多设备项目" : "加载更多本地项目",
                     "v3-project-thread", () => loadProjects(source, true)));
+            }
+            if (archivedCount > 0) {
+                const toggle = button(showArchived ? "隐藏已归档项目" : `显示已归档项目（${archivedCount}）`,
+                    "v3-project-thread v3-archived-toggle", () => {
+                        showArchived = !showArchived;
+                        render();
+                    });
+                toggle.id = "v3SidebarArchivedToggle";
+                projectList.append(toggle);
             }
             if (focusKey) [...document.querySelectorAll("#v3UnifiedConversationNavigation [data-sidebar-key]")]
                 .find(node => node.dataset.sidebarKey === focusKey)?.focus({preventScroll: true});
@@ -744,14 +916,167 @@
                     registrationTimer = host.setTimeout(() => registration.check(), 1_000);
             }
         });
+        async function loadClientRegistrationDevices() {
+            const select = $("v3ClientProjectDevice");
+            const status = $("v3ClientProjectRegistrationStatus");
+            const submit = $("v3ClientProjectPickBtn");
+            if (!select || !valid()) return;
+            submit.disabled = true;
+            status.textContent = "正在读取已配对设备…";
+            status.dataset.phase = "";
+            try {
+                const listResult = await request("/api/local-client/devices", {source: "client"});
+                if (!valid()) return;
+                clientDevices = Array.isArray(listResult) ? listResult.filter(device => device.state === "ACTIVE") : [];
+                select.replaceChildren();
+                if (!clientDevices.length) {
+                    const empty = document.createElement("option");
+                    empty.value = "";
+                    empty.textContent = "尚无已配对活动设备（请先在本机客户端页配对）";
+                    select.append(empty);
+                    status.textContent = "暂无可用的已配对活动设备。";
+                    return;
+                }
+                for (const device of clientDevices) {
+                    const option = document.createElement("option");
+                    option.value = device.deviceId;
+                    option.textContent = device.displayName || device.deviceId;
+                    select.append(option);
+                }
+                select.value = clientDevices[0].deviceId;
+                submit.disabled = false;
+                status.textContent = "选择目标电脑后点击下方按钮，在目标电脑确认目录。";
+            } catch (error) {
+                if (!valid()) return;
+                status.textContent = error.message;
+                status.dataset.phase = "FAILED";
+            }
+        }
+
+        function switchRegistrationSource(nextSource) {
+            const canLocal = Boolean(registration && capabilities.local?.canRegister);
+            const canClient = Boolean(capabilities.client?.enabled && host.CmAgentClientProjects);
+            registrationSource = nextSource === "client" && canClient ? "client" : canLocal ? "local" : "client";
+            const client = registrationSource === "client";
+            $("v3ProjectRegistrationForm").hidden = client;
+            $("v3ClientProjectRegistrationForm").hidden = !client;
+            $("v3ProjectSourceLocal").setAttribute("aria-pressed", String(!client));
+            $("v3ProjectSourceClient").setAttribute("aria-pressed", String(client));
+            $("v3ProjectSourceLocal").className = client ? "button ghost compact" : "button primary compact";
+            $("v3ProjectSourceClient").className = client ? "button primary compact" : "button ghost compact";
+            if (client) void loadClientRegistrationDevices();
+        }
+
+        function bindProjectManagementDialog() {
+            const dialog = $("v3ProjectManageDialog");
+            if (!dialog) return;
+            for (const id of ["v3ProjectManageDismiss", "v3ProjectManageClose"]) {
+                addListener($(id), "click", () => dialog.close());
+            }
+            addListener(dialog, "close", () => {
+                manageRevision++;
+                disposeManagedProjectModel();
+                managedProject = null;
+            });
+            addListener($("v3ProjectManageArchiveConfirm"), "change", event => {
+                const key = projectKey(managedProject);
+                $("v3ProjectManageArchiveBtn").disabled = !managedProject || managedProject.state !== "ACTIVE"
+                    || !event.target.checked || archiveLocks.has(key);
+            });
+            addListener($("v3ProjectManageRenameForm"), "submit", async event => {
+                event.preventDefault();
+                if (!valid() || !managedProject || managedProject.state !== "ACTIVE") return;
+                const target = managedProject, stamp = manageRevision;
+                const name = $("v3ProjectManageName").value.trim();
+                const statusNode = $("v3ProjectManageRenameStatus");
+                if (!name || name.length > 120) {
+                    statusNode.textContent = "请输入1至120字的项目名称。";
+                    statusNode.dataset.phase = "FAILED";
+                    return;
+                }
+                const saveBtn = $("v3ProjectManageRenameSave");
+                saveBtn.disabled = true;
+                statusNode.textContent = "正在保存项目名称…";
+                statusNode.dataset.phase = "";
+                try {
+                    const updated = await request(`${sourcePaths[target.source]}/${encodeURIComponent(target.id)}`, target, {
+                        method: "PATCH",
+                        body: JSON.stringify({expectedVersion: target.version, name})
+                    });
+                    if (!valid() || stamp !== manageRevision) return;
+                    const normalized = {...target, ...updated, id: idOf(updated) || target.id, source: target.source};
+                    managedProject = normalized;
+                    replaceCachedProject(normalized);
+                    $("v3ProjectManageTitle").textContent = `项目设置 · ${normalized.name}`;
+                    updateManageDialogMeta(normalized);
+                    render();
+                    statusNode.textContent = "项目名称已更新。";
+                    statusNode.dataset.phase = "SELECTED";
+                    await Promise.resolve(onProjectUpdated?.(normalized));
+                } catch (error) {
+                    if (!valid() || stamp !== manageRevision) return;
+                    statusNode.textContent = `${error.message} 请关闭并重新打开项目设置核对最新状态。`;
+                    statusNode.dataset.phase = "FAILED";
+                } finally {
+                    if (valid() && stamp === manageRevision && managedProject?.state === "ACTIVE") saveBtn.disabled = false;
+                }
+            });
+            addListener($("v3ProjectManageArchiveBtn"), "click", async () => {
+                if (!valid() || !managedProject || managedProject.state !== "ACTIVE"
+                        || !$("v3ProjectManageArchiveConfirm").checked) return;
+                const target = managedProject, key = projectKey(target), stamp = manageRevision;
+                if (archiveLocks.has(key)) return;
+                archiveLocks.add(key);
+                $("v3ProjectManageArchiveBtn").disabled = true;
+                $("v3ProjectManageArchiveConfirm").disabled = true;
+                const statusNode = $("v3ProjectManageArchiveStatus");
+                statusNode.textContent = "正在归档项目登记，本地目录与历史会保留…";
+                statusNode.dataset.phase = "";
+                try {
+                    const result = await request(`${sourcePaths[target.source]}/${encodeURIComponent(target.id)}/archive`, target, {
+                        method: "POST",
+                        body: JSON.stringify({expectedVersion: target.version})
+                    });
+                    if (!valid()) return;
+                    archiveLocks.delete(key);
+                    const archivedProject = {...target, ...result, id: idOf(result) || target.id, state: "ARCHIVED", source: target.source};
+                    replaceCachedProject(archivedProject);
+                    render();
+                    await Promise.resolve(onProjectUpdated?.(archivedProject));
+                    if (stamp === manageRevision && dialog.open) dialog.close();
+                } catch (error) {
+                    if (!valid()) return;
+                    // 仅对明确 4xx 客户端校验/冲突解锁，网络未知继续锁定防止重复提交归档。
+                    if ([400, 403, 404, 409].includes(error.status)) archiveLocks.delete(key);
+                    if (stamp !== manageRevision) return;
+                    const unknownSuffix = archiveLocks.has(key) ? " 结果尚未确认，请关闭后刷新核对，不会自动再次归档。" : "";
+                    statusNode.textContent = `${error.message}${unknownSuffix}`;
+                    statusNode.dataset.phase = archiveLocks.has(key) ? "UNKNOWN" : "FAILED";
+                    $("v3ProjectManageArchiveConfirm").disabled = archiveLocks.has(key);
+                    $("v3ProjectManageArchiveBtn").disabled = archiveLocks.has(key) || !$("v3ProjectManageArchiveConfirm").checked;
+                }
+            });
+        }
+
         function bindRegistration() {
-            if (!registration || !capabilities.local?.canRegister) return;
+            const canLocal = Boolean(registration && capabilities.local?.canRegister);
+            const canClient = Boolean(capabilities.client?.enabled && host.CmAgentClientProjects);
+            if (!canLocal && !canClient) return;
             $("v3NewLocalProject").hidden = false;
-            addListener($("v3NewLocalProject"), "click", () => $("v3ProjectRegistration").showModal());
-            for (const id of ["v3ProjectRegistrationDismiss", "v3ProjectRegistrationClose"]) {
+            $("v3ProjectRegistrationSourceSwitch").hidden = !(canLocal && canClient);
+            addListener($("v3NewLocalProject"), "click", () => {
+                switchRegistrationSource(canLocal ? "local" : "client");
+                $("v3ProjectRegistration").showModal();
+            });
+            addListener($("v3ProjectSourceLocal"), "click", () => switchRegistrationSource("local"));
+            addListener($("v3ProjectSourceClient"), "click", () => switchRegistrationSource("client"));
+            for (const id of ["v3ProjectRegistrationDismiss", "v3ProjectRegistrationClose", "v3ClientProjectRegistrationClose"]) {
                 addListener($(id), "click", () => $("v3ProjectRegistration").close());
             }
-            addListener($("v3ProjectRegistration"), "close", () => host.clearTimeout(registrationTimer));
+            addListener($("v3ProjectRegistration"), "close", () => {
+                host.clearTimeout(registrationTimer);
+                clientSelectionRevision++;
+            });
             addListener($("v3ProjectPickDirectory"), "click", () => registration.start().catch(onError));
             addListener($("v3ProjectCheckDirectory"), "click", () => registration.check().catch(onError));
             addListener($("v3ProjectRegistrationForm"), "submit", async event => {
@@ -769,11 +1094,83 @@
                     if (registration.value().phase === "CREATE_UNKNOWN") await loadProjects("local").catch(onError);
                 }
             });
+            addListener($("v3ClientProjectDevicesRefresh"), "click", () => void loadClientRegistrationDevices());
+            addListener($("v3ClientProjectRegistrationForm"), "submit", async event => {
+                event.preventDefault();
+                const deviceId = $("v3ClientProjectDevice").value;
+                const statusNode = $("v3ClientProjectRegistrationStatus");
+                const submitBtn = $("v3ClientProjectPickBtn");
+                if (!deviceId) {
+                    statusNode.textContent = "请先选择一台活动设备。";
+                    statusNode.dataset.phase = "FAILED";
+                    return;
+                }
+                const stamp = ++clientSelectionRevision;
+                submitBtn.disabled = true;
+                try {
+                    const requestId = host.CmAgentClientProjects.createRequestId(host.crypto);
+                    const suggestedName = $("v3ClientProjectSuggestedName").value.trim();
+                    statusNode.textContent = "等待目标电脑打开文件夹选择器…";
+                    statusNode.dataset.phase = "";
+                    const task = await request("/api/client-projects/selections", {source: "client"}, {
+                        method: "POST",
+                        body: JSON.stringify({requestId, deviceId, ...(suggestedName ? {suggestedName} : {})})
+                    });
+                    if (!valid() || stamp !== clientSelectionRevision) return;
+                    if (task?.requestId !== requestId) throw new Error("设备选择任务编号不匹配。");
+                    statusNode.textContent = `请在目标电脑核对请求编号 ${requestId}，然后确认选择文件夹。`;
+                    const result = await host.CmAgentClientProjects.waitForTask({
+                        request: path => request(path, {source: "client"}),
+                        task, host,
+                        valid: () => valid() && stamp === clientSelectionRevision && $("v3ProjectRegistration").open,
+                        statusPath: id => `/api/client-projects/selections/${encodeURIComponent(id)}`
+                    });
+                    if (!valid() || stamp !== clientSelectionRevision) return;
+                    if (!result?.project) throw new Error("目录已选择，但项目登记结果不完整。");
+                    $("v3ProjectRegistration").close();
+                    $("v3ClientProjectSuggestedName").value = "";
+                    await loadProjects("client");
+                    const project = {...result.project, id: idOf(result.project), source: "client"};
+                    expanded.add(projectKey(project));
+                    render();
+                    await onDraft(project);
+                } catch (error) {
+                    if (!valid() || stamp !== clientSelectionRevision) return;
+                    statusNode.textContent = error.message;
+                    statusNode.dataset.phase = "FAILED";
+                } finally {
+                    if (valid() && stamp === clientSelectionRevision) submitBtn.disabled = !clientDevices.length;
+                }
+            });
         }
 
-        return {render, setCurrent, rememberAgent,
+        async function openProjectById(source, id) {
+            if (!valid() || !Object.hasOwn(sourcePaths, source) || !id) return false;
+            const rows = projects.get(source)?.rows || [];
+            let project = rows.find(row => row.id === id);
+            if (!project) {
+                const fetched = await request(`${sourcePaths[source]}/${encodeURIComponent(id)}`, {source});
+                if (!valid() || !fetched) return false;
+                project = {...fetched, id: idOf(fetched) || id, source};
+                if (!projects.has(source)) projects.set(source, {rows: [], cursor: null});
+                replaceCachedProject(project);
+            }
+            if (project.state === "ARCHIVED") showArchived = true;
+            expanded.add(projectKey(project));
+            render();
+            await loadBranch(project);
+            if (!valid()) return false;
+            const firstThread = branches.get(projectKey(project))?.rows?.[0];
+            if (firstThread) await onSelect(firstThread.id, project);
+            else if (project.state !== "ARCHIVED") await onDraft(project);
+            else setCurrent("", project);
+            return true;
+        }
+
+        return {render, setCurrent, rememberAgent, openProjectManage, openProjectById,
             async mount({remember = true, openConversation = true} = {}) {
                 bindWorkspaceActions();
+                bindProjectManagementDialog();
                 const sources = ["local", "client"].map(async source => {
                     try {
                         const value = await request(sourcePaths[source] + "/capabilities", {source});
@@ -800,11 +1197,16 @@
             },
             dispose() {
                 stopped = true;
+                manageRevision++;
+                clientSelectionRevision++;
                 menus.splice(0).forEach(remove => remove());
                 host.clearTimeout(registrationTimer);
                 serverSearch.reset();
                 registration?.dispose();
+                disposeManagedProjectModel();
+                archiveLocks.clear();
                 if ($("v3ProjectRegistration")?.open) $("v3ProjectRegistration").close();
+                if ($("v3ProjectManageDialog")?.open) $("v3ProjectManageDialog").close();
                 if (renameDialog?.open) renameDialog.close();
                 if (deleteDialog?.open) deleteDialog.close();
                 if (search.open) search.close();

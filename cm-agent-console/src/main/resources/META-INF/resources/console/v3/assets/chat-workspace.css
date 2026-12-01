@@ -363,6 +363,79 @@ body[data-console-version="v3"] #chatForm:focus-within,
 body[data-console-version="v3"] #projectChatForm:focus-within { border-color: var(--border-control); }
 body[data-console-version="v3"] #chatForm:has(#chatInput:focus-visible) { border-color: var(--v3-focus); }
 
+body[data-console-version="v3"] .v3-referenced-files-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0 0 8px;
+    padding: 0 2px 8px;
+    border-bottom: 1px solid var(--v3-border);
+}
+body[data-console-version="v3"] .v3-referenced-files-bar[hidden] { display: none; }
+body[data-console-version="v3"] .v3-referenced-files-label {
+    flex: none;
+    color: var(--v3-muted);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+body[data-console-version="v3"] .v3-referenced-files-list {
+    display: flex;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+}
+body[data-console-version="v3"] .v3-referenced-file-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: min(260px, 100%);
+    padding: 2px 6px 2px 8px;
+    border: 1px solid color-mix(in srgb, var(--v3-workbench-accent) 28%, var(--v3-border));
+    border-radius: 999px;
+    background: var(--v3-workbench-tint);
+    color: var(--v3-workbench-accent);
+    font: 12px/1.45 "Cascadia Code", Consolas, monospace;
+}
+body[data-console-version="v3"] .v3-referenced-file-chip > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+body[data-console-version="v3"] .v3-referenced-file-chip > button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: inherit;
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+}
+body[data-console-version="v3"] .v3-referenced-file-chip > button:hover {
+    background: color-mix(in srgb, var(--v3-workbench-accent) 16%, transparent);
+}
+body[data-console-version="v3"] .v3-referenced-file-chip > button:focus-visible {
+    outline: 2px solid var(--v3-workbench-accent);
+    outline-offset: 1px;
+}
+body[data-console-version="v3"] .v3-referenced-files-clear {
+    flex: none;
+    min-height: 24px;
+    padding: 2px 7px;
+    font-size: 11px;
+}
+
 body[data-console-version="v3"] #chatInput,
 body[data-console-version="v3"] #projectChatInput {
     display: block;
@@ -395,6 +468,112 @@ body[data-console-version="v3"] #chatForm .v3-chat-composer-controls {
     min-width: 0;
     max-width: 100%;
     gap: 4px 7px;
+}
+body[data-console-version="v3"] .v3-composer-files-anchor {
+    position: relative;
+    flex: none;
+}
+body[data-console-version="v3"] #v3ComposerFiles[aria-expanded="true"] {
+    background: var(--v3-workbench-tint);
+    color: var(--v3-workbench-accent);
+}
+body[data-console-version="v3"] .v3-composer-files-menu {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 0;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: min(304px, calc(100vw - 40px));
+    padding: 6px;
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    background: var(--v3-bg);
+    box-shadow: 0 4px 12px rgba(32, 32, 39, 0.08);
+}
+body[data-console-version="v3"] .v3-composer-files-menu[hidden] { display: none; }
+body[data-console-version="v3"] .v3-composer-menu-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 4px;
+    padding: 5px 8px 8px;
+    border-bottom: 1px solid var(--v3-border);
+}
+body[data-console-version="v3"] .v3-composer-menu-subhead {
+    margin-top: 6px;
+    padding-top: 9px;
+    border-top: 1px solid var(--v3-border);
+}
+body[data-console-version="v3"] .v3-composer-menu-head strong {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--v3-ink);
+}
+body[data-console-version="v3"] .v3-composer-menu-tag {
+    max-width: 140px;
+    overflow: hidden;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--v3-surface);
+    color: var(--v3-muted);
+    font-size: 11px;
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+body[data-console-version="v3"] .v3-composer-menu-item {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-height: 44px;
+    padding: 7px 9px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--v3-ink);
+    text-align: left;
+    text-decoration: none;
+    cursor: pointer;
+}
+body[data-console-version="v3"] .v3-composer-menu-item:not(:disabled):hover {
+    background: var(--v3-surface);
+    text-decoration: none;
+}
+body[data-console-version="v3"] .v3-composer-menu-item:focus-visible {
+    outline: 2px solid var(--v3-workbench-accent);
+    outline-offset: -1px;
+}
+body[data-console-version="v3"] .v3-composer-menu-item:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+body[data-console-version="v3"] .v3-composer-menu-item > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+body[data-console-version="v3"] .v3-composer-menu-item strong {
+    display: block;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.4;
+}
+body[data-console-version="v3"] .v3-composer-menu-item small {
+    display: block;
+    margin-top: 1px;
+    color: var(--v3-muted);
+    font-size: 12px;
+    line-height: 1.45;
+}
+body[data-console-version="v3"] .v3-composer-menu-note {
+    margin: 4px 0 0;
+    padding: 7px 8px 3px;
+    border-top: 1px solid var(--v3-border);
+    color: var(--v3-muted);
+    font-size: 11px;
+    line-height: 1.55;
 }
 body[data-console-version="v3"] #chatForm :is(.v3-next-agent, .v3-next-project-mode) {
     min-width: 0;
@@ -646,8 +825,116 @@ body[data-console-version="v3"] #v3ContextBody .chat-workspace-bar {
     border-radius: 0;
     background: transparent;
 }
+/* 覆盖 compatibility.css 水平条的 flex-basis: 220px，避免在 V3 纵向排列中产生异常垂直留白。 */
 body[data-console-version="v3"] #v3ContextBody .chat-local-client-bar > div,
-body[data-console-version="v3"] #v3ContextBody .chat-workspace-bar > div { min-width: 0; }
+body[data-console-version="v3"] #v3ContextBody .chat-workspace-bar > div { flex: 0 0 auto; min-width: 0; }
+body[data-console-version="v3"] #v3ContextBody .v3-reference-card {
+    gap: 12px;
+    margin: 0 0 18px;
+    padding: 14px;
+    border: 1px solid var(--v3-border);
+    border-radius: 10px;
+    background: var(--v3-bg);
+}
+body[data-console-version="v3"] #v3ContextBody .v3-reference-card[hidden] { display: none; }
+body[data-console-version="v3"] #v3ContextBody .v3-reference-head {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+body[data-console-version="v3"] #v3ContextBody .v3-reference-title {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+}
+body[data-console-version="v3"] #v3ContextBody .v3-reference-title strong {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--v3-ink);
+    line-height: 1.45;
+}
+body[data-console-version="v3"] #v3ContextBody .v3-reference-head p {
+    margin: 0;
+    color: var(--v3-muted);
+    font-size: 12px;
+    line-height: 1.6;
+}
+body[data-console-version="v3"] #v3ContextBody .v3-reference-badge {
+    flex: none;
+    padding: 2px 8px;
+    border: 1px solid var(--v3-border);
+    border-radius: 999px;
+    background: var(--v3-surface);
+    color: var(--v3-muted);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.45;
+    white-space: nowrap;
+}
+body[data-console-version="v3"] #v3ContextBody .v3-reference-badge[data-tone="editable"] {
+    background: var(--v3-workbench-tint);
+    border-color: color-mix(in srgb, var(--v3-workbench-accent) 28%, var(--v3-border));
+    color: var(--v3-workbench-accent);
+}
+body[data-console-version="v3"] #v3ContextBody .v3-reference-badge[data-tone="locked"] {
+    background: #fff8eb;
+    border-color: #ead9b8;
+    color: #7b5318;
+}
+body[data-console-version="v3"] #v3ContextBody .v3-reference-badge[data-tone="error"] {
+    background: #fff5f4;
+    border-color: #f0c9c4;
+    color: var(--error, #b42318);
+}
+body[data-console-version="v3"] #v3ContextBody .v3-reference-meta {
+    display: grid;
+    gap: 8px;
+    margin: 0;
+    padding: 10px 0;
+    border-block: 1px solid var(--v3-border);
+}
+body[data-console-version="v3"] #v3ContextBody .v3-reference-meta[hidden] { display: none; }
+body[data-console-version="v3"] #v3ContextBody .v3-reference-meta > div {
+    display: grid;
+    grid-template-columns: 64px minmax(0, 1fr);
+    gap: 8px;
+    align-items: baseline;
+}
+body[data-console-version="v3"] #v3ContextBody .v3-reference-meta > div[hidden] { display: none; }
+body[data-console-version="v3"] #v3ContextBody .v3-reference-meta dt {
+    margin: 0;
+    color: var(--v3-muted);
+    font-size: 12px;
+}
+body[data-console-version="v3"] #v3ContextBody .v3-reference-meta dd {
+    margin: 0;
+    color: var(--v3-ink);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+body[data-console-version="v3"] #v3ContextBody .v3-reference-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+body[data-console-version="v3"] #v3ContextBody .v3-reference-card[data-workspace-state="locked"] #chatWorkspaceChoose,
+body[data-console-version="v3"] #v3ContextBody .v3-reference-card[data-workspace-state="unavailable"] #chatWorkspaceChoose,
+body[data-console-version="v3"] #v3ContextBody .v3-reference-card[data-workspace-state="unsupported"] #chatWorkspaceChoose,
+body[data-console-version="v3"] #v3ContextBody .v3-reference-card[data-workspace-state="unsupported"] #chatWorkspaceReload {
+    display: none;
+}
+body[data-console-version="v3"] #v3ContextBody .v3-reference-hint {
+    margin: 0;
+    color: var(--v3-muted);
+    font-size: 12px;
+    line-height: 1.6;
+}
 body[data-console-version="v3"] #v3ContextBody select,
 body[data-console-version="v3"] #v3ContextBody input:not([type="checkbox"]),
 body[data-console-version="v3"] #v3ContextBody .button { min-width: 0; max-width: 100%; font-size: 13px; }

@@ -8,7 +8,7 @@
     const views = {
         home: {title: "新标签页", icon: "overview"},
         settings: {title: "资料与权限", icon: "model-configs", hint: "核对执行配置"},
-        files: {title: "文件", icon: "folder", hint: "参考目录与文件"},
+        files: {title: "文件与资料", icon: "folder", hint: "参考资料与项目文件"},
         approvals: {title: "变更与审批", icon: "audit", hint: "核对待办与历史"},
         runs: {title: "运行记录", icon: "runs", hint: "状态与受控操作"}
     };
@@ -22,16 +22,17 @@
         const $ = id => document?.getElementById(id);
         const unified = () => Boolean($("v3UnifiedConversationNavigation"));
         let active = false, observer = null, pendingBefore = false;
-        let selectedTab = null, nextTabId = 0;
+        let selectedTab = null, nextTabId = 0, menuOpen = false, lastScope = "", lastMenuSignature = "";
         const openTabs = [];
         const borrowed = [], projectBorrowed = [], listeners = [], created = [];
         let groups = null, tabs = null, searchInput = null, searchResults = null;
-        let projectResource = null, projectFiles = null, ordinaryNotice = null, projectNotice = null, filePreview = null;
+        let projectResource = null, projectManageResource = null, projectFiles = null, ordinaryNotice = null, projectNotice = null;
+        let filePreview = null, workspacePreview = null, referenceHandler = null, manageProjectHandler = null;
 
-        function listen(node, name, action) {
+        function listen(node, name, action, options) {
             if (!node) return;
-            node.addEventListener(name, action);
-            listeners.push(() => node.removeEventListener(name, action));
+            node.addEventListener(name, action, options);
+            listeners.push(() => node.removeEventListener(name, action, options));
         }
         function node(tag, text, className) {
             const value = document.createElement(tag);
@@ -65,6 +66,232 @@
             return value;
         }
         function isProject() { return Boolean($("projectChatWorkspace") && !$("projectChatWorkspace").hidden); }
+        function chatScope() {
+            const explicit = document?.body?.dataset?.chatScope;
+            if (explicit === "ordinary" || explicit === "project-local" || explicit === "project-client") return explicit;
+            // 旧版非统一夹具未设置显式作用域时，回退检查项目容器显隐以保持兼容。
+            const activeProject = $("v3UnifiedProjectContext");
+            if (activeProject && !activeProject.hidden) return "project-local";
+            return isProject() ? "project-local" : "ordinary";
+        }
+        function openProjectSearch(query = "") {
+            const trimmed = typeof query === "string" ? query.trim() : "";
+            if (trimmed) filePreview?.focusSearch?.(trimmed);
+            openView("files", true, false);
+            sync();
+            if (!trimmed) filePreview?.focusSearch?.("");
+            else $("v3ProjectFileFilter")?.focus?.();
+        }
+        function openWorkspaceSearch(query = "") {
+            const trimmed = typeof query === "string" ? query.trim() : "";
+            if (trimmed) workspacePreview?.focusSearch?.(trimmed);
+            openView("files", true, false);
+            sync();
+            if (!trimmed) workspacePreview?.focusSearch?.("");
+            else $("v3WorkspaceFileFilter")?.focus?.();
+        }
+        function openWorkspaceDialog(source) {
+            const choose = $("chatWorkspaceChoose");
+            if (!choose || choose.disabled) {
+                openView("files", true, true);
+                sync();
+                return;
+            }
+            choose.click();
+            if (source === "server") $("chatWorkspaceServer")?.click();
+            else if (source === "computer") $("chatWorkspaceComputer")?.click();
+        }
+        function ordinaryWorkspaceState() {
+            const card = $("v3OrdinaryWorkspaceContext");
+            if (card?.dataset?.workspaceState) return card.dataset.workspaceState;
+            const choose = $("chatWorkspaceChoose"), renew = $("chatWorkspaceNew");
+            if (choose && !choose.disabled) return "editable";
+            return renew && !renew.hidden ? "locked" : "loading";
+        }
+        function menuSignature() {
+            const scope = chatScope();
+            const href = $("v3UnifiedProjectFiles")?.getAttribute("href") || "";
+            const title = $("chatCurrentAgent")?.textContent || "";
+            return [
+                scope,
+                title,
+                href,
+                ordinaryWorkspaceState(),
+                $("chatWorkspaceSummary")?.textContent || "",
+                Boolean($("chatWorkspaceChoose")?.disabled),
+                Boolean($("chatWorkspaceNew")?.hidden),
+                Boolean($("chatWorkspaceNew")?.disabled),
+                Boolean($("chatWorkspaceReload")?.disabled),
+                Boolean(workspacePreview?.hasActive?.())
+            ].join("|");
+        }
+        function composerMenuItem(tag, title, hint, action, disabled = false) {
+            const item = node(tag, "", "v3-composer-menu-item");
+            if (tag === "button") {
+                item.type = "button";
+                item.disabled = Boolean(disabled);
+            }
+            item.setAttribute("role", "menuitem");
+            if (action) item.setAttribute("data-composer-action", action);
+            const copy = node("span");
+            copy.append(node("strong", title));
+            if (hint) copy.append(node("small", hint));
+            item.append(copy);
+            return item;
+        }
+        function closeMenu(restoreFocus = false) {
+            if (!menuOpen) return;
+            menuOpen = false;
+            lastMenuSignature = "";
+            const menu = $("v3ComposerFilesMenu");
+            if (menu) menu.hidden = true;
+            $("v3ComposerFiles")?.setAttribute("aria-expanded", "false");
+            if (restoreFocus) $("v3ComposerFiles")?.focus?.();
+        }
+        function renderComposerMenu() {
+            const menu = $("v3ComposerFilesMenu");
+            if (!menu) return;
+            const signature = menuSignature();
+            if (signature === lastMenuSignature && menu.childNodes.length) return;
+            lastMenuSignature = signature;
+            const scope = chatScope();
+            menu.replaceChildren();
+            const state = ordinaryWorkspaceState();
+            const choose = $("chatWorkspaceChoose"), renew = $("chatWorkspaceNew"), reload = $("chatWorkspaceReload");
+            const canPreviewWorkspace = Boolean(workspacePreview?.hasActive?.());
+            const head = node("div", "", "v3-composer-menu-head");
+            if (scope !== "ordinary") {
+                const projectTitle = $("chatCurrentAgent")?.textContent || "";
+                head.append(node("strong", scope === "project-client" ? "配对设备项目" : "项目文件"));
+                if (projectTitle && projectTitle !== "独立会话") head.append(node("span", projectTitle, "v3-composer-menu-tag"));
+                menu.append(head);
+                menu.append(
+                    composerMenuItem("button", "浏览项目文件", "在右侧工作台查看目录、预览并引用到对话", "project-browse"),
+                    composerMenuItem("button", "搜索项目文件", "在工作台搜索文件名或脱敏正文", "project-search")
+                );
+                if (typeof manageProjectHandler === "function") {
+                    menu.append(composerMenuItem("button", "项目设置与管理", "重命名、归档与项目聊天模型配置", "project-manage"));
+                } else {
+                    const manageHref = $("v3UnifiedProjectFiles")?.getAttribute("href");
+                    if (manageHref) {
+                        const manage = composerMenuItem("a", "打开项目管理页", "前往完整项目管理与正文搜索", "project-manage");
+                        manage.href = manageHref;
+                        menu.append(manage);
+                    }
+                }
+                const divider = node("div", "", "v3-composer-menu-head v3-composer-menu-subhead");
+                const extraLabels = {
+                    editable: "可配置",
+                    locked: "已固定",
+                    unavailable: "不可用",
+                    unsupported: "仅新会话支持",
+                    error: "读取失败",
+                    loading: "读取中"
+                };
+                divider.append(node("strong", "项目外额外参考资料"), node("span", extraLabels[state] || "只读", "v3-composer-menu-tag"));
+                menu.append(divider);
+                if (state === "editable" && choose && !choose.disabled) {
+                    menu.append(
+                        composerMenuItem("button", "选择项目外登记目录", "为当前项目会话叠加管理员登记的只读目录", "workspace-server"),
+                        composerMenuItem("button", "从我的电脑导入项目外快照", "勾选项目外本机文件并上传为只读快照", "workspace-computer")
+                    );
+                    if (canPreviewWorkspace) {
+                        menu.append(composerMenuItem("button", "搜索项目外参考文件", "在工作台定位参考资料搜索框", "workspace-search"));
+                    }
+                } else if (state === "locked" || state === "unavailable") {
+                    if (canPreviewWorkspace) {
+                        menu.append(composerMenuItem("button", "搜索项目外参考文件", "在工作台定位已固定的额外参考资料", "workspace-search"));
+                    }
+                    menu.append(
+                        composerMenuItem("button", "新项目会话换资料", "在当前项目下新建会话以更换项目外参考资料", "workspace-new", Boolean(renew?.disabled)),
+                        node("p", "项目外额外参考资料随首条消息固定，不允许中途更换。", "v3-composer-menu-note")
+                    );
+                } else if (state === "unsupported") {
+                    menu.append(node("p", "当前历史原生项目会话、已归档项目或设备项目草稿暂不支持附加项目外资料；在活动本地项目新建会话即可配置。", "v3-composer-menu-note"));
+                } else {
+                    menu.append(composerMenuItem("button", "重新读取额外参考资料", "从服务端核对项目外参考资料状态", "workspace-reload", Boolean(reload?.disabled)));
+                }
+                return;
+            }
+            const stateLabels = {
+                editable: "首条消息前可配置",
+                locked: "已固定",
+                unavailable: "不可用",
+                error: "读取失败",
+                loading: "读取中"
+            };
+            head.append(node("strong", "本会话参考资料"), node("span", stateLabels[state] || "只读", "v3-composer-menu-tag"));
+            menu.append(head);
+            if (state === "editable" && choose && !choose.disabled) {
+                menu.append(
+                    composerMenuItem("button", "选择服务器登记目录", "从管理员配置的只读目录中选择", "workspace-server"),
+                    composerMenuItem("button", "从我的电脑导入快照", "勾选本机文件并上传为只读快照", "workspace-computer"),
+                    composerMenuItem("button", canPreviewWorkspace ? "浏览参考文件与资料状态" : "在工作台查看资料状态",
+                        canPreviewWorkspace ? "打开右侧「文件与资料」查看文件列表与脱敏预览" : "打开右侧「文件与资料」标签页", "open-files")
+                );
+                if (canPreviewWorkspace) {
+                    menu.append(composerMenuItem("button", "搜索参考文件", "打开工作台并定位参考文件搜索框", "workspace-search"));
+                }
+                return;
+            }
+            if (state === "locked" || state === "unavailable") {
+                const summary = $("chatWorkspaceSummary")?.textContent || "查看当前已固定的参考资料";
+                menu.append(
+                    composerMenuItem("button", canPreviewWorkspace ? "浏览参考文件与资料状态" : "在工作台查看资料状态", summary, "open-files")
+                );
+                if (canPreviewWorkspace) {
+                    menu.append(composerMenuItem("button", "搜索参考文件", "打开工作台并定位参考文件搜索框", "workspace-search"));
+                }
+                menu.append(
+                    composerMenuItem("button", "新会话换目录", "新建普通会话以重新选择参考资料", "workspace-new", Boolean(renew?.disabled))
+                );
+                menu.append(node("p", "普通会话发送首条消息后参考资料即固定，不允许中途更换。", "v3-composer-menu-note"));
+                return;
+            }
+            menu.append(
+                composerMenuItem("button", "在工作台查看资料状态", "打开右侧「文件与资料」标签页", "open-files"),
+                composerMenuItem("button", "重新读取资料状态", "从服务端核对当前参考目录状态", "workspace-reload", Boolean(reload?.disabled))
+            );
+        }
+        function openMenu() {
+            const menu = $("v3ComposerFilesMenu");
+            if (!menu) {
+                openView("files", true, true);
+                sync();
+                return;
+            }
+            renderComposerMenu();
+            menuOpen = true;
+            menu.hidden = false;
+            $("v3ComposerFiles")?.setAttribute("aria-expanded", "true");
+            const first = [...menu.querySelectorAll('[role="menuitem"]')].find(item => !item.disabled);
+            first?.focus?.();
+        }
+        function handleMenuKey(event) {
+            const menu = $("v3ComposerFilesMenu");
+            if (!menuOpen || !menu) return;
+            if (event.key === "Escape") {
+                event.preventDefault();
+                closeMenu(true);
+                return;
+            }
+            if (event.key === "Tab") {
+                closeMenu(false);
+                return;
+            }
+            const items = [...menu.querySelectorAll('[role="menuitem"]')].filter(item => !item.disabled);
+            if (!items.length) return;
+            const index = items.indexOf(event.target);
+            const positions = {
+                ArrowDown: index < 0 || index === items.length - 1 ? 0 : index + 1,
+                ArrowUp: index <= 0 ? items.length - 1 : index - 1,
+                Home: 0,
+                End: items.length - 1
+            };
+            if (!Object.hasOwn(positions, event.key)) return;
+            event.preventDefault();
+            items[positions[event.key]]?.focus?.();
+        }
         function icon(name, className = "") {
             const namespace = "http://www.w3.org/2000/svg";
             const svg = document.createElementNS?.(namespace, "svg") || node("svg");
@@ -214,8 +441,18 @@
             for (const [view, {title, hint}] of Object.entries(views)) {
                 if (view !== "home" && (title + hint).toLowerCase().includes(normalized)) searchResults.append(viewButton(view));
             }
-            if (projectFiles) {
-                const entry = resource("a", "打开当前项目文件搜索", "", "skills");
+            if (filePreview && chatScope() !== "ordinary") {
+                const inPlace = resource("button", "在当前项目文件中搜索", `搜索“${query}”并留在当前会话`, "skills");
+                inPlace.setAttribute("data-workbench-project-search", query);
+                searchResults.append(inPlace);
+            }
+            if (workspacePreview?.hasActive?.()) {
+                const inWorkspace = resource("button", "在当前参考资料中搜索", `搜索“${query}”并留在当前会话`, "folder");
+                inWorkspace.setAttribute("data-workbench-workspace-search", query);
+                searchResults.append(inWorkspace);
+            }
+            if (!unified() && projectFiles) {
+                const entry = resource("a", "前往项目管理页搜索", "在项目管理页浏览目录或搜索正文", "skills");
                 entry.href = projectFiles;
                 searchResults.append(entry);
             }
@@ -241,12 +478,13 @@
             quick.append(node("h3", "快速打开"), grid);
             const recent = node("section", "", "v3-workbench-home-section");
             const links = node("div", "", "v3-workbench-resources");
-            projectResource = resource("a", "当前项目文件", "浏览目录或搜索文件", "skills");
-            const projects = resource("a", "项目管理", "查看本机和配对设备上的项目", "agents");
-            projects.href = "/console/v3/projects.html";
-            const runs = resource("a", "全部运行记录", "查看完整输出和错误编号", "runs");
+            projectResource = resource("button", "当前项目文件", "在工作台浏览目录、搜索正文与预览文件", "skills");
+            projectResource.setAttribute("data-workbench-view", "files");
+            projectManageResource = resource("button", "当前项目设置", "重命名、归档与项目聊天模型配置", "agents");
+            projectManageResource.setAttribute("data-workbench-project-manage", "true");
+            const runs = resource("a", "全部运行记录", "查看完整输出、受控操作与错误编号", "runs");
             runs.href = "/console/v3/runs.html";
-            links.append(projectResource, projects, runs);
+            links.append(projectResource, projectManageResource, runs);
             recent.append(node("h3", "常用资源"), links);
             home.append(search, searchResults, quick, recent);
             listen(searchInput, "input", () => {
@@ -270,6 +508,7 @@
         function sync() {
             if (!active || !groups || !selectedTab) return;
             const project = isProject(), ready = projectBodyReady();
+            const scope = chatScope(), inProjectScope = scope !== "ordinary";
             // 原模块控制业务节点的 hidden；适配层只镜像到自己拥有的布局包装层。
             // 项目树始终提供切换入口；选择项目后业务模块再切入项目聊天。
             hide($("v3ProjectSelectorNavigation"), !project && !$("v3ProjectSelectorNavigation")?.querySelector(".v3-project-tree"));
@@ -288,26 +527,43 @@
             hide(groups.projectApprovals, !project || !ready);
             hide(groups.runs, view !== "runs");
             hide($("v3ProjectOperationsContext"), !project || !ready);
-            hide(groups.legacyFiles, !project);
-            hide(groups.referenceFiles, project);
+            // 统一 V3 会话下项目文件与项目外参考资料通过双槽位并列承载：普通会话展示参考资料，项目会话同时呈现项目文件与额外参考资料。
+            hide(groups.legacyFiles, unified() || !project);
+            hide(groups.referenceFiles, false);
+            hide(groups.referenceHeading, !inProjectScope);
             hide(groups.settingsControls, project);
             const activeProject = $("v3UnifiedProjectContext");
             const client = $("v3OrdinaryClientContext");
             const hasSettings = client && !client.hidden;
             hide(groups.settingsHint, !project && Boolean(hasSettings));
-            hide(groups.projectFileAccess, !activeProject || activeProject.hidden);
-            filePreview?.setVisible(view === "files" && Boolean(activeProject && !activeProject.hidden)
-                && !$("v3ContextPanel")?.hidden);
+            const hasProjectAccess = Boolean(activeProject && !activeProject.hidden) || (unified() && inProjectScope);
+            hide(groups.projectFileAccess, !hasProjectAccess);
+            const panelOpen = !$("v3ContextPanel")?.hidden;
+            filePreview?.setVisible(view === "files" && hasProjectAccess && panelOpen);
+            workspacePreview?.setVisible(view === "files" && panelOpen);
             hide(groups.approvalEmpty, project ? pending || ready
                 : pending || ($("chatApprovalHistoryRegion") && !$("chatApprovalHistoryRegion").hidden));
             const fileHref = projectSearchHref();
-            if (fileHref !== projectFiles) {
+            hide(projectResource, !inProjectScope && !fileHref);
+            hide(projectManageResource, !inProjectScope || typeof manageProjectHandler !== "function");
+            hide(groups.projectOperations, !inProjectScope);
+            if (fileHref !== projectFiles || scope !== lastScope) {
                 projectFiles = fileHref;
-                hide(projectResource, !fileHref);
-                if (fileHref) projectResource.href = fileHref;
-                else projectResource.removeAttribute("href");
+                if (scope !== lastScope) {
+                    lastScope = scope;
+                    closeMenu(false);
+                }
                 updateSearch();
             }
+            const composer = $("v3ComposerFiles");
+            if (composer) {
+                const composerLabel = inProjectScope ? "项目文件与资料" : "打开文件与参考资料";
+                if (composer.getAttribute("aria-label") !== composerLabel) {
+                    composer.setAttribute("aria-label", composerLabel);
+                    composer.title = composerLabel;
+                }
+            }
+            if (menuOpen) renderComposerMenu();
 
             hide(ordinaryNotice, project || !pending);
             hide(projectNotice, !project || !pending);
@@ -336,7 +592,7 @@
             groups = {
                 home: section("v3WorkbenchHome"),
                 settings: section("v3OrdinarySettings", unified() ? "下一轮设置" : "本轮资料与本机授权"),
-                files: section("v3WorkbenchFiles", "会话文件"),
+                files: section("v3WorkbenchFiles", "文件与资料"),
                 approvals: section("v3WorkbenchApprovals", "变更与审批"),
                 runs: section("v3ChatRuns", "运行记录")
             };
@@ -348,17 +604,28 @@
             groups.approvals.append(groups.approvalEmpty, groups.ordinaryApprovals, groups.projectApprovals);
             groups.legacyFiles = node("div");
             const projectLink = node("a", "打开项目文件与搜索", "button ghost");
-            projectLink.href = "/console/v3/projects.html";
+            projectLink.href = "/console/v3/chat.html";
             groups.legacyFiles.append(projectLink);
             groups.projectFileAccess = node("div", "", "v3-workbench-project-files");
-            groups.referenceFiles = node("div");
+            groups.projectFileAccess.setAttribute("data-files-slot", "project");
+            groups.referenceFiles = node("div", "", "v3-workbench-reference-files");
+            groups.referenceFiles.setAttribute("data-files-slot", "reference");
+            groups.referenceHeading = node("div", "", "v3-workbench-slot-heading");
+            groups.referenceHeading.hidden = true;
+            groups.referenceHeading.append(node("h4", "项目外额外参考资料"), node("span", "只读注入"));
+            groups.referenceFiles.append(groups.referenceHeading);
             groups.files.append(groups.legacyFiles, groups.projectFileAccess, groups.referenceFiles);
             groups.settingsControls = node("div", "", "v3-workbench-settings-controls");
             groups.settingsHint = node("p", "执行来源与授权由当前项目会话决定。", "field-help");
             groups.settings.append(groups.settingsControls, groups.settingsHint);
+            groups.projectOperations = node("div", "", "v3-workbench-project-operations");
+            groups.projectOperations.id = "v3WorkbenchProjectOperations";
+            groups.projectOperations.hidden = true;
             const runLink = node("a", "查看完整运行记录", "button ghost");
             runLink.href = "/console/v3/runs.html";
-            groups.runs.append(node("p", "在会话中核对当前运行和停止请求。完整输出、工具调用与错误编号见运行记录。", "field-help"), runLink);
+            groups.runsLink = runLink;
+            groups.runs.append(node("p", "在会话中核对当前运行、项目受控操作和停止请求。完整输出、工具调用与错误编号见运行记录。", "field-help"),
+                groups.projectOperations, runLink);
             makeHome();
             selectTab(addTab("home"));
 
@@ -372,9 +639,49 @@
             });
             listen(tabs, "keydown", handleTabKey);
             listen($("v3ComposerFiles"), "click", () => {
-                openView("files", true, true);
-                sync();
+                if (menuOpen) closeMenu(false);
+                else openMenu();
             });
+            listen($("v3ComposerFilesMenu"), "click", event => {
+                const item = event.target?.closest?.("[data-composer-action]");
+                if (!item || item.disabled) return;
+                const action = item.getAttribute("data-composer-action");
+                closeMenu(false);
+                if (action === "project-browse" || action === "open-files") {
+                    openView("files", true, true);
+                    sync();
+                } else if (action === "project-search") {
+                    openProjectSearch("");
+                } else if (action === "project-manage") {
+                    manageProjectHandler?.();
+                } else if (action === "workspace-search") {
+                    openWorkspaceSearch("");
+                } else if (action === "workspace-server") {
+                    openWorkspaceDialog("server");
+                } else if (action === "workspace-computer") {
+                    openWorkspaceDialog("computer");
+                } else if (action === "workspace-new") {
+                    $("chatWorkspaceNew")?.click();
+                } else if (action === "workspace-reload") {
+                    $("chatWorkspaceReload")?.click();
+                    openView("files", true, true);
+                    sync();
+                }
+            });
+            listen($("v3ComposerFilesMenu"), "keydown", handleMenuKey);
+            listen(document, "click", event => {
+                if (!menuOpen) return;
+                const menu = $("v3ComposerFilesMenu"), button = $("v3ComposerFiles");
+                if (menu?.contains(event.target) || button?.contains(event.target)) return;
+                closeMenu(false);
+            });
+            listen(document, "keydown", event => {
+                if (!menuOpen || event.key !== "Escape") return;
+                // workspace.js 在挂载前已于 document 冒泡阶段监听 Escape，必须在捕获阶段拦截并阻断传播，避免连带关闭右侧工作台。
+                event.preventDefault();
+                event.stopPropagation?.();
+                closeMenu(true);
+            }, true);
             listen($("v3WorkbenchNewTab"), "click", () => {
                 selectTab(addTab("home"));
                 sync();
@@ -387,6 +694,21 @@
                 event.currentTarget.setAttribute("aria-pressed", String(expanded));
             });
             listen(body, "click", event => {
+                const projectSearch = event.target?.closest?.("[data-workbench-project-search]");
+                if (projectSearch) {
+                    openProjectSearch(projectSearch.getAttribute("data-workbench-project-search") || "");
+                    return;
+                }
+                const projectManage = event.target?.closest?.("[data-workbench-project-manage]");
+                if (projectManage) {
+                    manageProjectHandler?.();
+                    return;
+                }
+                const workspaceSearch = event.target?.closest?.("[data-workbench-workspace-search]");
+                if (workspaceSearch) {
+                    openWorkspaceSearch(workspaceSearch.getAttribute("data-workbench-workspace-search") || "");
+                    return;
+                }
                 const view = event.target?.closest?.("[data-workbench-view]")?.dataset.workbenchView;
                 if (view && Object.hasOwn(views, view)) {
                     openView(view, false, true);
@@ -423,6 +745,24 @@
                 filePreview?.setProject(project, access);
                 sync();
             },
+            setWorkspaceFiles(target, access) {
+                workspacePreview?.setProject(target, access);
+                updateSearch();
+                sync();
+            },
+            setReferenceHandler(handler) {
+                referenceHandler = typeof handler === "function" ? handler : null;
+            },
+            setManageProjectHandler(handler) {
+                manageProjectHandler = typeof handler === "function" ? handler : null;
+                sync();
+            },
+            getProjectOperationsContainer() {
+                return groups?.projectOperations || null;
+            },
+            setRunsLinkHref(href) {
+                if (groups?.runsLink) groups.runsLink.href = href || "/console/v3/runs.html";
+            },
             mount() {
                 if (active || document?.body?.dataset.consoleVersion !== "v3" || document.body.dataset.page !== "chatPage"
                         || !$("v3WorkspaceNavigation") || !$("v3ContextBody") || !$("v3ContextTabs")) return;
@@ -442,7 +782,14 @@
                 }
                 if (groups && unified()) {
                     filePreview = host.CmAgentV3ProjectFiles?.createPanel({
-                        document, host, container: groups.projectFileAccess, managementLink: $("v3UnifiedProjectFiles")
+                        document,
+                        host,
+                        container: groups.projectFileAccess,
+                        managementLink: $("v3UnifiedProjectFiles"),
+                        onReferenceFile: path => referenceHandler?.(path)
+                    });
+                    workspacePreview = host.CmAgentV3ProjectFiles?.createPanel({
+                        document, host, container: groups.referenceFiles, variant: "workspace"
                     });
                 }
                 ordinaryNotice = makeNotice($("ordinaryChatMain"));
@@ -488,10 +835,13 @@
                     if (unified()) return;
                     if (event.target?.closest?.("#chatConversationList button, #projectConversationList button")) host.CmAgentV3?.closeNavigation?.();
                 });
-                // 观察真实模块更新的可见性与审批节点；不参与请求，也不依据正文推断审批结果。
+                // 观察真实模块更新的可见性、作用域与审批节点；不参与请求，也不依据正文推断审批结果。
                 if (host.MutationObserver) {
                     observer = new host.MutationObserver(sync);
-                    observer.observe(document.body, {subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"]});
+                    observer.observe(document.body, {
+                        subtree: true, childList: true, attributes: true,
+                        attributeFilter: ["hidden", "data-chat-scope", "data-workspace-state"]
+                    });
                     const projectLink = $("v3UnifiedProjectFiles");
                     if (projectLink) observer.observe(projectLink, {attributes: true, attributeFilter: ["href"]});
                 }
@@ -501,21 +851,28 @@
             dispose() {
                 if (!active) return;
                 active = false;
+                closeMenu(false);
                 observer?.disconnect(); observer = null;
                 listeners.splice(0).forEach(remove => remove());
                 filePreview?.dispose();
                 filePreview = null;
+                workspacePreview?.dispose();
+                workspacePreview = null;
                 restoreProject();
                 restore(borrowed);
                 created.splice(0).forEach(value => value.remove());
                 openTabs.splice(0).forEach(tab => tab.wrapper.remove());
+                $("v3ComposerFilesMenu")?.replaceChildren();
+                delete document.body.dataset.chatScope;
                 document.body.classList.remove("v3-context-wide");
                 $("v3WorkbenchExpand")?.setAttribute("aria-pressed", "false");
                 $("v3ContextBody")?.removeAttribute("aria-labelledby");
-                groups = tabs = searchInput = searchResults = projectResource = null;
+                groups = tabs = searchInput = searchResults = projectResource = projectManageResource = null;
                 projectFiles = ordinaryNotice = selectedTab = null;
                 nextTabId = 0;
                 pendingBefore = false;
+                lastScope = "";
+                lastMenuSignature = "";
             }
         };
     }

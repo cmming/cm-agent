@@ -938,9 +938,26 @@
     }
 
     // 状态只保留在当前页面；请求代次与会话 epoch 同时隔离，写入失败不自动重试。
-    function createWorkspaceSelectionState({api, getEpoch, isContextCurrent = () => true, onChange = () => {}}) {
+    function createWorkspaceSelectionState({
+        api,
+        getEpoch,
+        isContextCurrent = () => true,
+        getHeaders = () => ({}),
+        getDefaultSelection = null,
+        onChange = () => {}
+    }) {
         let revision = 0, current = {agent: "", conversation: "", epoch: null, loading: true, error: "", catalog: null, view: null};
-        const defaults = () => ({selection: {mode: "DEFAULT", workspaceId: null}, displayName: "沿用 Agent 配置", version: 0, editable: true, available: true});
+        const defaults = () => {
+            const base = typeof getDefaultSelection === "function" ? getDefaultSelection() : null;
+            const mode = base?.mode || "DEFAULT";
+            const workspaceId = base?.workspaceId ?? null;
+            const displayName = base?.displayName || (mode === "NONE" ? "不使用额外参考资料" : "沿用 Agent 配置");
+            return {selection: {mode, workspaceId}, displayName, version: 0, editable: true, available: true};
+        };
+        const requestHeaders = () => {
+            const extra = typeof getHeaders === "function" ? getHeaders() : null;
+            return extra && Object.keys(extra).length ? extra : null;
+        };
         // 来源身份必须完整保留，不能把导入或未来未知来源悄悄解释为DEFAULT。
         const supported = selection => ["DEFAULT", "SELECTED", "NONE", "IMPORTED"].includes(selection?.mode);
         const emit = () => onChange(current);
@@ -951,9 +968,14 @@
             current = {...context, loading: true, error: "", catalog: null, view: null}; emit();
             if (!agent) { current.loading = false; current.error = "请先选择 Agent"; emit(); return; }
             const base = `/api/agents/${encodeURIComponent(agent)}`;
+            const headers = requestHeaders();
             try {
-                const [catalog, view] = await Promise.all([api.request(`${base}/workspaces`), conversation
-                    ? api.request(`${base}/conversations/${encodeURIComponent(conversation)}/workspace`) : Promise.resolve(defaults())]);
+                const [catalog, view] = await Promise.all([
+                    api.request(`${base}/workspaces`),
+                    conversation
+                        ? api.request(`${base}/conversations/${encodeURIComponent(conversation)}/workspace`, headers ? {headers} : undefined)
+                        : Promise.resolve(defaults())
+                ]);
                 if (!isCurrent(ticket, context)) return;
                 current = {...context, catalog, view: supported(view?.selection) ? view : {...view, editable: false, available: false},
                     loading: false, error: supported(view?.selection) ? "" : "当前页面尚未开放此资料来源，请使用支持该来源的完整版本。"}; emit();
@@ -971,10 +993,15 @@
             if (selection.mode === "IMPORTED" && (!imported?.bindable || imported.state !== "READY" || imported.id !== selection.workspaceId))
                 throw new Error("导入资料尚未就绪，请先核对上传结果。");
             const ticket = ++revision, context = {...current}; current = {...current, loading: true}; emit();
+            const headers = requestHeaders();
             try {
+                const baseDefault = defaults();
                 const view = current.conversation ? await api.request(`/api/agents/${encodeURIComponent(current.agent)}/conversations/${encodeURIComponent(current.conversation)}/workspace`, {
-                    method: "PUT", body: JSON.stringify({workspaceSelection: selection, expectedVersion: current.view.version})
-                }) : {...defaults(), selection, displayName: selection.mode === "NONE" ? "不使用工作区"
+                    method: "PUT",
+                    ...(headers ? {headers} : {}),
+                    body: JSON.stringify({workspaceSelection: selection, expectedVersion: current.view.version})
+                }) : {...baseDefault, selection, displayName: selection.mode === "NONE"
+                    ? (baseDefault.selection.mode === "NONE" ? "不使用额外参考资料" : "不使用工作区")
                     : selection.mode === "SELECTED" ? current.catalog.items.find(item => item.id === selection.workspaceId)?.name
                         : selection.mode === "IMPORTED" ? imported.displayName : "沿用 Agent 配置"};
                 if (!isCurrent(ticket, context)) return false;

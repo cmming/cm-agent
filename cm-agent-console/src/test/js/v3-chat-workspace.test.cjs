@@ -77,10 +77,12 @@ function fixture({version = "v3", page = "chatPage"} = {}) {
         }
         removeEventListener(type, listener) { this.listeners.set(type, (this.listeners.get(type) || []).filter(current => current !== listener)); }
         dispatchEvent(event) { for (const listener of this.listeners.get(event.type) || []) listener({...event, target: event.target || this}); }
+        click() { if (!this.disabled) this.dispatchEvent({type: "click"}); }
         focus() { document.activeElement = this; }
         getClientRects() { return this.hidden ? [] : [{width: 100, height: 20}]; }
         cloneNode() { throw new Error("布局适配不能复制真实业务节点"); }
     }
+    const docListeners = new Map();
     const document = {
         body: null, activeElement: null,
         createElement(tagName) { return new Element(tagName); },
@@ -88,7 +90,24 @@ function fixture({version = "v3", page = "chatPage"} = {}) {
         getElementById(id) { return this.body.id === id ? this.body : this.body.querySelector("#" + id); },
         querySelector(selector) { return this.body.matches(selector) ? this.body : this.body.querySelector(selector); },
         querySelectorAll(selector) { return this.body.querySelectorAll(selector); },
-        addEventListener() {}, removeEventListener() {}
+        addEventListener(type, listener, options) {
+            const list = docListeners.get(type) || [];
+            list.push({listener, capture: Boolean(options === true || options?.capture)});
+            docListeners.set(type, list);
+        },
+        removeEventListener(type, listener) {
+            docListeners.set(type, (docListeners.get(type) || []).filter(item => item.listener !== listener));
+        },
+        dispatchEvent(event) {
+            const entries = docListeners.get(event.type) || [];
+            const ordered = [...entries.filter(item => item.capture), ...entries.filter(item => !item.capture)];
+            let stopped = false;
+            const payload = {...event, target: event.target || this.body, stopPropagation() { stopped = true; event.stopPropagation?.(); }};
+            for (const entry of ordered) {
+                entry.listener(payload);
+                if (stopped) break;
+            }
+        }
     };
     document.body = new Element("body");
     document.body.setAttribute("data-console-version", version); document.body.setAttribute("data-page", page);
@@ -321,4 +340,320 @@ test("新待审批到达后右栏打开原审批控件，再次观察不重复�
     dom.flush();
     assert.equal(opened, 1);
     adapter.dispose();
+});
+
+test("统一作用域驱动双槽位显隐、页内项目文件搜索与资源清理", () => {
+    const dom = fixture();
+    dom.add("v3UnifiedConversationNavigation", dom.sessions);
+    const projectCtx = dom.add("v3UnifiedProjectContext", dom.ordinary);
+    projectCtx.hidden = true;
+    const projectLink = dom.add("v3UnifiedProjectFiles", projectCtx, "a");
+    projectLink.setAttribute("href", "/console/v3/projects.html?projectId=proj-1");
+    const focusedQueries = [];
+    let visibleStates = [];
+    let currentProject = null;
+    dom.host.CmAgentV3ProjectFiles = {
+        createPanel({container, variant = "project"}) {
+            const browser = dom.document.createElement("section");
+            browser.className = "v3-file-browser";
+            const filter = dom.document.createElement("input");
+            filter.id = variant === "workspace" ? "v3WorkspaceFileFilter" : "v3ProjectFileFilter";
+            browser.append(filter);
+            container.append(browser);
+            return {
+                setProject(project) { if (variant !== "workspace") currentProject = project; },
+                hasActive() { return false; },
+                setVisible(value) { if (variant !== "workspace") visibleStates.push(value); },
+                focusSearch(query = "") { focusedQueries.push(query); filter.focus(); return true; },
+                dispose() { browser.remove(); }
+            };
+        }
+    };
+    let opened = 0;
+    dom.host.CmAgentV3 = {openContext: () => opened++};
+    const adapter = adapterFor(dom);
+    dom.document.body.dataset.chatScope = "ordinary";
+    adapter.mount();
+    const get = id => dom.document.getElementById(id);
+    const filesSection = get("v3WorkbenchFiles");
+    const projectSlot = filesSection.querySelector('[data-files-slot="project"]');
+    const referenceSlot = filesSection.querySelector('[data-files-slot="reference"]');
+
+    // 1. 普通会话：展示参考资料槽位、隐藏项目槽位和统一模式下的旧式占位链接。
+    assert.equal(referenceSlot.hidden, false);
+    assert.equal(projectSlot.hidden, true);
+    assert.equal(filesSection.children[1].hidden, true, "统一模式应始终隐藏 legacyFiles");
+
+    // 2. 切入项目会话：双槽位同时展示项目文件与项目外额外参考资料，并显露项目外参考资料小节头；新标签页“当前项目文件”在页内切到文件标签。
+    const refHeading = referenceSlot.querySelector(".v3-workbench-slot-heading");
+    assert.ok(refHeading);
+    assert.equal(refHeading.hidden, true, "普通会话不重复显示项目外参考资料小节头");
+    dom.document.body.dataset.chatScope = "project-local";
+    projectCtx.hidden = false;
+    adapter.setFilesProject({id: "proj-1", source: "local", state: "ACTIVE"}, {});
+    assert.equal(currentProject.id, "proj-1");
+    assert.equal(referenceSlot.hidden, false);
+    assert.equal(refHeading.hidden, false);
+    assert.equal(projectSlot.hidden, false);
+
+    const home = get("v3WorkbenchHome");
+    const projectResource = [...home.querySelectorAll("button")].find(btn => btn.textContent.includes("当前项目文件"));
+    assert.ok(projectResource, "常用资源中的当前项目文件应为页内按钮而非外跳链接");
+    dom.context.dispatchEvent({type: "click", target: projectResource});
+    assert.equal(filesSection.hidden, false);
+    assert.equal(visibleStates.at(-1), true);
+
+    // 3. 工作台搜索在统一模式下只提供页内项目搜索并触发 focusSearch（不再外跳已下线的项目管理页），切回普通会话后移除项目搜索项。
+    get("v3WorkbenchNewTab").dispatchEvent({type: "click"});
+    const search = home.querySelector("input");
+    const results = home.querySelector(".v3-workbench-search-results");
+    search.value = "README";
+    search.dispatchEvent({type: "input"});
+    const inPlaceBtn = results.querySelector("[data-workbench-project-search]");
+    assert.ok(inPlaceBtn);
+    assert.equal(results.querySelector("a"), null, "统一模式下不应再渲染外跳项目管理页的搜索链接");
+    dom.context.dispatchEvent({type: "click", target: inPlaceBtn});
+    assert.deepEqual(focusedQueries, ["README"]);
+    assert.equal(filesSection.hidden, false);
+    assert.ok(opened >= 1);
+
+    // 4. 注册项目设置回调后，工作台常用资源提供页内「当前项目设置」按钮且运行记录标签包含项目受控操作容器。
+    let manageCalls = 0;
+    adapter.setManageProjectHandler(() => { manageCalls += 1; });
+    get("v3WorkbenchNewTab").dispatchEvent({type: "click"});
+    const manageResource = home.querySelector("[data-workbench-project-manage]");
+    assert.ok(manageResource);
+    assert.equal(manageResource.hidden, false);
+    dom.context.dispatchEvent({type: "click", target: manageResource});
+    assert.equal(manageCalls, 1);
+    assert.ok(adapter.getProjectOperationsContainer());
+    assert.equal(adapter.getProjectOperationsContainer().hidden, false);
+    adapter.setRunsLinkHref("/console/v3/runs.html?agentId=a1&runId=r1");
+    assert.equal(get("v3ChatRuns").querySelector("a").href, "/console/v3/runs.html?agentId=a1&runId=r1");
+
+    dom.document.body.dataset.chatScope = "ordinary";
+    projectCtx.hidden = true;
+    adapter.setFilesProject(null, {});
+    assert.equal(referenceSlot.hidden, false);
+    assert.equal(projectSlot.hidden, true);
+    assert.equal(manageResource.hidden, true);
+    assert.equal(adapter.getProjectOperationsContainer().hidden, true);
+    get("v3WorkbenchNewTab").dispatchEvent({type: "click"});
+    search.value = "README";
+    search.dispatchEvent({type: "input"});
+    assert.equal(results.querySelector("[data-workbench-project-search]"), null);
+    assert.equal(results.querySelector("a"), null);
+
+    adapter.dispose();
+    assert.equal(dom.document.body.dataset.chatScope, undefined, "离页时应清理显式作用域属性");
+});
+
+test("输入栏文件弹出菜单按会话作用域和锁定态切换操作并支持键盘与外部关闭", () => {
+    const dom = fixture();
+    dom.add("v3UnifiedConversationNavigation", dom.sessions);
+    const scopeName = dom.add("chatCurrentAgent", dom.ordinary, "span");
+    scopeName.textContent = "独立会话";
+    const summary = dom.add("chatWorkspaceSummary", dom.workspace, "strong");
+    summary.textContent = "工作区：沿用 Agent 配置";
+    const chooseBtn = dom.add("chatWorkspaceChoose", dom.workspace, "button");
+    const reloadBtn = dom.add("chatWorkspaceReload", dom.workspace, "button");
+    const newBtn = dom.add("chatWorkspaceNew", dom.workspace, "button");
+    newBtn.hidden = true;
+    const serverTab = dom.add("chatWorkspaceServer", dom.ordinary, "button");
+    const computerTab = dom.add("chatWorkspaceComputer", dom.ordinary, "button");
+    const composerBtn = dom.add("v3ComposerFiles", dom.ordinary, "button");
+    const composerMenu = dom.add("v3ComposerFilesMenu", dom.ordinary, "div");
+    composerMenu.hidden = true;
+    const projectCtx = dom.add("v3UnifiedProjectContext", dom.ordinary);
+    projectCtx.hidden = true;
+    const projectLink = dom.add("v3UnifiedProjectFiles", projectCtx, "a");
+    projectLink.setAttribute("href", "/console/v3/projects.html?projectId=aihub");
+
+    const clicks = [];
+    chooseBtn.addEventListener("click", () => clicks.push("choose"));
+    serverTab.addEventListener("click", () => clicks.push("server"));
+    computerTab.addEventListener("click", () => clicks.push("computer"));
+    newBtn.addEventListener("click", () => clicks.push("new"));
+    reloadBtn.addEventListener("click", () => clicks.push("reload"));
+    const searchCalls = [];
+    dom.host.CmAgentV3ProjectFiles = {
+        createPanel() {
+            return {
+                setProject() {}, setVisible() {}, dispose() {},
+                focusSearch(query = "") { searchCalls.push(query); return true; }
+            };
+        }
+    };
+    dom.host.CmAgentV3 = {openContext() {}};
+
+    const adapter = adapterFor(dom);
+    dom.document.body.dataset.chatScope = "ordinary";
+    dom.workspace.dataset.workspaceState = "editable";
+    adapter.mount();
+
+    // 1. 普通会话首条消息前（可配置）：可直达从我的电脑导入，并自动收起菜单。
+    composerBtn.dispatchEvent({type: "click"});
+    assert.equal(composerMenu.hidden, false);
+    assert.equal(composerBtn.getAttribute("aria-expanded"), "true");
+    const importItem = composerMenu.querySelector('[data-composer-action="workspace-computer"]');
+    assert.ok(importItem);
+    composerMenu.dispatchEvent({type: "click", target: importItem});
+    assert.deepEqual(clicks, ["choose", "computer"]);
+    assert.equal(composerMenu.hidden, true);
+    assert.equal(composerBtn.getAttribute("aria-expanded"), "false");
+
+    // 2. 普通会话首条消息后（已锁定，D2）：不提供中途修改入口，仅展示查看与新会话换目录。
+    dom.workspace.dataset.workspaceState = "locked";
+    chooseBtn.disabled = true;
+    newBtn.hidden = false;
+    newBtn.disabled = false;
+    dom.flush();
+    composerBtn.dispatchEvent({type: "click"});
+    assert.equal(composerMenu.querySelector('[data-composer-action="workspace-server"]'), null);
+    assert.equal(composerMenu.querySelector('[data-composer-action="workspace-computer"]'), null);
+    assert.match(composerMenu.textContent, /不允许中途更换/);
+    const renewItem = composerMenu.querySelector('[data-composer-action="workspace-new"]');
+    assert.ok(renewItem);
+    composerMenu.dispatchEvent({type: "click", target: renewItem});
+    assert.equal(clicks.at(-1), "new");
+
+    // 3. Escape 在捕获阶段拦截，阻止先前注册在冒泡阶段的外层工作台监听器误关闭右栏并归还焦点。
+    let bubbleEscapeTriggered = 0;
+    dom.document.addEventListener("keydown", event => {
+        if (!event.defaultPrevented && event.key === "Escape") bubbleEscapeTriggered++;
+    });
+    composerBtn.dispatchEvent({type: "click"});
+    let prevented = false, stopped = false;
+    dom.document.dispatchEvent({type: "keydown", key: "Escape", preventDefault() { prevented = true; }, stopPropagation() { stopped = true; }});
+    assert.equal(prevented, true);
+    assert.equal(stopped, true);
+    assert.equal(bubbleEscapeTriggered, 0);
+    assert.equal(composerMenu.hidden, true);
+    assert.equal(dom.document.activeElement, composerBtn);
+
+    // 4. 项目会话菜单（第三期）：两段式菜单同时提供项目文件与项目外额外参考资料操作，支持直达登记目录/导入与外部点击关闭。
+    dom.document.body.dataset.chatScope = "project-local";
+    dom.workspace.dataset.workspaceState = "editable";
+    chooseBtn.disabled = false;
+    scopeName.textContent = "aihub";
+    projectCtx.hidden = false;
+    dom.flush();
+    composerBtn.dispatchEvent({type: "click"});
+    assert.equal(composerBtn.getAttribute("aria-label"), "项目文件与资料");
+    assert.doesNotMatch(composerMenu.textContent, /将在后续版本开放/);
+    assert.match(composerMenu.textContent, /项目外额外参考资料/);
+    assert.ok(composerMenu.querySelector('[data-composer-action="workspace-server"]'));
+    assert.ok(composerMenu.querySelector('[data-composer-action="workspace-computer"]'));
+    const searchItem = composerMenu.querySelector('[data-composer-action="project-search"]');
+    assert.ok(searchItem);
+    let managedCalls = 0;
+    adapter.setManageProjectHandler(() => { managedCalls += 1; });
+    composerBtn.dispatchEvent({type: "click"});
+    composerBtn.dispatchEvent({type: "click"});
+    const manageItem = composerMenu.querySelector('[data-composer-action="project-manage"]');
+    assert.ok(manageItem);
+    assert.equal(manageItem.tagName, "BUTTON");
+    composerMenu.dispatchEvent({type: "click", target: manageItem});
+    assert.equal(managedCalls, 1);
+    assert.equal(composerMenu.hidden, true);
+    composerBtn.dispatchEvent({type: "click"});
+    composerMenu.dispatchEvent({type: "click", target: composerMenu.querySelector('[data-composer-action="project-search"]')});
+    assert.deepEqual(searchCalls, [""]);
+    assert.equal(composerMenu.hidden, true);
+    // 项目会话双槽位同时可见（上方项目文件 + 下方项目外额外参考资料）。
+    assert.equal(dom.document.querySelector('[data-files-slot="project"]').hidden, false);
+    assert.equal(dom.document.querySelector('[data-files-slot="reference"]').hidden, false);
+
+    // 历史原生无 Agent 项目会话进入 unsupported 时，项目菜单展示只读引导而不给误导性配置按钮。
+    dom.workspace.dataset.workspaceState = "unsupported";
+    chooseBtn.disabled = true;
+    dom.flush();
+    composerBtn.dispatchEvent({type: "click"});
+    assert.equal(composerMenu.querySelector('[data-composer-action="workspace-server"]'), null);
+    assert.match(composerMenu.textContent, /暂不支持附加项目外资料/);
+
+    dom.document.dispatchEvent({type: "click", target: dom.pageNode});
+    assert.equal(composerMenu.hidden, true);
+
+    adapter.dispose();
+});
+
+test("普通会话与项目会话接入 setWorkspaceFiles 与 setReferenceHandler 后支持双槽位搜索、引用桥接与同步释放", () => {
+    const dom = fixture();
+    dom.add("v3UnifiedConversationNavigation", dom.sessions);
+    const summary = dom.add("chatWorkspaceSummary", dom.workspace, "strong");
+    summary.textContent = "工作区：产品规范";
+    const chooseBtn = dom.add("chatWorkspaceChoose", dom.workspace, "button");
+    chooseBtn.disabled = true;
+    const newBtn = dom.add("chatWorkspaceNew", dom.workspace, "button");
+    newBtn.hidden = false;
+    const composerBtn = dom.add("v3ComposerFiles", dom.ordinary, "button");
+    const composerMenu = dom.add("v3ComposerFilesMenu", dom.ordinary, "div");
+    composerMenu.hidden = true;
+
+    const createdPanels = [];
+    dom.host.CmAgentV3ProjectFiles = {
+        createPanel({container, variant = "project", onReferenceFile}) {
+            const browser = dom.document.createElement("section");
+            browser.className = "v3-file-browser";
+            const filter = dom.document.createElement("input");
+            filter.id = variant === "workspace" ? "v3WorkspaceFileFilter" : "v3ProjectFileFilter";
+            browser.append(filter);
+            container.append(browser);
+            let active = false;
+            const record = {variant, visible: [], focused: [], disposed: false, onReferenceFile};
+            createdPanels.push(record);
+            return {
+                setProject(project) { active = Boolean(project); },
+                hasActive() { return active; },
+                setVisible(value) { record.visible.push(value); },
+                focusSearch(query = "") { record.focused.push(query); filter.focus(); return true; },
+                dispose() { record.disposed = true; browser.remove(); }
+            };
+        }
+    };
+    dom.host.CmAgentV3 = {openContext() {}};
+
+    const adapter = adapterFor(dom);
+    const receivedRefs = [];
+    adapter.setReferenceHandler(path => { receivedRefs.push(path); return {ok: true, added: true}; });
+    dom.document.body.dataset.chatScope = "ordinary";
+    dom.workspace.dataset.workspaceState = "locked";
+    adapter.mount();
+    assert.deepEqual(createdPanels.map(p => p.variant), ["project", "workspace"]);
+
+    // 验证 project 预览面板的 onReferenceFile 正确桥接到注册回调。
+    assert.deepEqual(createdPanels[0].onReferenceFile("docs/README.md"), {ok: true, added: true});
+    assert.deepEqual(receivedRefs, ["docs/README.md"]);
+
+    // 激活参考资料预览目标。
+    adapter.setWorkspaceFiles({id: "conv-1:agent-1:SELECTED:ws-1:1:0", source: "workspace", endpoint: "/api/agents/agent-1/conversations/conv-1/workspace"}, {});
+
+    // 1. 锁定态输入栏菜单升级为「浏览参考文件与资料状态」并提供「搜索参考文件」。
+    composerBtn.dispatchEvent({type: "click"});
+    assert.match(composerMenu.textContent, /浏览参考文件与资料状态/);
+    const searchAction = composerMenu.querySelector('[data-composer-action="workspace-search"]');
+    assert.ok(searchAction);
+    composerMenu.dispatchEvent({type: "click", target: searchAction});
+    assert.deepEqual(createdPanels[1].focused, [""]);
+    assert.equal(dom.document.getElementById("v3WorkbenchFiles").hidden, false);
+    assert.equal(createdPanels[1].visible.at(-1), true);
+
+    // 2. 切入项目会话且有额外参考资料时，工作台新标签页同时提供项目文件与参考资料两个页内搜索入口。
+    dom.document.body.dataset.chatScope = "project-local";
+    dom.flush();
+    dom.document.getElementById("v3WorkbenchNewTab").dispatchEvent({type: "click"});
+    const home = dom.document.getElementById("v3WorkbenchHome");
+    const search = home.querySelector("input");
+    const results = home.querySelector(".v3-workbench-search-results");
+    search.value = "spec";
+    search.dispatchEvent({type: "input"});
+    assert.ok(results.querySelector("[data-workbench-project-search]"));
+    const wsSearchBtn = results.querySelector("[data-workbench-workspace-search]");
+    assert.ok(wsSearchBtn);
+    dom.context.dispatchEvent({type: "click", target: wsSearchBtn});
+    assert.deepEqual(createdPanels[1].focused, ["", "spec"]);
+
+    adapter.dispose();
+    assert.deepEqual(createdPanels.map(p => p.disposed), [true, true]);
 });

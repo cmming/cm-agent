@@ -47,10 +47,11 @@ test("每个 v2 入口都预载跨页导航所需样式和项目脚本", () => {
 
 test("每个V3入口预载相同的外观和真实业务脚本以支持body导航", () => {
     const directory = path.join(__dirname, "../../main/resources/META-INF/resources/console/v3");
-    const pages = ["login", "overview", "agents", "model-configs", "tools", "skills", "projects", "local-client", "chat", "runs", "audit"];
+    const pages = ["login", "overview", "agents", "model-configs", "tools", "skills", "local-client", "chat", "runs", "audit"];
+    assert.equal(fs.existsSync(path.join(directory, "projects.html")), false, "V3 独立项目管理页应已下线");
     const scripts = ["/assets/console-core.js", "/console/v2/assets/project-development.js",
         "/console/v2/assets/local-projects.js", "/console/v2/assets/client-projects.js", "/console/v3/assets/project-tree.js", "/console/v3/assets/project-model-configuration.js",
-        "/console/v3/assets/workspace.js", "/console/v3/assets/chat-navigation.js", "/console/v3/assets/chat-workspace.js", "/assets/app.js"];
+        "/console/v3/assets/project-operations.js", "/console/v3/assets/workspace.js", "/console/v3/assets/chat-navigation.js", "/console/v3/assets/chat-workspace.js", "/assets/app.js"];
     let commonSources;
     for (const page of pages) {
         const html = fs.readFileSync(path.join(directory, `${page}.html`), "utf8");
@@ -65,7 +66,7 @@ test("每个V3入口预载相同的外观和真实业务脚本以支持body导�
             assert.doesNotMatch(ordinary, /<(?:a|button)\b/, page + " 的普通会话分组只保留历史会话容器");
             assert.match(sidebar, /id="v3NewConversation"[^>]*aria-keyshortcuts="Control\+J"/);
             const management = sidebar.match(/<details class="v3-platform-nav"[\s\S]*?<\/details>/)?.[0] || "";
-            assert.match(management, /href="\/console\/v3\/projects\.html"[^>]*>.*?<span>项目管理<\/span>/);
+            assert.doesNotMatch(management, /href="\/console\/v3\/projects\.html"/, `${page} 平台管理导航不应再保留已下线的项目管理页链接`);
         }
         const sources = Array.from(html.matchAll(/<script\s+src="([^"]+)"/g), match => match[1]);
         commonSources ||= sources;

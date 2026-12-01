@@ -410,8 +410,11 @@ class ConsoleResourceTest {
 
     @Test
     void v3各入口预载同一真实业务依赖并保留业务控件() throws IOException {
-        String[] pages = {"login", "overview", "agents", "model-configs", "tools", "skills", "projects",
+        String[] pages = {"login", "overview", "agents", "model-configs", "tools", "skills",
                 "local-client", "chat", "runs", "audit"};
+        assertThat(getClass().getClassLoader().getResourceAsStream("META-INF/resources/console/v3/projects.html"))
+                .as("V3 独立项目管理页已按方案 A 下线，功能分别归位至侧栏、聊天工作台、运行记录和工具治理")
+                .isNull();
         // V3 聊天的统一项目树取代了 V2 的模式切换和按 Agent 搜索。其余共享绑定仍逐一检查。
         var replacedChatBindings = java.util.Set.of("chatModeSwitch", "chatModeOrdinary", "chatModeProject",
                 "newChatConversationBtn", "chatConversationSearch", "chatConversationSearchHint");
@@ -420,14 +423,16 @@ class ConsoleResourceTest {
             String original = resource("META-INF/resources/console/v2/" + page + ".html");
             String workspace = resource("META-INF/resources/console/v3/" + page + ".html");
             assertThat(workspace).as("V3 页面 %s", page)
-                    .contains("data-console-version=\"v3\"", "/assets/console-core.js?v=2.0.23",
-                            "/assets/app.js?v=2.0.54", "/console/v2/assets/skills.js?v=2.1.2",
+                    .contains("data-console-version=\"v3\"", "/assets/console-core.js?v=2.0.24",
+                            "/assets/app.js?v=2.0.58", "/console/v2/assets/skills.js?v=2.1.2",
                             "/console/v2/assets/project-development.js?v=1.3.1",
                             "/console/v2/assets/local-projects.js?v=1.4.2",
                             "/console/v2/assets/client-projects.js?v=1.3.2",
-                            "/console/v3/assets/workspace.js?v=3.2.1", "/console/v3/assets/chat-workspace.js",
-                            "/console/v3/assets/project-file-preview.js?v=3.6.0")
-                    .doesNotContain("localStorage", "sessionStorage", "模拟回答", "示例预览")
+                            "/console/v3/assets/workspace.js?v=3.2.1", "/console/v3/assets/chat-workspace.js?v=3.11.0",
+                            "/console/v3/assets/project-file-preview.js?v=3.10.0",
+                            "/console/v3/assets/project-operations.js?v=3.1.0",
+                            "/console/v3/assets/chat-navigation.js?v=3.7.0")
+                    .doesNotContain("localStorage", "sessionStorage", "模拟回答", "示例预览", "/console/v3/projects.html")
                     .doesNotContain("/console/v2/assets/multipage.css", "/console/v2/assets/sandbox-endpoints.css",
                             "/console/v2/assets/skill-artifacts.css", "/console/v2/assets/workbench.css",
                             "/console/v2/assets/local-projects.css", "/console/v2/assets/local-client.css");
@@ -439,7 +444,10 @@ class ConsoleResourceTest {
             if ("chat".equals(page)) {
                 assertThat(workspace).contains("id=\"v3UnifiedConversationNavigation\"", "id=\"v3NewConversation\"",
                         "id=\"v3FindConversation\"", "id=\"v3ContextTabs\"", "id=\"v3WorkbenchNewTab\"",
-                        "id=\"v3ContextToggle\"", "id=\"v3ContextPanel\"");
+                        "id=\"v3ContextToggle\"", "id=\"v3ContextPanel\"",
+                        "id=\"v3ComposerFilesMenu\"", "aria-haspopup=\"menu\"",
+                        "id=\"v3WorkspaceLockBadge\"", "id=\"v3WorkspaceMeta\"",
+                        "id=\"v3ReferencedFilesBar\"", "id=\"v3ReferencedFilesList\"", "id=\"v3ReferencedFilesClear\"");
             } else if (!"login".equals(page)) {
                 assertThat(workspace).as("V3 非聊天页 %s 不保留无效工作台控件和静态头像", page)
                         .doesNotContain("id=\"v3ContextToggle\"", "id=\"v3ContextPanel\"",
@@ -448,11 +456,9 @@ class ConsoleResourceTest {
             if ("local-client".equals(page)) {
                 assertThat(workspace).doesNotContain("控制台服务已连接");
             }
-            if ("projects".equals(page)) {
-                assertThat(workspace)
-                        .contains("当前工作区 <span aria-hidden=\"true\">/</span> <b>项目管理</b>")
-                        .contains(">操作前询问</option>", ">高风险时询问</option>", ">完全访问</option>")
-                        .doesNotContain("副作用前确认", "高风险前确认", "自动执行已授权操作");
+            if ("tools".equals(page)) {
+                assertThat(workspace).contains("id=\"projectToolCatalogSection\"", "id=\"installProjectToolsBtn\"",
+                        "id=\"projectToolCatalogStatus\"");
             }
             Matcher identifier = identifiers.matcher(original);
             while (identifier.find()) {
@@ -479,13 +485,14 @@ class ConsoleResourceTest {
 
     @Test
     void v3管理导航覆盖现有模块且外观层不新增演示数据源() throws IOException {
-        String[] destinations = {"chat", "projects", "overview", "agents", "model-configs", "tools", "skills",
+        String[] destinations = {"chat", "overview", "agents", "model-configs", "tools", "skills",
                 "runs", "audit", "local-client"};
         String chat = resource("META-INF/resources/console/v3/chat.html");
         for (String destination : destinations) {
             assertThat(chat).contains("href=\"/console/v3/" + destination + ".html\"");
         }
-        for (String script : new String[]{"workspace.js", "chat-workspace.js"}) {
+        assertThat(chat).doesNotContain("href=\"/console/v3/projects.html\"");
+        for (String script : new String[]{"workspace.js", "chat-workspace.js", "project-operations.js"}) {
             assertThat(resource("META-INF/resources/console/v3/assets/" + script))
                     .doesNotContain("localStorage", "sessionStorage", "simulationAnswer", "demo-run-");
         }
