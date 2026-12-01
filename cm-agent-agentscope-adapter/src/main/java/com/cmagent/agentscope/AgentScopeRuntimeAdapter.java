@@ -155,13 +155,37 @@ public class AgentScopeRuntimeAdapter implements AgentRuntime {
             ModelCredentialProvider credentialProvider, ToolInvocationGateway toolGateway,
             AgentScopeRuntimeOptions options, Clock clock, AgentStateStore stateStore,
             SkillAccessGateway skillGateway, AgentScopeExecutionMode mode) {
+        AgentScopeRuntimeOptions fixed = Objects.requireNonNull(options, "options 不能为空");
+        return create(credentialProvider, toolGateway, () -> fixed, clock, stateStore, skillGateway, mode);
+    }
+
+    /**
+     * 按宿主部署策略创建支持动态策略供应器的运行时适配器。
+     *
+     * <p>每次新运行或审批恢复开始时向 {@code optionsSupplier} 读取最新 {@link AgentScopeRuntimeOptions}
+     * 并冻结于当次执行，保证在线热更新及时生效且不干扰进行中的 Run。</p>
+     *
+     * @param credentialProvider 当前租户的受控凭据提供者
+     * @param toolGateway 每次实际工具调用的治理入口
+     * @param optionsSupplier 动态返回当前有效超时、重试与权限策略的供应器
+     * @param clock 运行结果的时间来源
+     * @param stateStore 宿主持有的审批检查点存储
+     * @param skillGateway 固定 Skill 快照的治理入口
+     * @param mode 已由可信宿主确定的执行模式，不能为 {@code null}
+     * @return 具有所选策略与动态热生效能力的运行时适配器
+     */
+    public static AgentScopeRuntimeAdapter create(
+            ModelCredentialProvider credentialProvider, ToolInvocationGateway toolGateway,
+            java.util.function.Supplier<AgentScopeRuntimeOptions> optionsSupplier, Clock clock,
+            AgentStateStore stateStore, SkillAccessGateway skillGateway, AgentScopeExecutionMode mode) {
+        Objects.requireNonNull(optionsSupplier, "optionsSupplier 不能为空");
         Objects.requireNonNull(mode, "mode 不能为空");
         return new AgentScopeRuntimeAdapter(
                 credentialProvider,
                 toolGateway,
                 mode == AgentScopeExecutionMode.REACT
-                        ? new AgentScopeReActExecutor(options, new AgentScopeModelFactory(), stateStore, skillGateway)
-                        : new AgentScopeHarnessExecutor(options, stateStore, skillGateway),
+                        ? new AgentScopeReActExecutor(optionsSupplier, new AgentScopeModelFactory(), stateStore, skillGateway)
+                        : new AgentScopeHarnessExecutor(optionsSupplier, stateStore, skillGateway),
                 clock);
     }
 

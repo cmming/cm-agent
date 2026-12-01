@@ -18,13 +18,13 @@ public final class LocalClientProperties {
     /** 服务端对外规范来源，例如 http://agent.example.com:8080 或 https://agent.example.com。 */
     private String audience = "http://127.0.0.1:8080";
     /** 浏览器确认配对的最长时限。 */
-    private Duration pairingTtl = Duration.ofMinutes(10);
+    private volatile Duration pairingTtl = Duration.ofMinutes(10);
     /** 每次签到签名的挑战有效期。 */
-    private Duration challengeTtl = Duration.ofSeconds(30);
+    private volatile Duration challengeTtl = Duration.ofSeconds(30);
     /** 单轮运行的最长有效时间，运行结束仍由 Run 状态单独复核。 */
-    private Duration runGrantTtl = Duration.ofHours(2);
+    private volatile Duration runGrantTtl = Duration.ofHours(2);
     /** Server 等待本机操作结果的最长时限。 */
-    private Duration operationTimeout = Duration.ofSeconds(45);
+    private volatile Duration operationTimeout = Duration.ofSeconds(45);
 
     /** @return 是否启用本机客户端功能 */
     public boolean isEnabled() { return enabled; }

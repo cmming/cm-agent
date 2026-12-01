@@ -19,5 +19,17 @@ public interface RuntimeExecutionModeRepository {
      * @return 已持久化的稳定小写部署模式，不返回租户业务信息
      */
     String currentMode();
+
+    /**
+     * 返回供平台级只读诊断页面核查的排空聚合快照。
+     *
+     * <p>自定义仓储若未覆写本方法，默认返回 {@code available=false} 的降级快照，
+     * 保持对既有实现的二进制与源码兼容；此接口不得暴露给普通租户管理入口。</p>
+     *
+     * @return 当前执行模式与三类阻塞项的聚合诊断计数
+     */
+    default com.cmagent.core.domain.ExecutionModeDrainSnapshot drainSnapshot() {
+        return com.cmagent.core.domain.ExecutionModeDrainSnapshot.unavailable(currentMode());
+    }
 }
 

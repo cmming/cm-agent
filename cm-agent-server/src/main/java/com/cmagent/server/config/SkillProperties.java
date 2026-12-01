@@ -15,23 +15,23 @@ import java.util.List;
 @ConfigurationProperties(prefix = "cm-agent.skills")
 public class SkillProperties {
 
-    private boolean enabled;
-    private List<String> allowedResourceTypes = List.of(
+    private volatile boolean enabled;
+    private volatile List<String> allowedResourceTypes = List.of(
             ".md", ".txt", ".json", ".yaml", ".yml", ".csv");
     /** ZIP 上传默认 4 MiB，部署配置最多允许 16 MiB；解压后的总大小另行限制。 */
-    private int maxZipBytes = 4 * 1024 * 1024;
-    private int maxExpandedBytes = 4 * 1024 * 1024;
+    private volatile int maxZipBytes = 4 * 1024 * 1024;
+    private volatile int maxExpandedBytes = 4 * 1024 * 1024;
     /** ZIP 默认最多 256 个文件，部署配置最多允许 512 个文件。 */
-    private int maxFiles = 256;
-    private int maxInstructionBytes = 32 * 1024;
+    private volatile int maxFiles = 256;
+    private volatile int maxInstructionBytes = 32 * 1024;
     /** 单资源默认 256 KiB，部署配置最多允许 1 MiB，不代表单 Run 的累计预算。 */
-    private int maxResourceBytes = 256 * 1024;
-    private int maxPathLength = 240;
-    private int maxBoundSkills = 20;
-    private int maxRunBytes = 8 * 1024 * 1024;
-    private int maxLoadAttempts = 32;
+    private volatile int maxResourceBytes = 256 * 1024;
+    private volatile int maxPathLength = 240;
+    private volatile int maxBoundSkills = 20;
+    private volatile int maxRunBytes = 8 * 1024 * 1024;
+    private volatile int maxLoadAttempts = 32;
     /** 单 Run 累计读取及沙箱准备预算默认与硬上限均为 16 MiB，重复准备仍累计扣减。 */
-    private int maxLoadedBytes = 16 * 1024 * 1024;
+    private volatile int maxLoadedBytes = 16 * 1024 * 1024;
     /** 独立的执行策略；默认关闭，不由技能包修改。嵌套注解让元数据处理器展开独立类，不改变JVM配置绑定。 */
     @NestedConfigurationProperty
     private final SkillSandboxProperties sandbox = new SkillSandboxProperties();
@@ -40,6 +40,11 @@ public class SkillProperties {
     public boolean isEnabled() { return enabled; }
     /** @param enabled 是否启用技能写入能力 */
     public void setEnabled(boolean enabled) { this.enabled = enabled; }
+    /** @return 部署或热配置原始声明的扩展名列表（不含沙箱隐式补入的 {@code .py}） */
+    public List<String> getConfiguredAllowedResourceTypes() {
+        return allowedResourceTypes;
+    }
+
     /** @return ZIP 内允许的文本资源扩展名；沙箱启用时补入 {@code .py}，{@code SKILL.md} 始终保留 */
     public List<String> getAllowedResourceTypes() {
         if (!sandbox.isEnabled() || allowedResourceTypes.contains(".py")) return allowedResourceTypes;

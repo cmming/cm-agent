@@ -301,6 +301,31 @@ public class ApiExceptionHandler {
      * @param request 当前 HTTP 请求，用于保持响应关联编号
      * @return 包含稳定错误码和脱敏提示的响应
      */
+    /**
+     * 将平台系统配置的受控校验、严格生产门禁或乐观锁冲突映射为统一错误响应，
+     * 并使用同一 {@code errorId} 记录脱敏诊断警告。
+     *
+     * @param failure 平台系统配置受控异常
+     * @param request 当前 HTTP 请求
+     * @return 携带稳定错误码与关联编号的 JSON 错误响应
+     */
+    @ExceptionHandler(com.cmagent.server.service.PlatformSettingsException.class)
+    public ResponseEntity<ApiErrorResponse> platformSettingsFailure(
+            com.cmagent.server.service.PlatformSettingsException failure,
+            HttpServletRequest request
+    ) {
+        String errorId = RequestCorrelationFilter.errorIdOf(request);
+        Object supplied = request.getAttribute(ErrorDiagnosticLogger.DiagnosticContext.class.getName());
+        var context = supplied instanceof ErrorDiagnosticLogger.DiagnosticContext trusted
+                ? trusted : ErrorDiagnosticLogger.DiagnosticContext.api(errorId, failure.errorCode().name(), request.getRequestURI());
+        // 系统配置业务失败属可预期校验/门禁/冲突，使用 WARN 关联可信主体与 errorId，不打印原始请求体或凭据。
+        org.slf4j.LoggerFactory.getLogger(ApiExceptionHandler.class).warn(
+                "平台系统配置请求被拒绝。errorId={}, operation={}, errorCode={}, tenantId={}, principalId={}, resourceType=PLATFORM_SETTINGS, resourceId={}, reason={}",
+                errorId, context.boundary(), failure.errorCode(), context.tenantId(), context.principalId(),
+                context.toolId(), redactor.redact(failure.getMessage()));
+        return response(failure.status(), failure.errorCode(), failure.getMessage(), errorId);
+    }
+
     @ExceptionHandler(ModelCatalogDiscoveryException.class)
     public ResponseEntity<ApiErrorResponse> modelCatalogDiscoveryFailure(
             ModelCatalogDiscoveryException failure,

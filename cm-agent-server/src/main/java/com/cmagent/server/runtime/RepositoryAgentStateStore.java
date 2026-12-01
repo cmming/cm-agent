@@ -33,8 +33,8 @@ public final class RepositoryAgentStateStore implements AgentStateStore {
     private final ObjectMapper objectMapper;
     /** 检查点 TTL 的宿主时间来源，跨实例部署需保证时钟同步。 */
     private final Clock clock;
-    /** 每次保存刷新检查点的有效期，与审批有效期共同限制恢复窗口。 */
-    private final Duration ttl;
+    /** 每次保存刷新检查点的有效期供应器，支持平台配置热更新。 */
+    private final java.util.function.Supplier<Duration> ttlSupplier;
 
     public RepositoryAgentStateStore(
             RuntimeCheckpointRepository repository,
@@ -43,11 +43,35 @@ public final class RepositoryAgentStateStore implements AgentStateStore {
             Clock clock,
             Duration ttl
     ) {
+        this(repository, cipher, objectMapper, clock, fixedTtl(ttl));
+    }
+
+    /**
+     * 创建支持动态审批有效期供应器的状态存储。
+     *
+     * @param repository 检查点持久化仓储
+     * @param cipher 检查点 AES/GCM 加解密器
+     * @param objectMapper 状态序列化器
+     * @param clock 服务端 UTC 时钟
+     * @param ttlSupplier 每次保存检查点时读取最新有效期的供应器
+     */
+    public RepositoryAgentStateStore(
+            RuntimeCheckpointRepository repository,
+            ModelCredentialCipher cipher,
+            ObjectMapper objectMapper,
+            Clock clock,
+            java.util.function.Supplier<Duration> ttlSupplier
+    ) {
         this.repository = java.util.Objects.requireNonNull(repository, "repository 不能为空");
         this.cipher = java.util.Objects.requireNonNull(cipher, "cipher 不能为空");
         this.objectMapper = java.util.Objects.requireNonNull(objectMapper, "objectMapper 不能为空");
         this.clock = java.util.Objects.requireNonNull(clock, "clock 不能为空");
-        this.ttl = java.util.Objects.requireNonNull(ttl, "ttl 不能为空");
+        this.ttlSupplier = java.util.Objects.requireNonNull(ttlSupplier, "ttlSupplier 不能为空");
+    }
+
+    private static java.util.function.Supplier<Duration> fixedTtl(Duration ttl) {
+        Duration nonNull = java.util.Objects.requireNonNull(ttl, "ttl 不能为空");
+        return () -> nonNull;
     }
 
     @Override
@@ -141,6 +165,7 @@ public final class RepositoryAgentStateStore implements AgentStateStore {
         UUID tenantId = tenantId(userId);
         Instant now = clock.instant();
         RuntimeCheckpoint previous = repository.find(tenantId, userId, sessionId, key).orElse(null);
+        Duration ttl = java.util.Objects.requireNonNull(ttlSupplier.get(), "检查点有效期不能为空");
         repository.save(new RuntimeCheckpoint(
                 previous == null ? UUID.randomUUID() : previous.id(), tenantId, userId, sessionId, key,
                 stateType, listPayload, cipher.encrypt(plaintext), now.plus(ttl),

@@ -411,7 +411,7 @@ class ConsoleResourceTest {
     @Test
     void v3各入口预载同一真实业务依赖并保留业务控件() throws IOException {
         String[] pages = {"login", "overview", "agents", "model-configs", "tools", "skills",
-                "local-client", "chat", "runs", "audit"};
+                "local-client", "chat", "runs", "audit", "settings"};
         assertThat(getClass().getClassLoader().getResourceAsStream("META-INF/resources/console/v3/projects.html"))
                 .as("V3 独立项目管理页已按方案 A 下线，功能分别归位至侧栏、聊天工作台、运行记录和工具治理")
                 .isNull();
@@ -420,23 +420,23 @@ class ConsoleResourceTest {
                 "newChatConversationBtn", "chatConversationSearch", "chatConversationSearchHint");
         Pattern identifiers = Pattern.compile("\\bid=\"([^\"]+)\"");
         for (String page : pages) {
-            String original = resource("META-INF/resources/console/v2/" + page + ".html");
             String workspace = resource("META-INF/resources/console/v3/" + page + ".html");
             assertThat(workspace).as("V3 页面 %s", page)
                     .contains("data-console-version=\"v3\"", "/assets/console-core.js?v=2.0.25",
-                            "/assets/app.js?v=2.0.60", "/console/v2/assets/skills.js?v=2.1.2",
+                            "/assets/app.js?v=2.0.61", "/console/v2/assets/skills.js?v=2.1.2",
                             "/console/v2/assets/project-development.js?v=1.3.1",
                             "/console/v2/assets/local-projects.js?v=1.4.2",
                             "/console/v2/assets/client-projects.js?v=1.3.2",
                             "/console/v3/assets/workspace.js?v=3.2.1", "/console/v3/assets/chat-workspace.js?v=3.13.0",
                             "/console/v3/assets/project-file-preview.js?v=3.11.0",
                             "/console/v3/assets/project-operations.js?v=3.1.0",
-                            "/console/v3/assets/chat-navigation.js?v=3.7.0")
+                            "/console/v3/assets/chat-navigation.js?v=3.7.0",
+                            "/console/v3/assets/system-settings.js?v=3.1.0")
                     .doesNotContain("localStorage", "sessionStorage", "模拟回答", "示例预览", "/console/v3/projects.html")
                     .doesNotContain("/console/v2/assets/multipage.css", "/console/v2/assets/sandbox-endpoints.css",
                             "/console/v2/assets/skill-artifacts.css", "/console/v2/assets/workbench.css",
                             "/console/v2/assets/local-projects.css", "/console/v2/assets/local-client.css");
-            for (String stylesheet : new String[]{"compatibility.css", "workspace.css", "chat-workspace.css", "project-file-preview.css"}) {
+            for (String stylesheet : new String[]{"compatibility.css", "workspace.css", "chat-workspace.css", "project-file-preview.css", "system-settings.css"}) {
                 int position = workspace.indexOf("/console/v3/assets/" + stylesheet);
                 assertThat(position).as("%s 的 %s 应在 head 预载", page, stylesheet)
                         .isGreaterThanOrEqualTo(0).isLessThan(workspace.indexOf("</head>"));
@@ -464,6 +464,14 @@ class ConsoleResourceTest {
                 assertThat(workspace).contains("id=\"projectToolCatalogSection\"", "id=\"installProjectToolsBtn\"",
                         "id=\"projectToolCatalogStatus\"");
             }
+            if ("settings".equals(page)) {
+                assertThat(workspace).contains("data-page=\"systemSettingsPage\"", "id=\"systemSettingsPage\"",
+                        "id=\"settingsSummaryGrid\"", "id=\"settingsSearchInput\"", "id=\"settingsModeFilter\"",
+                        "id=\"settingsCategoryNav\"", "id=\"settingsExecutionModeCard\"", "id=\"settingsItemList\"",
+                        "id=\"settingsConfirmDialog\"", "id=\"settingsAuditReason\"");
+                continue;
+            }
+            String original = resource("META-INF/resources/console/v2/" + page + ".html");
             Matcher identifier = identifiers.matcher(original);
             while (identifier.find()) {
                 if ("chat".equals(page) && replacedChatBindings.contains(identifier.group(1))) {
@@ -490,15 +498,16 @@ class ConsoleResourceTest {
     @Test
     void v3管理导航覆盖现有模块且外观层不新增演示数据源() throws IOException {
         String[] destinations = {"chat", "overview", "agents", "model-configs", "tools", "skills",
-                "runs", "audit", "local-client"};
+                "runs", "audit", "local-client", "settings"};
         String chat = resource("META-INF/resources/console/v3/chat.html");
         for (String destination : destinations) {
             assertThat(chat).contains("href=\"/console/v3/" + destination + ".html\"");
         }
+        assertThat(chat).contains("href=\"/console/v3/settings.html\" data-require-permission=\"settings:read\" hidden");
         assertThat(chat).doesNotContain("href=\"/console/v3/projects.html\"");
-        for (String script : new String[]{"workspace.js", "chat-workspace.js", "project-operations.js"}) {
+        for (String script : new String[]{"workspace.js", "chat-workspace.js", "project-operations.js", "system-settings.js"}) {
             assertThat(resource("META-INF/resources/console/v3/assets/" + script))
-                    .doesNotContain("localStorage", "sessionStorage", "simulationAnswer", "demo-run-");
+                    .doesNotContain("localStorage", "sessionStorage", "simulationAnswer", "demo-run-", ".innerHTML");
         }
     }
 

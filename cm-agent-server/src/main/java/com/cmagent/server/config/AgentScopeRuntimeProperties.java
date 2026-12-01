@@ -10,13 +10,13 @@ public class AgentScopeRuntimeProperties {
     private boolean enabled;
     /** 启动时选择全数据集策略；默认 react，切换必须先通过持久化排空门禁。 */
     private String executionMode = "react";
-    private Duration modelTimeout = Duration.ofSeconds(60);
-    private Duration toolTimeout = Duration.ofSeconds(30);
-    private int modelMaxAttempts = 2;
+    private volatile Duration modelTimeout = Duration.ofSeconds(60);
+    private volatile Duration toolTimeout = Duration.ofSeconds(30);
+    private volatile int modelMaxAttempts = 2;
     /** 默认关闭以保持升级兼容；开启后会话 HIGH 使用 ASK，无会话 HIGH 使用 DENY。 */
-    private boolean permissionEnabled;
+    private volatile boolean permissionEnabled;
     /** 审批请求与可恢复检查点共享的有效期，默认十五分钟。 */
-    private Duration approvalTtl = Duration.ofMinutes(15);
+    private volatile Duration approvalTtl = Duration.ofMinutes(15);
 
     /**
      * @return 是否启用 AgentScope 真实运行时。

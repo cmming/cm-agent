@@ -19,13 +19,13 @@ public class WorkspaceContextProperties {
     /** 可供用户选择的登记目录；仅部署者设置，列表不扫描磁盘。 */
     private List<Entry> catalog = List.of();
     /** 单运行资料数量，默认4，硬上限8。 */
-    private int maxFiles = 4;
+    private volatile int maxFiles = 4;
     /** 单文件 UTF-8 字节，默认16KiB，硬上限32KiB。 */
-    private int maxFileBytes = 16384;
+    private volatile int maxFileBytes = 16384;
     /** 单运行累计字节，默认32KiB，硬上限64KiB。 */
-    private int maxTotalBytes = 32768;
+    private volatile int maxTotalBytes = 32768;
     /** 本地文件读取预算，默认2秒，禁止网络文件系统，硬上限5秒。 */
-    private Duration readTimeout = Duration.ofSeconds(2);
+    private volatile Duration readTimeout = Duration.ofSeconds(2);
     /** 本机资料导入的独立开关、持久卷与配额；不复用服务器登记根。 */
     private final WorkspaceImportProperties imports = new WorkspaceImportProperties();
 

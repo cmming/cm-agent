@@ -53,7 +53,8 @@ public class ModelCatalogDiscoveryService {
     private final AuditAppender auditAppender;
     private final ModelCatalogDiscoveryProperties properties;
     private final ObjectMapper objectMapper;
-    private final HttpToolUrlPolicy urlPolicy;
+    /** 生产默认按次读取最新目录发现策略，使主机白名单与协议限制支持热生效；测试可注入固定策略。 */
+    private final java.util.function.Supplier<HttpToolUrlPolicy> urlPolicySupplier;
     private final CatalogTransport transport;
 
     @Autowired
@@ -65,7 +66,7 @@ public class ModelCatalogDiscoveryService {
             ObjectMapper objectMapper
     ) {
         this(repository, credentialProvider, auditAppender, properties, objectMapper,
-                new HttpToolUrlPolicy(properties.toUrlPolicyProperties()), createTransport(properties));
+                () -> new HttpToolUrlPolicy(properties.toUrlPolicyProperties()), createTransport());
     }
 
     ModelCatalogDiscoveryService(
@@ -77,12 +78,25 @@ public class ModelCatalogDiscoveryService {
             HttpToolUrlPolicy urlPolicy,
             CatalogTransport transport
     ) {
+        this(repository, credentialProvider, auditAppender, properties, objectMapper,
+                () -> Objects.requireNonNull(urlPolicy, "urlPolicy 不能为空"), transport);
+    }
+
+    private ModelCatalogDiscoveryService(
+            ModelConfigRepository repository,
+            @Nullable ModelCredentialProvider credentialProvider,
+            AuditAppender auditAppender,
+            ModelCatalogDiscoveryProperties properties,
+            ObjectMapper objectMapper,
+            java.util.function.Supplier<HttpToolUrlPolicy> urlPolicySupplier,
+            CatalogTransport transport
+    ) {
         this.repository = Objects.requireNonNull(repository, "repository 不能为空");
         this.credentialProvider = credentialProvider;
         this.auditAppender = Objects.requireNonNull(auditAppender, "auditAppender 不能为空");
         this.properties = Objects.requireNonNull(properties, "properties 不能为空");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper 不能为空");
-        this.urlPolicy = Objects.requireNonNull(urlPolicy, "urlPolicy 不能为空");
+        this.urlPolicySupplier = Objects.requireNonNull(urlPolicySupplier, "urlPolicySupplier 不能为空");
         this.transport = Objects.requireNonNull(transport, "transport 不能为空");
     }
 
@@ -212,7 +226,7 @@ public class ModelCatalogDiscoveryService {
         long startedNanos = System.nanoTime();
         String trimmedModel = modelName == null ? "" : modelName.trim();
         try {
-            URI endpoint = urlPolicy.validate(modelsEndpoint(baseUrl));
+            URI endpoint = urlPolicySupplier.get().validate(modelsEndpoint(baseUrl));
             CatalogHttpResponse response = transport.get(endpoint, apiKey, properties.getTimeout(), properties.getMaxResponseBytes());
             long latencyMillis = Math.max(0L, (System.nanoTime() - startedNanos) / 1_000_000L);
             if (response.statusCode() == 404 || response.statusCode() == 405) {
@@ -318,7 +332,7 @@ public class ModelCatalogDiscoveryService {
     ) {
         Objects.requireNonNull(principal, "principal 不能为空");
         try {
-            URI endpoint = urlPolicy.validate(modelsEndpoint(baseUrl));
+            URI endpoint = urlPolicySupplier.get().validate(modelsEndpoint(baseUrl));
             CatalogHttpResponse response = transport.get(endpoint, apiKey, properties.getTimeout(), properties.getMaxResponseBytes());
             List<String> names = parseResponse(providerType, response);
             auditAppender.append(principal.tenantId(), principal.principalId(), EVENT_TYPE, RESOURCE_TYPE, resourceId,
@@ -429,10 +443,11 @@ public class ModelCatalogDiscoveryService {
                 cause, upstreamResponse);
     }
 
-    private static CatalogTransport createTransport(ModelCatalogDiscoveryProperties properties) {
+    private static CatalogTransport createTransport() {
+        // 底层连接超时固定为协议硬上限 30 秒，每次实际调用由 HttpRequest.Builder#timeout 施加当前热生效超时。
         HttpClient client = HttpClient.newBuilder()
                 .followRedirects(HttpClient.Redirect.NEVER)
-                .connectTimeout(properties.getTimeout())
+                .connectTimeout(Duration.ofSeconds(30))
                 .build();
         return (uri, apiKey, timeout, maxResponseBytes) -> {
             if (apiKey == null || apiKey.isBlank()) {

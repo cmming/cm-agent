@@ -20,15 +20,15 @@ public final class ClientProjectProperties {
     /** 精确浏览器来源，不接受通配符、路径、查询或片段。 */
     private List<String> allowedOrigins = List.of();
     /** 用户在目标设备确认根目录的最长时限。 */
-    private Duration selectionTtl = Duration.ofMinutes(2);
+    private volatile Duration selectionTtl = Duration.ofMinutes(2);
     /** 项目级只读设备任务的最长完成时限。 */
-    private Duration queryTtl = Duration.ofSeconds(30);
+    private volatile Duration queryTtl = Duration.ofSeconds(30);
     /** 浏览器轮询任务状态的最长保留期限。 */
-    private Duration statusRetention = Duration.ofMinutes(10);
+    private volatile Duration statusRetention = Duration.ofMinutes(10);
     /** 单条命令计划和启动任务的领取/完成期限。 */
-    private Duration commandTaskTtl = Duration.ofMinutes(35);
+    private volatile Duration commandTaskTtl = Duration.ofMinutes(35);
     /** 模型结束后等待设备命令收敛的独立屏障期限，不占用 Web 请求线程。 */
-    private Duration commandBarrierTimeout = Duration.ofMinutes(5);
+    private volatile Duration commandBarrierTimeout = Duration.ofMinutes(5);
     /** 当前 Server 实例持有设备项目 Run 的数据库租期。 */
     private Duration ownershipLease = Duration.ofSeconds(30);
     /** 租约心跳、过期接管和恢复确认扫描间隔。 */

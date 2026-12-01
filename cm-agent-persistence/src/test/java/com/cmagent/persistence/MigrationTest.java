@@ -75,7 +75,8 @@ class MigrationTest {
             "skill_releases",
             "skill_preflight_checks",
             "skill_preflight_items",
-            "skill_trials", "skill_sandbox_endpoints", "skill_sandbox_defaults", "skill_artifacts"
+            "skill_trials", "skill_sandbox_endpoints", "skill_sandbox_defaults", "skill_artifacts",
+            "platform_settings_meta", "platform_setting_overrides"
     );
 
     @Container
@@ -153,8 +154,10 @@ class MigrationTest {
         assertThat(clientProjectStage).isEqualTo(4);
         int projectChatStage = CmAgentFlyway.configure(dataSource).target("34").load().migrate().migrationsExecuted;
         assertThat(projectChatStage).isEqualTo(3);
-        int p1Stage = CmAgentFlyway.configure(dataSource).load().migrate().migrationsExecuted;
+        int p1Stage = CmAgentFlyway.configure(dataSource).target("35").load().migrate().migrationsExecuted;
         assertThat(p1Stage).isEqualTo(1);
+        int settingsStage = CmAgentFlyway.configure(dataSource).load().migrate().migrationsExecuted;
+        assertThat(settingsStage).isEqualTo(1);
 
         // 升级前的 Agent 运行保留历史身份，项目来源只用于升级后显式创建的会话与 Run。
         assertThat(jdbc.sql("SELECT agent_id, source_kind, project_id FROM runs WHERE id=:id")
@@ -168,7 +171,7 @@ class MigrationTest {
         assertThat(passwordStage).isEqualTo(1);
         assertThat(JdbcClient.create(dataSource).sql("SELECT ssh_auth_type FROM skill_sandbox_endpoints WHERE id='90000000-0000-0000-0000-000000000020'")
                 .query(String.class).single()).isEqualTo("KEY");
-        assertSchemaContract(firstStage + secondStage + passwordStage + descriptionStage + checkpointStage + importStage + requestStage + witnessStage + projectStage + localClientStage + clientProjectStage + projectChatStage + p1Stage,
+        assertSchemaContract(firstStage + secondStage + passwordStage + descriptionStage + checkpointStage + importStage + requestStage + witnessStage + projectStage + localClientStage + clientProjectStage + projectChatStage + p1Stage + settingsStage,
                 jdbcUrl, username, password);
         assertThat(JdbcClient.create(dataSource).sql("""
                         SELECT skills_json FROM run_skill_snapshots
@@ -459,7 +462,7 @@ class MigrationTest {
     }
 
     private static void assertSchemaContract(int migrationsExecuted, String jdbcUrl, String username, String password) {
-        assertThat(migrationsExecuted).isEqualTo(35);
+        assertThat(migrationsExecuted).isEqualTo(36);
 
         try (Connection connection = DriverManager.getConnection(jdbcUrl, username, password)) {
             assertThat(tableNames(connection)).containsAll(REQUIRED_TABLES);
@@ -603,6 +606,14 @@ class MigrationTest {
                     .contains("client_project_tasks", "client_project_run_ownership");
             assertThat(importedKeyTargets(connection, "client_project_run_fence_acknowledgements"))
                     .contains("client_project_run_ownership", "local_client_devices");
+            assertThat(indexNames(connection, "platform_setting_overrides"))
+                    .contains("idx_platform_setting_overrides_updated");
+            assertThat(JdbcClient.create(new DriverManagerDataSource(jdbcUrl, username, password))
+                    .sql("SELECT code FROM permissions WHERE code IN ('settings:read','settings:write') ORDER BY code")
+                    .query(String.class).list()).containsExactly("settings:read", "settings:write");
+            assertThat(JdbcClient.create(new DriverManagerDataSource(jdbcUrl, username, password))
+                    .sql("SELECT version FROM platform_settings_meta WHERE id = 1")
+                    .query(Long.class).single()).isEqualTo(0L);
         } catch (SQLException e) {
             throw new AssertionError("验证迁移后的 schema 失败", e);
         }

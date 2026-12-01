@@ -74,6 +74,14 @@ public class ServerRepositoryConfiguration {
     com.cmagent.core.repository.WorkspaceSelectionRepository memoryWorkspaceSelectionRepository() {
         return new com.cmagent.server.store.InMemoryWorkspaceSelectionRepository();
     }
+    /** 仅供本地和测试使用的进程内平台热配置覆盖仓储；重启后还原部署基线。 */
+    @Bean
+    @ConditionalOnMissingBean(com.cmagent.core.repository.PlatformSettingRepository.class)
+    @ConditionalOnProperty(prefix = "cm-agent.persistence", name = "mode", havingValue = "memory", matchIfMissing = true)
+    com.cmagent.core.repository.PlatformSettingRepository memoryPlatformSettingRepository() {
+        return new com.cmagent.server.store.InMemoryPlatformSettingRepository();
+    }
+
     /** 本地/测试模式的部署门禁与三个内存存储共享实例，不能以空替代绕过真实阻塞。 */
     @Bean
     @ConditionalOnMissingBean(com.cmagent.core.repository.RuntimeExecutionModeRepository.class)
@@ -88,6 +96,15 @@ public class ServerRepositoryConfiguration {
                             || !(checkpoints instanceof InMemoryRuntimeCheckpointRepository memory))
                         throw new IllegalStateException("自定义仓储必须提供执行模式排空门禁");
                     return runs.hasNonTerminalRuns() || trials.hasNonTerminalTrials() || memory.hasAnyCheckpoints();
+                },
+                mode -> {
+                    if (runRepository != runs || trialRepository != trials.trials()
+                            || !(checkpoints instanceof InMemoryRuntimeCheckpointRepository memory)) {
+                        return com.cmagent.core.domain.ExecutionModeDrainSnapshot.unavailable(mode);
+                    }
+                    return new com.cmagent.core.domain.ExecutionModeDrainSnapshot(
+                            mode, runs.countNonTerminalRuns(), trials.countNonTerminalTrials(),
+                            memory.countCheckpoints(), true);
                 });
     }
     private static final Logger log = LoggerFactory.getLogger(ServerRepositoryConfiguration.class);

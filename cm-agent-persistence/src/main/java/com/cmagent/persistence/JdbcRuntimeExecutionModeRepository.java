@@ -48,6 +48,21 @@ public final class JdbcRuntimeExecutionModeRepository implements RuntimeExecutio
         return jdbc.sql("SELECT execution_mode FROM runtime_execution_modes WHERE id=1").query(String.class).single();
     }
 
+    @Override
+    public com.cmagent.core.domain.ExecutionModeDrainSnapshot drainSnapshot() {
+        // 仅汇总全局排空门禁三项计数，不返回任何租户标识、运行标识或业务正文。
+        return transactions.execute(status -> {
+            String mode = currentMode();
+            long nonTerminalRuns = count(
+                    "SELECT COUNT(*) FROM runs WHERE status NOT IN ('SUCCEEDED','FAILED','DENIED','CANCELLED')");
+            long nonTerminalTrials = count(
+                    "SELECT COUNT(*) FROM skill_trials WHERE status NOT IN ('PASSED','NOT_TRIGGERED','FAILED')");
+            long checkpoints = count("SELECT COUNT(*) FROM runtime_checkpoints");
+            return new com.cmagent.core.domain.ExecutionModeDrainSnapshot(
+                    mode, nonTerminalRuns, nonTerminalTrials, checkpoints, true);
+        });
+    }
+
     private long count(String sql) { return jdbc.sql(sql).query(Long.class).single(); }
 
     /** 仓储同样校验部署值，防止绕过配置绑定写入不支持的模式。 */

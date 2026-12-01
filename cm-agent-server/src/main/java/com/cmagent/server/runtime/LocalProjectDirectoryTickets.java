@@ -14,6 +14,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Supplier;
 import static com.cmagent.server.runtime.LocalProjectNativeException.Reason.*;
 
 /**
@@ -26,8 +27,8 @@ import static com.cmagent.server.runtime.LocalProjectNativeException.Reason.*;
 final class LocalProjectDirectoryTickets {
     /** 服务端期限来源，测试可替换时钟，不使用客户端时间。 */
     private final Clock clock;
-    /** 固定签发期限，不因读取/重试续期。 */
-    private final Duration ttl;
+    /** 签发期限来源，支持在线热更新后仅作用于新签发票据；已签发票据期限固定不续期。 */
+    private final Supplier<Duration> ttlSupplier;
     /** 包含已消费墓碑的有界条目上限，防止重复请求绕过容量。 */
     private final int capacity;
     /** 本机临时记录，不写localStorage、日志或共享数据库。 */
@@ -39,9 +40,21 @@ final class LocalProjectDirectoryTickets {
      * @param capacity 同一实例最多保存条目数，限定1至128
      */
     LocalProjectDirectoryTickets(Clock clock, Duration ttl, int capacity) {
+        this(clock, () -> ttl, capacity);
+    }
+
+    /**
+     * 支持从配置动态读取新签发期限的重载构造器。
+     *
+     * @param clock 可信宿主时钟
+     * @param ttlSupplier 有效期供应器，每次签发时须满足大于零且不超过五分钟
+     * @param capacity 同一实例最多保存条目数，限定1至128
+     */
+    LocalProjectDirectoryTickets(Clock clock, Supplier<Duration> ttlSupplier, int capacity) {
         this.clock = Objects.requireNonNull(clock);
-        this.ttl = Objects.requireNonNull(ttl);
-        if (ttl.isNegative() || ttl.isZero() || ttl.compareTo(Duration.ofMinutes(5)) > 0 || capacity < 1 || capacity > 128)
+        this.ttlSupplier = Objects.requireNonNull(ttlSupplier);
+        Duration initialTtl = Objects.requireNonNull(ttlSupplier.get());
+        if (initialTtl.isNegative() || initialTtl.isZero() || initialTtl.compareTo(Duration.ofMinutes(5)) > 0 || capacity < 1 || capacity > 128)
             throw new IllegalArgumentException("目录选择票据预算不合法");
         this.capacity = capacity;
     }
@@ -65,9 +78,18 @@ final class LocalProjectDirectoryTickets {
         }
         if (entries.size() >= capacity) throw new LocalProjectNativeException(SELECTION_CAPACITY);
         Root root = root(directory);
-        var ticket = new Ticket(UUID.randomUUID(), requestId, clock.instant().plus(ttl));
+        Duration activeTtl = resolveActiveTtl();
+        var ticket = new Ticket(UUID.randomUUID(), requestId, clock.instant().plus(activeTtl));
         entries.put(ticket.id(), new Entry(principal.tenantId(), principal.principalId(), ticket, root));
         return ticket;
+    }
+
+    private Duration resolveActiveTtl() {
+        Duration current = ttlSupplier.get();
+        if (current == null || current.isNegative() || current.isZero() || current.compareTo(Duration.ofMinutes(5)) > 0) {
+            return Duration.ofMinutes(2);
+        }
+        return current;
     }
 
     /**

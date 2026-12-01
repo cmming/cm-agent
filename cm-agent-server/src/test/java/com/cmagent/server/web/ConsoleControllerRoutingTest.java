@@ -40,7 +40,7 @@ class ConsoleControllerRoutingTest {
                     .andExpect(header().string("Location", "/console/v3/login.html"));
         }
         for (String page : new String[]{"login", "overview", "agents", "model-configs", "tools", "skills",
-                "local-client", "chat", "runs", "audit"}) {
+                "local-client", "chat", "runs", "audit", "settings"}) {
             mockMvc.perform(get("/console/v3/" + page))
                     .andExpect(status().isFound())
                     .andExpect(header().string("Location", "/console/v3/" + page + ".html"));

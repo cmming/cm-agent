@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="referrer" content="same-origin">
+    <title>系统配置 | CM Agent 控制台 V3</title>
+    <link rel="icon" href="/assets/icons/square.svg" type="image/svg+xml">
+
+
+
+
+
+<link rel="stylesheet" href="/assets/styles.css?v=2.0.17">
+<link rel="stylesheet" href="/assets/chat-stop.css?v=1.0.1">
+<link rel="stylesheet" href="/console/v3/assets/compatibility.css?v=3.2.0">
+<link rel="stylesheet" href="/console/v3/assets/workspace.css?v=3.8.0">
+<link rel="stylesheet" href="/console/v3/assets/chat-workspace.css?v=3.14.0">
+<link rel="stylesheet" href="/console/v3/assets/project-file-preview.css?v=3.10.0">
+<link rel="stylesheet" href="/console/v3/assets/system-settings.css?v=3.1.0">
+</head>
+<body data-console-version="v3" data-page="systemSettingsPage">
+<div class="console-layout">
+    <aside class="sidebar v3-sidebar" id="v3Sidebar" aria-label="工作区导航">
+  <div class="v3-brand-row"><a href="/console/v3/chat.html" class="v3-brand" aria-label="CM Agent 聊天工作区"><span class="v3-brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-3-15-2 18"/></svg></span><strong>CM Agent</strong></a><button id="v3SidebarClose" class="v3-icon-button" type="button" aria-label="收起侧栏" title="收起侧栏"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button></div>
+  <div class="v3-primary-actions">
+    <a href="/console/v3/chat.html" id="v3NewConversation" class="v3-action" aria-keyshortcuts="Control+J"><svg viewBox="0 0 24 24" aria-hidden="true" ><path d="M12 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-6"/><path d="m19 3 2 2a1.4 1.4 0 0 1 0 2L12 16l-4 1 1-4 9-10a1 1 0 0 1 1 0Z"/></svg><span>新会话</span><kbd aria-hidden="true">Ctrl J</kbd></a>
+    <a href="/console/v3/chat.html" id="v3FindConversation" class="v3-action" aria-keyshortcuts="Control+K"><svg viewBox="0 0 24 24" aria-hidden="true" ><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span>搜索会话</span><kbd aria-hidden="true">Ctrl K</kbd></a>
+  </div>
+  <div class="v3-sidebar-scroll">
+    <nav id="sidebarNav" aria-label="控制台导航">
+      <div id="v3WorkspaceNavigation" class="v3-workspace-navigation">
+        <div id="chatSessionPanel" aria-label="会话列表">
+          <div id="v3UnifiedConversationNavigation">
+            <p id="v3SidebarStatus" class="v3-sidebar-status" role="status" hidden></p>
+            <section class="v3-nav-section" aria-labelledby="v3SidebarProjectsTitle">
+              <div class="v3-nav-heading"><h2 id="v3SidebarProjectsTitle">项目</h2><button id="v3NewLocalProject" class="v3-icon-button v3-new-project" type="button" aria-label="新建项目" title="新建项目" hidden><svg viewBox="0 0 24 24" aria-hidden="true" ><path d="M12 5v14M5 12h14"/></svg></button></div>
+              <div id="v3SidebarProjects" class="v3-sidebar-projects"></div>
+            </section>
+            <section class="v3-nav-section v3-ordinary-section" aria-labelledby="v3SidebarOrdinaryTitle">
+              <div class="v3-nav-heading"><h2 id="v3SidebarOrdinaryTitle">普通会话</h2></div>
+              <div id="chatConversationList"></div>
+            </section>
+          </div>
+        </div>
+      </div>
+      <details class="v3-platform-nav" open><summary><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/console/v2/assets/workbench-icons.svg?v=1.0.0#overview"></use></svg><span>平台管理</span><svg class="v3-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></summary><div><a class="nav-item" href="/console/v3/overview.html"><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/console/v2/assets/workbench-icons.svg?v=1.0.0#overview"></use></svg><span>能力总览</span></a><a class="nav-item" href="/console/v3/agents.html"><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/console/v2/assets/workbench-icons.svg?v=1.0.0#agents"></use></svg><span>Agent 管理</span></a><a class="nav-item" href="/console/v3/model-configs.html"><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/console/v2/assets/workbench-icons.svg?v=1.0.0#model-configs"></use></svg><span>模型配置</span></a><a class="nav-item" href="/console/v3/tools.html"><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/console/v2/assets/workbench-icons.svg?v=1.0.0#tools"></use></svg><span>工具治理</span></a><a class="nav-item" href="/console/v3/skills.html"><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/console/v2/assets/workbench-icons.svg?v=1.0.0#skills"></use></svg><span>技能管理</span></a><a class="nav-item" href="/console/v3/runs.html"><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/console/v2/assets/workbench-icons.svg?v=1.0.0#runs"></use></svg><span>运行记录</span></a><a class="nav-item" href="/console/v3/audit.html"><svg class="nav-icon" aria-hidden="true" focusable="false"><use href="/console/v2/assets/workbench-icons.svg?v=1.0.0#audit"></use></svg><span>审计日志</span></a><a class="nav-item" href="/console/v3/local-client.html"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span>本机客户端</span></a><a class="nav-item active" href="/console/v3/settings.html" aria-current="page" data-require-permission="settings:read" hidden><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg><span>系统配置</span></a></div></details>
+    </nav>
+  </div>
+  <div class="v3-sidebar-footer">
+    <details id="v3AccountMenu" class="v3-account-menu">
+      <summary class="v3-account-button"><span class="v3-account-mark" aria-hidden="true">CM</span><span class="v3-account-copy"><strong>工作区</strong><small id="v3SidebarAccountName">V3</small></span><svg viewBox="0 0 24 24" aria-hidden="true" class="v3-account-more"><path d="M5 12h.01m6.99 0h.01m6.99 0h.01"/></svg></summary>
+      <div class="v3-account-links">
+        <a class="nav-item" href="/console/v2/chat.html">V2 控制台</a>
+        <a class="nav-item" href="/swagger-ui/index.html" target="_blank" rel="noreferrer">OpenAPI</a>
+        <a class="nav-item" href="/actuator/health" target="_blank" rel="noreferrer">健康检查</a>
+        <button class="nav-item" id="v3SidebarLogout" type="button"><svg viewBox="0 0 24 24" aria-hidden="true" ><path d="M10 17l5-5-5-5m5 5H3m9-9h7a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-7"/></svg><span>退出登录</span></button>
+      </div>
+    </details>
+  </div>
+</aside><div id="v3SidebarDialogs"></div><button id="v3NavScrim" class="v3-nav-scrim" type="button" aria-label="关闭导航" hidden></button>
+    <main class="workspace">
+        <header class="workspace-header v3-topbar"><button id="v3NavToggle" class="v3-icon-button" type="button" aria-label="打开导航" aria-controls="v3Sidebar" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button><p class="workspace-crumb">当前工作区 <span aria-hidden="true">/</span> <b>系统配置</b></p><div class="user-actions"><span id="currentUser" class="sr-only">—</span><button id="logoutBtn" class="button ghost" type="button">退出</button></div></header>
+        <p id="globalStatus" class="global-status" aria-live="polite" hidden></p>
+        <section id="systemSettingsPage" class="page-view system-settings-page" aria-labelledby="settingsPageTitle">
+            <div class="page-intro settings-header">
+                <div>
+                    <h1 id="settingsPageTitle">系统配置</h1>
+                    <p>白名单运行策略支持在线热生效与恢复部署默认值；基础设施、启动期绑定项与根密钥仅提供脱敏只读诊断。</p>
+                    <div id="settingsMetaRow" class="settings-meta-row" aria-label="运行基线摘要"></div>
+                </div>
+                <div class="settings-header-actions">
+                    <button id="settingsRefreshBtn" class="button ghost" type="button">刷新配置</button>
+                    <button id="settingsDiscardBtn" class="button ghost" type="button" disabled>放弃未保存</button>
+                    <button id="settingsSaveBtn" class="button primary" type="button" disabled>保存变更</button>
+                </div>
+            </div>
+
+            <p id="settingsPageFeedback" class="settings-feedback" role="status" aria-live="polite" hidden></p>
+
+            <div id="settingsSummaryGrid" class="settings-summary-grid" aria-label="系统配置概览指标"></div>
+
+            <div id="settingsToolbar" class="settings-toolbar">
+                <div class="settings-search-wrap">
+                    <label for="settingsSearchInput" class="sr-only">搜索配置项</label>
+                    <input id="settingsSearchInput" type="search" placeholder="按配置键、中文名称或说明筛选…" maxlength="120" autocomplete="off">
+                </div>
+                <div id="settingsModeFilter" class="settings-mode-filter" role="group" aria-label="生效模式筛选">
+                    <button class="settings-filter-btn" type="button" data-mode-filter="ALL" aria-pressed="true">全部</button>
+                    <button class="settings-filter-btn" type="button" data-mode-filter="HOT" aria-pressed="false">即时热生效</button>
+                    <button class="settings-filter-btn" type="button" data-mode-filter="READONLY" aria-pressed="false">只读诊断</button>
+                    <button class="settings-filter-btn" type="button" data-mode-filter="OVERRIDDEN" aria-pressed="false">仅看已覆盖</button>
+                </div>
+            </div>
+
+            <div id="settingsWorkspaceBody" class="settings-layout">
+                <nav id="settingsCategoryNav" class="settings-category-nav" aria-label="配置分组导航"></nav>
+                <div id="settingsMainPanel" class="settings-main-panel">
+                    <div id="settingsSectionHead" class="settings-section-head"></div>
+                    <article id="settingsExecutionModeCard" class="settings-drain-card" hidden></article>
+                    <div id="settingsItemList" class="settings-item-list">
+                        <p class="empty-state">正在加载系统配置…</p>
+                    </div>
+                </div>
+            </div>
+
+            <div id="settingsDirtyBar" class="settings-dirty-bar" hidden>
+                <span id="settingsDirtySummary" class="settings-dirty-summary"></span>
+                <div class="settings-dirty-actions">
+                    <button id="settingsDirtyDiscardBtn" class="button ghost compact" type="button">放弃改动</button>
+                    <button id="settingsDirtyReviewBtn" class="button primary compact" type="button">查看差异并保存</button>
+                </div>
+            </div>
+
+            <dialog id="settingsConfirmDialog" class="settings-confirm-dialog" aria-labelledby="settingsDialogTitle">
+                <form id="settingsConfirmForm" class="settings-dialog-form" method="dialog">
+                    <div class="settings-dialog-head">
+                        <div>
+                            <h2 id="settingsDialogTitle">确认应用热生效系统配置</h2>
+                            <p>以下变更将通过条件乐观锁校验并同步写入严格安全审计记录，提交后对后续新建运行与请求生效。</p>
+                        </div>
+                    </div>
+                    <div class="settings-diff-wrap" role="region" aria-label="待提交配置变更差异">
+                        <table class="settings-diff-table">
+                            <thead>
+                                <tr>
+                                    <th>配置项</th>
+                                    <th>变更前</th>
+                                    <th>变更后</th>
+                                </tr>
+                            </thead>
+                            <tbody id="settingsDiffBody"></tbody>
+                        </table>
+                    </div>
+                    <div class="settings-reason-field">
+                        <label for="settingsAuditReason">变更原因（必填，最多 300 字，将记入严格审计日志）</label>
+                        <textarea id="settingsAuditReason" name="reason" maxlength="300" placeholder="例如：调高上游模型调用超时至 90 秒以适配长上下文任务" required></textarea>
+                    </div>
+                    <p id="settingsDialogStatus" class="form-status" role="status" aria-live="polite"></p>
+                    <div class="settings-dialog-footer">
+                        <button id="settingsReloadAfterConflictBtn" class="button ghost" type="button" hidden>重新加载最新配置</button>
+                        <button id="settingsDialogCancelBtn" class="button ghost" type="button">取消</button>
+                        <button id="settingsDialogSubmitBtn" class="button primary" type="submit">确认写入并记录审计</button>
+                    </div>
+                </form>
+            </dialog>
+        </section>
+    </main>
+</div>
+
+
+
+
+
+<script src="/assets/console-core.js?v=2.0.25" defer></script>
+<script src="/console/v2/assets/skills.js?v=2.1.2" defer></script>
+<script src="/console/v2/assets/sandbox-endpoints.js?v=1.1.1" defer></script>
+<script src="/console/v2/assets/skill-artifacts.js?v=1.0.2" defer></script>
+<script src="/console/v2/assets/project-development.js?v=1.3.1" defer></script>
+<script src="/console/v2/assets/local-projects.js?v=1.4.2" defer></script>
+<script src="/console/v2/assets/client-projects.js?v=1.3.2" defer></script>
+<script src="/console/v3/assets/project-tree.js?v=3.1.1" defer></script>
+<script src="/console/v3/assets/project-model-configuration.js?v=3.1.0" defer></script>
+<script src="/console/v3/assets/chat-navigation.js?v=3.7.0" defer></script>
+<script src="/console/v3/assets/project-file-preview.js?v=3.11.0" defer></script>
+<script src="/console/v3/assets/project-operations.js?v=3.1.0" defer></script>
+<script src="/console/v3/assets/chat-workspace.js?v=3.13.0" defer></script>
+<script src="/console/v3/assets/workspace.js?v=3.2.1" defer></script>
+<script src="/console/v3/assets/system-settings.js?v=3.1.0" defer></script>
+<script src="/assets/app.js?v=2.0.61" defer></script>
+</body>
+</html>

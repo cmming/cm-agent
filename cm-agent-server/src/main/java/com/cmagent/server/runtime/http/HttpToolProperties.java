@@ -16,14 +16,14 @@ public class HttpToolProperties {
     private static final int ABSOLUTE_MAX_RESPONSE_BYTES = 262_144;
     private static final int ABSOLUTE_MAX_REDIRECTS = 3;
 
-    private boolean enabled;
-    private boolean allowHttp;
-    private Set<String> allowedHosts = Set.of();
+    private volatile boolean enabled;
+    private volatile boolean allowHttp;
+    private volatile Set<String> allowedHosts = Set.of();
     private Map<String, String> secrets = Map.of();
-    private Duration minTimeout = Duration.ofMillis(100);
-    private Duration maxTimeout = Duration.ofSeconds(30);
-    private int maxResponseBytes = 262_144;
-    private int maxRedirects = 3;
+    private volatile Duration minTimeout = Duration.ofMillis(100);
+    private volatile Duration maxTimeout = Duration.ofSeconds(30);
+    private volatile int maxResponseBytes = 262_144;
+    private volatile int maxRedirects = 3;
 
     /**
      * @return 是否启用动态 HTTP 工具执行。

@@ -96,7 +96,7 @@ public class LocalProjectConfiguration {
         @Bean LocalProjectSelections localProjectSelections(LocalProjectAccessService access, LocalProjectProperties properties) {
             var clock = Clock.systemUTC();
             return new LocalProjectSelections(() -> new WindowsLocalProjectDirectoryPicker().choose(),
-                    new LocalProjectDirectoryTickets(clock, properties.getSelectionTtl(), 32), access, clock, properties.getSelectionTtl());
+                    new LocalProjectDirectoryTickets(clock, properties::getSelectionTtl, 32), access, clock, properties::getSelectionTtl);
         }
         /** @return 不接受浏览器宿主路径的项目编排服务 */
         @Bean LocalProjectService localProjectService(JdbcLocalProjectRepository repository, LocalProjectBindingRepository bindings,

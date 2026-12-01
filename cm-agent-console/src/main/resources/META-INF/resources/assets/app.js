@@ -22,7 +22,8 @@
         localClientPage: `${consoleBasePath}/local-client.html`,
         chatPage: `${consoleBasePath}/chat.html`,
         runsPage: `${consoleBasePath}/runs.html`,
-        auditPage: `${consoleBasePath}/audit.html`
+        auditPage: `${consoleBasePath}/audit.html`,
+        ...(consoleVersion === "v3" ? {systemSettingsPage: `${consoleBasePath}/settings.html`} : {})
     });
 
     const HTTP_TOOL_FORM_EXAMPLE = Object.freeze({
@@ -146,7 +147,8 @@
         localClientPage: ["本机客户端", "登记客户端设备，并查看或撤销配对。"],
         chatPage: ["会话聊天", "选择 Agent，在同一会话中保留上下文并实时查看回答。"],
         runsPage: ["运行记录", "执行 Agent，并查看运行历史、结果与工具调用。"],
-        auditPage: ["审计日志", "追踪当前租户的安全事件和资源操作。"]
+        auditPage: ["审计日志", "追踪当前租户的安全事件和资源操作。"],
+        systemSettingsPage: ["系统配置", "在线管理白名单热生效运行策略并查看脱敏部署诊断。"]
     };
 
     const $ = (id) => document.getElementById(id);
@@ -342,6 +344,7 @@
         state.projectChatPage?.dispose();
         state.chatProjectOperationsPanel?.dispose();
         state.runProjectOperationsPanel?.dispose();
+        state.systemSettingsPage?.dispose();
         state.unifiedNavigation?.dispose();
         state.unifiedNavigation = null;
         state.skillsPage = null;
@@ -351,6 +354,7 @@
         state.projectChatPage = null;
         state.chatProjectOperationsPanel = null;
         state.runProjectOperationsPanel = null;
+        state.systemSettingsPage = null;
         state.projectToolsInstalling = false;
         state.projectToolsInstallUnknown = false;
         if (consoleVersion === "v3") window.CmAgentV3?.dispose?.();
@@ -759,6 +763,17 @@
             }
             case "auditPage":
                 await loadAudit({append: false});
+                return "";
+            case "systemSettingsPage":
+                if (window.CmAgentV3SystemSettings && !state.systemSettingsPage) {
+                    state.systemSettingsPage = window.CmAgentV3SystemSettings.createPage({
+                        api,
+                        document,
+                        core,
+                        getSessionEpoch: () => sessionEpoch.capture()
+                    });
+                    await state.systemSettingsPage.mount();
+                }
                 return "";
             default:
                 return "";
@@ -6886,6 +6901,13 @@
             const name = state.currentUser?.displayName || state.currentUser?.principalId || "当前用户";
             if ($("currentUser")) $("currentUser").textContent = name;
             if ($("v3SidebarAccountName")) $("v3SidebarAccountName").textContent = name;
+            if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+                const permissions = Array.isArray(state.currentUser?.permissions) ? state.currentUser.permissions : [];
+                document.querySelectorAll("[data-require-permission]").forEach((node) => {
+                    const required = node.getAttribute("data-require-permission");
+                    node.hidden = Boolean(required) && !permissions.includes(required);
+                });
+            }
             await loadInitialData(initSession, workspaceTarget);
         } catch (error) {
             // 刷新后 Cookie 模式没有内存 state.token；只要当前会话代际未被 401 注销，就需提示初始化异常。

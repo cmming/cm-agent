@@ -146,19 +146,37 @@ public class AuthController {
         return new LoginResponse(TENANT_ID.toString(), configuredUsername, displayName, permissions, token);
     }
 
-    /** 只在完整本机部署开启后追加显式项目权限；关闭、默认空列表均保持原固定登录权限集合。 */
+    /** 只在完整本机部署或显式配置系统配置权限时追加白名单权限；默认均保持原固定登录权限集合。 */
     private List<String> projectLoginPermissions() {
-        if(!localProjects.isEnabled()&&!clientProjects.isEnabled())return PERMISSIONS;
-        localProjects.validate();
-        clientProjects.validate();
-        var profiles=environment==null?List.<String>of():Arrays.asList(environment.getActiveProfiles());
-        if(profiles.stream().noneMatch(value->"local".equalsIgnoreCase(value)||"test".equalsIgnoreCase(value))
-                ||profiles.stream().anyMatch(value->"prod".equalsIgnoreCase(value)||"production".equalsIgnoreCase(value)||"supabase".equalsIgnoreCase(value)))
-            throw new IllegalStateException("本地项目bootstrap授权仅允许明确启用的local/test部署");
-        var permissions=new ArrayList<>(PERMISSIONS);
-        if(localProjects.isEnabled())permissions.addAll(localProjects.getBootstrapPermissions());
-        if(clientProjects.isEnabled())permissions.addAll(List.of("project:read","project:manage",
-                "project:write","project:execute"));
+        bootstrapAdminProperties.validateSettingsPermissions();
+        boolean hasProjectPermissions = localProjects.isEnabled() || clientProjects.isEnabled();
+        boolean hasSettingsPermissions = !bootstrapAdminProperties.getBootstrapAdminSettingsPermissions().isEmpty();
+        if (!hasProjectPermissions && !hasSettingsPermissions) {
+            return PERMISSIONS;
+        }
+        var profiles = environment == null ? List.<String>of() : Arrays.asList(environment.getActiveProfiles());
+        boolean allowNonProductionBootstrap = profiles.stream()
+                .anyMatch(value -> "local".equalsIgnoreCase(value) || "test".equalsIgnoreCase(value))
+                && profiles.stream().noneMatch(value ->
+                "prod".equalsIgnoreCase(value) || "production".equalsIgnoreCase(value) || "supabase".equalsIgnoreCase(value));
+        var permissions = new ArrayList<>(PERMISSIONS);
+        if (hasProjectPermissions) {
+            localProjects.validate();
+            clientProjects.validate();
+            if (!allowNonProductionBootstrap) {
+                throw new IllegalStateException("本地项目bootstrap授权仅允许明确启用的local/test部署");
+            }
+            if (localProjects.isEnabled()) permissions.addAll(localProjects.getBootstrapPermissions());
+            if (clientProjects.isEnabled()) permissions.addAll(List.of("project:read", "project:manage",
+                    "project:write", "project:execute"));
+        }
+        if (hasSettingsPermissions) {
+            // 平台级配置权限仅在显式 local/test 环境允许通过 bootstrap admin 附加，生产环境必须由外部身份系统签发。
+            if (!allowNonProductionBootstrap) {
+                throw new IllegalStateException("bootstrap admin 附加系统配置权限仅允许明确启用的 local/test 部署");
+            }
+            permissions.addAll(bootstrapAdminProperties.getBootstrapAdminSettingsPermissions());
+        }
         return permissions.stream().distinct().toList();
     }
 

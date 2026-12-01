@@ -29,7 +29,23 @@ final class AgentScopeHarnessExecutor implements AgentScopeExecutor {
     private final AgentScopeReActExecutor pipeline;
 
     AgentScopeHarnessExecutor(AgentScopeRuntimeOptions options, AgentStateStore store, SkillAccessGateway skills) {
-        pipeline = new AgentScopeReActExecutor(options, new AgentScopeModelFactory(), store, new HarnessLifecycle(), skills);
+        this(() -> Objects.requireNonNull(options, "options 不能为空"), store, skills);
+    }
+
+    /**
+     * 使用动态运行时策略供应器创建受控 Harness 执行器，支持平台热更新并在每次运行开始时冻结参数。
+     *
+     * @param optionsSupplier 每次运行开始时提供当前有效运行时策略的供应器
+     * @param store 检查点状态存储
+     * @param skills 技能治理读取网关
+     */
+    AgentScopeHarnessExecutor(
+            java.util.function.Supplier<AgentScopeRuntimeOptions> optionsSupplier,
+            AgentStateStore store,
+            SkillAccessGateway skills
+    ) {
+        pipeline = new AgentScopeReActExecutor(
+                optionsSupplier, new AgentScopeModelFactory(), store, new HarnessLifecycle(), skills);
     }
     @Override public boolean supportsCancellation() { return true; }
     @Override public AgentScopeExecutionResult execute(AgentScopeRunSpec s, ModelCredential c, ToolInvocationGateway g) {

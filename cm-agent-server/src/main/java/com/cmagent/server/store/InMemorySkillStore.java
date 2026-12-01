@@ -94,10 +94,15 @@ public final class InMemorySkillStore implements SkillUnitOfWork {
 
     /** 仅用于系统排空检查；孤立的运行中/等待审批 TEST 也不能被模式切换遗忘。 */
     public boolean hasNonTerminalTrials() {
-        return read(state -> state.trials.values().stream().anyMatch(trial -> switch (trial.status()) {
+        return countNonTerminalTrials() > 0;
+    }
+
+    /** 仅用于系统排空检查与平台级只读诊断，返回非终态技能试运行聚合数量。 */
+    public long countNonTerminalTrials() {
+        return read(state -> state.trials.values().stream().filter(trial -> switch (trial.status()) {
             case PASSED, NOT_TRIGGERED, FAILED -> false;
             default -> true;
-        }));
+        }).count());
     }
 
     /**

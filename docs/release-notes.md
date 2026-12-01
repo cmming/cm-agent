@@ -1,5 +1,13 @@
 # 发布说明
 
+## 未发布：V3 系统配置页面（白名单热生效 + 只读诊断）
+
+- 新增默认 V3 控制台「系统配置」页面（`/console/v3/settings.html` 及短路径 `/console/v3/settings`）与后端接口 `GET/PUT /api/system-settings`；V1/V2 不新增入口。
+- 支持 6 大配置域白名单运行策略（AgentScope 超时/重试/审批、HTTP 工具与模型目录发现出站策略、MCP 来源/主机白名单、技能容量/扩展名/沙箱预算、工作区参考资料与导入预算/配额/TTL、本机客户端与项目超时/TTL）在线热修改与一键恢复部署默认值；在途 Run 冻结原策略，变更立即作用于后续新建请求与运行。
+- 提供 8 大分组的脱敏只读诊断与独立只读 `cm-agent.agentscope.execution-mode` 排空计数卡（非终态 Run / TEST / 检查点聚合计数）；JWT 密钥、全部 AES-256 主密钥、JDBC 凭据、宿主机私有路径与命令工具链绝不在页面回显或开放编辑，严格生产 Profile 强制锁定明文 HTTP 开关。
+- 引入独立平台级权限 `settings:read` 与 `settings:write`；`local`/`test` 环境新增可选白名单属性 `cm-agent.security.bootstrap-admin-settings-permissions`（默认空列表，生产 Profile 禁止配置）。每次在线保存均要求原生 `<dialog>` 差异复核、必填变更原因、乐观锁校验（409 冲突引导刷新）与严格审计同事务协同（审计失败绝不污染配置状态）。
+- 新增 Flyway `V36` 的 PostgreSQL 16 与 MySQL 8.4 双库迁移（`platform_settings_meta`、`platform_setting_overrides` 及权限字典项），并修复 `WorkspaceImportConfiguration` 对空 `root-directory` 占位符的误匹配问题。详细变更与验证范围见[实施账本](superpowers/progress/2026-12-01-v3-system-settings-page-ledger.md)。
+
 ## 未发布：会话按轮选择 Agent
 
 - V3 统一列出项目和独立会话。同一会话可以选择下一轮 Agent，当前运行、停止和审批继续指向原 Run。

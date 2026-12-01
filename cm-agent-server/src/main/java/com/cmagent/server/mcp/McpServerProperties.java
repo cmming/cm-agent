@@ -11,8 +11,8 @@ import java.util.List;
 public class McpServerProperties implements InitializingBean {
     private boolean enabled;
     private String endpoint = "/mcp";
-    private List<String> allowedOrigins = List.of();
-    private List<String> allowedHosts = List.of();
+    private volatile List<String> allowedOrigins = List.of();
+    private volatile List<String> allowedHosts = List.of();
 
     /**
      * @return 是否启用 MCP Streamable HTTP 端点。

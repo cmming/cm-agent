@@ -100,7 +100,7 @@ final class AgentScopeReActExecutor implements AgentScopeExecutor {
     @Override public boolean supportsWorkspaceContext() { return true; }
     @Override public boolean supportsCancellation() { return true; }
     /** 项目开发依赖原生审批，关闭Permission Engine时不得宣称可安全执行项目工具。 */
-    @Override public boolean supportsLocalProjects() { return options.permissionEnabled(); }
+    @Override public boolean supportsLocalProjects() { return currentOptions().permissionEnabled(); }
     private static final int APPROVAL_INPUT_SUMMARY_MAX_CHARACTERS = 12_000;
 
     private static final Logger log = LoggerFactory.getLogger(AgentScopeReActExecutor.class);
@@ -116,7 +116,8 @@ final class AgentScopeReActExecutor implements AgentScopeExecutor {
     // 只能通过消息前缀识别；框架升级该文案时必须同步调整此常量与 isTimeoutFailure。
     private static final String MODEL_TIMEOUT_PREFIX = "Model request timeout after ";
 
-    private final AgentScopeRuntimeOptions options;
+    /** 每次运行开始时读取一次并冻结于本次 Run，既支持平台热更新又不影响在途执行。 */
+    private final java.util.function.Supplier<AgentScopeRuntimeOptions> optionsSupplier;
     private final AgentScopeModelFactory modelFactory;
     private final AgentLifecycle lifecycle;
     private final AgentStateStore stateStore;
@@ -221,11 +222,61 @@ final class AgentScopeReActExecutor implements AgentScopeExecutor {
             AgentLifecycle lifecycle,
             SkillAccessGateway skillGateway
     ) {
-        this.options = Objects.requireNonNull(options, "options 不能为空");
+        this(fixedOptions(options), modelFactory, stateStore, lifecycle, skillGateway);
+    }
+
+    /**
+     * 使用动态配置提供者创建可热生效执行器。
+     *
+     * <p>每次新运行或审批恢复开始时读取一次 {@link AgentScopeRuntimeOptions} 并冻结于当次调用，
+     * 避免热更新中途改变在途运行的超时与审批判定语义。</p>
+     *
+     * @param optionsSupplier 每次运行开始时提供当前有效运行时策略的供应器，不能为 {@code null}
+     * @param modelFactory 模型工厂
+     * @param stateStore 检查点状态存储
+     * @param skillGateway 技能读取治理网关
+     */
+    AgentScopeReActExecutor(
+            java.util.function.Supplier<AgentScopeRuntimeOptions> optionsSupplier,
+            AgentScopeModelFactory modelFactory,
+            AgentStateStore stateStore,
+            SkillAccessGateway skillGateway
+    ) {
+        this(optionsSupplier, modelFactory, stateStore, new AgentLifecycle() {
+            @Override
+            public void interrupt(ReActAgent agent, RuntimeContext context) {
+                agent.interrupt(context);
+            }
+
+            @Override
+            public void close(ReActAgent agent) {
+                agent.close();
+            }
+        }, skillGateway);
+    }
+
+    /** 允许 Harness 包装层或测试同时注入动态策略供应器与自定义生命周期。 */
+    AgentScopeReActExecutor(
+            java.util.function.Supplier<AgentScopeRuntimeOptions> optionsSupplier,
+            AgentScopeModelFactory modelFactory,
+            AgentStateStore stateStore,
+            AgentLifecycle lifecycle,
+            SkillAccessGateway skillGateway
+    ) {
+        this.optionsSupplier = Objects.requireNonNull(optionsSupplier, "optionsSupplier 不能为空");
         this.modelFactory = Objects.requireNonNull(modelFactory, "modelFactory 不能为空");
         this.stateStore = Objects.requireNonNull(stateStore, "stateStore 不能为空");
         this.lifecycle = Objects.requireNonNull(lifecycle, "lifecycle 不能为空");
         this.skillGateway = Objects.requireNonNull(skillGateway, "skillGateway 不能为空");
+    }
+
+    private static java.util.function.Supplier<AgentScopeRuntimeOptions> fixedOptions(AgentScopeRuntimeOptions options) {
+        AgentScopeRuntimeOptions nonNull = Objects.requireNonNull(options, "options 不能为空");
+        return () -> nonNull;
+    }
+
+    private AgentScopeRuntimeOptions currentOptions() {
+        return Objects.requireNonNull(optionsSupplier.get(), "运行时策略快照不能为空");
     }
 
     private static SkillAccessGateway rejectingSkillGateway() {
@@ -357,8 +408,10 @@ final class AgentScopeReActExecutor implements AgentScopeExecutor {
         List<AgentScopeToolBridge> bridges = new ArrayList<>();
         // DENY 在 AgentScope 内部先于桥接器执行，需单独收集受控拒绝记录并参与终态优先级。
         Map<String, ToolCallRecord> frameworkDenials = new LinkedHashMap<>();
+        // 单次运行开始时冻结配置快照，确保运行中途热修改配置不会使同一 Run 内超时或审批语义前后不一致。
+        AgentScopeRuntimeOptions activeOptions = currentOptions();
         // 同一次运行的所有工具必须共享门控，才能在任一工具超时、取消或基础设施失败后统一熔断。
-        AgentScopeRunGate runGate = new AgentScopeRunGate(options.toolTimeout());
+        AgentScopeRunGate runGate = new AgentScopeRunGate(activeOptions.toolTimeout());
         var cancellation = spec.request().cancellation();
         runGate.bindCancellation(cancellation);
         ReActAgent agent = null;
@@ -369,7 +422,7 @@ final class AgentScopeReActExecutor implements AgentScopeExecutor {
         // 运行级日志使用 runId 作为主关联键，便于与上层 Run 日志及错误 errorId 对照排查。
         log.info("AgentScope 运行开始。runId={}, tenantId={}, agentId={}, principalId={}, toolCount={}, modelTimeout={}, toolTimeout={}",
                 spec.runId(), spec.tenantId(), spec.agentId(), spec.principalId(),
-                spec.request().tools().size(), options.modelTimeout(), options.toolTimeout());
+                spec.request().tools().size(), activeOptions.modelTimeout(), activeOptions.toolTimeout());
         try {
             if (cancellation.isRequested()) return cancelledResult(bridges);
             Toolkit toolkit = new Toolkit();
@@ -392,12 +445,12 @@ final class AgentScopeReActExecutor implements AgentScopeExecutor {
                     : new ProjectDisclosureModel(model, spec.request(), stateStore, objectMapper, systemPrompt);
             if (disclosure != null) toolkit.registerAgentTool(disclosure);
             ExecutionConfig modelConfig = ExecutionConfig.builder()
-                    .timeout(options.modelTimeout())
-                    .maxAttempts(options.modelMaxAttempts())
+                    .timeout(activeOptions.modelTimeout())
+                    .maxAttempts(activeOptions.modelMaxAttempts())
                     .build();
             // 工具可能产生外部副作用，禁止由 AgentScope 隐式重试；重试策略必须由受治理网关显式决定。
             ExecutionConfig toolConfig = ExecutionConfig.builder()
-                    .timeout(options.toolTimeout())
+                    .timeout(activeOptions.toolTimeout())
                     .maxAttempts(1)
                     .build();
             // userId 加租户前缀防止同名主体跨租户碰撞；sessionId 固定使用 runId，使长期会话历史与
@@ -426,7 +479,7 @@ final class AgentScopeReActExecutor implements AgentScopeExecutor {
                     .modelExecutionConfig(modelConfig)
                     .toolExecutionConfig(toolConfig)
                     .permissionContext(permissionContext(
-                            spec.request().tools(), options.permissionEnabled(), spec.request().conversationId() != null,
+                            spec.request().tools(), activeOptions.permissionEnabled(), spec.request().conversationId() != null,
                             authorizationMode(spec.request()), disclosure != null))
                     .stateStore(stateStore)
                     .defaultSessionId(spec.runId().toString())
@@ -510,7 +563,7 @@ final class AgentScopeReActExecutor implements AgentScopeExecutor {
                                     toolResultEndEvent.getToolCallId(),
                                     bridgeCompleted);
                             if (toolResultEndEvent.getState() == ToolResultState.DENIED
-                                    && options.permissionEnabled()
+                                    && activeOptions.permissionEnabled()
                                     && spec.request().conversationId() == null) {
                                 spec.request().tools().stream()
                                         .filter(tool -> tool.riskLevel() == ToolRiskLevel.HIGH
@@ -614,7 +667,7 @@ final class AgentScopeReActExecutor implements AgentScopeExecutor {
                 primaryFailure = null;
                 // 超时属于运行期可恢复问题，用 WARN 记录，提示调整 modelTimeout 或 toolTimeout。
                 log.warn("AgentScope 运行超时。runId={}, tenantId={}, modelTimeout={}, toolTimeout={}, pendingToolCalls={}",
-                        spec.runId(), spec.tenantId(), options.modelTimeout(), options.toolTimeout(), records.size());
+                        spec.runId(), spec.tenantId(), activeOptions.modelTimeout(), activeOptions.toolTimeout(), records.size());
                 return AgentScopeExecutionResult.failed(TIMEOUT_MESSAGE, records);
             }
             if (isProviderFailure(exception)) {

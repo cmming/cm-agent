@@ -52,7 +52,7 @@ class ConsoleController {
      * @param page 已由路由白名单限定的页面名称
      * @return 指向同源 v3 HTML 的临时重定向
      */
-    @GetMapping("/console/v3/{page:login|overview|agents|model-configs|tools|skills|local-client|chat|runs|audit}")
+    @GetMapping("/console/v3/{page:login|overview|agents|model-configs|tools|skills|local-client|chat|runs|audit|settings}")
     ResponseEntity<Void> workspaceV3Page(@PathVariable("page") String page) {
         return ResponseEntity.status(HttpStatus.FOUND)
                 .location(URI.create("/console/v3/" + page + ".html"))

@@ -21,9 +21,15 @@ public class WorkspaceImportConfiguration {
     WorkspaceImportRepository jdbcWorkspaceImportRepository(JdbcClient jdbc, TransactionTemplate tx) { return new JdbcWorkspaceImportRepository(jdbc, tx); }
     /** @return 具名清理策略，调度表达式不依赖框架自动生成的配置属性名称 */
     @Bean WorkspaceImportProperties workspaceImportPolicy(WorkspaceContextProperties properties) { return properties.getImports(); }
-    /** @return 独立私有密文卷；配置卷时不因上传关闭而移除旧数据清理能力 */
+    /**
+     * 独立私有密文卷；配置了非空卷路径时才装配，已关闭新上传的卷仍参与到期回收。
+     *
+     * <p>不能仅使用 {@code @ConditionalOnProperty(name="root-directory")}，因为 {@code application.yml}
+     * 中的 {@code ${CM_AGENT_WORKSPACE_IMPORT_ROOT:}} 在环境变量未设置时会解析为空字符串，
+     * 会被 {@code OnPropertyCondition} 误判为已配置进而触发启动失败。</p>
+     */
     @Bean @ConditionalOnMissingBean(WorkspaceImportStorage.class)
-    @ConditionalOnProperty(prefix="cm-agent.workspace-context.imports", name="root-directory")
+    @ConditionalOnExpression("!'${cm-agent.workspace-context.imports.root-directory:}'.trim().isEmpty()")
     WorkspaceImportStorage workspaceImportStorage(WorkspaceContextProperties properties) {
         properties.getImports().validate(properties);
         return new FileSystemWorkspaceImportStorage(java.nio.file.Path.of(properties.getImports().getRootDirectory()), properties.getImports().getEncryptionKey());

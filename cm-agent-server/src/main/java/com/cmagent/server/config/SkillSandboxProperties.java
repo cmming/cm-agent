@@ -14,7 +14,7 @@ public class SkillSandboxProperties {
     /** 只由部署注册的后端标识，不能指定实现类。 */
     private String backend = "docker";
     /** 远程 host:port 的精确白名单，空集合拒绝远程端点。 */
-    private java.util.List<String> allowedTargets = java.util.List.of();
+    private volatile java.util.List<String> allowedTargets = java.util.List.of();
     /** 独立沙箱凭据主密钥，默认不提供任何可用密钥。 */
     private String encryptionKey = "";
     /** 部署默认连接；空 mode 保留旧 DOCKER_* 环境行为，显式配置后不继承。嵌套注解仅用于展开连接配置元数据。 */
@@ -41,11 +41,11 @@ public class SkillSandboxProperties {
     /** 可选的强化 OCI runtime；配置后不可用时拒绝启动，不回退默认 runtime。 */
     private String runtime = "";
     /** 整次容器启动、输入与执行的时间预算，应小于 AgentScope 工具超时。 */
-    private Duration timeout = Duration.ofSeconds(15);
+    private volatile Duration timeout = Duration.ofSeconds(15);
     /** 单次 stdout 与 stderr 合计原始字节上限。 */
-    private int maxOutputBytes = 32 * 1024;
+    private volatile int maxOutputBytes = 32 * 1024;
     /** 模型提供给脚本的 stdin 字节上限。 */
-    private int maxInputBytes = 32 * 1024;
+    private volatile int maxInputBytes = 32 * 1024;
     /** 单实例最多同时持有的执行容器数量。 */
     private int maxConcurrent = 2;
 

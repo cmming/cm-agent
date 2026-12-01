@@ -74,7 +74,7 @@ public class AgentScopeRuntimeConfiguration {
     ) {
         return new RepositoryAgentStateStore(
                 repository, cipher, objectMapper.getIfAvailable(ObjectMapper::new),
-                Clock.systemUTC(), properties.getApprovalTtl());
+                Clock.systemUTC(), properties::getApprovalTtl);
     }
 
     /**
@@ -101,9 +101,11 @@ public class AgentScopeRuntimeConfiguration {
         ModelCredentialProvider provider = Objects.requireNonNull(
                 credentialProvider.getIfAvailable(),
                 "启用 AgentScope runtime 时必须配置 ModelCredentialProvider");
-        AgentScopeRuntimeOptions options = new AgentScopeRuntimeOptions(
+        java.util.function.Supplier<AgentScopeRuntimeOptions> optionsSupplier = () -> new AgentScopeRuntimeOptions(
                 properties.getModelTimeout(), properties.getToolTimeout(), properties.getModelMaxAttempts(),
                 properties.isPermissionEnabled());
+        // 启动阶段先校验一次当前参数合法性，避免非法配置延迟到首次 Run 才暴露。
+        optionsSupplier.get();
         var mode = com.cmagent.agentscope.AgentScopeExecutionMode.parse(properties.getExecutionMode());
         modes.activate(mode.configValue());
         // Run 编排先登记 RUNNING，再进入凭据解析；在途记录因此阻塞切换。旧实例在数据集模式改变后
@@ -129,6 +131,6 @@ public class AgentScopeRuntimeConfiguration {
             }
         };
         return AgentScopeRuntimeAdapter.create(
-                guardedProvider, gateway, options, Clock.systemUTC(), stateStore, skillGateway, mode);
+                guardedProvider, gateway, optionsSupplier, Clock.systemUTC(), stateStore, skillGateway, mode);
     }
 }

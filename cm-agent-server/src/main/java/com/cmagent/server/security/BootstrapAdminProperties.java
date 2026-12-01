@@ -12,12 +12,17 @@ import java.util.Arrays;
 public class BootstrapAdminProperties {
     private static final String DEFAULT_USERNAME = "admin";
     private static final String DEFAULT_DISPLAY_NAME = "系统管理员";
+    /** 仅允许在非生产 bootstrap admin 上可选附带的平台系统配置权限白名单。 */
+    private static final java.util.Set<String> ALLOWED_SETTINGS_PERMISSIONS =
+            java.util.Set.of("settings:read", "settings:write");
 
     private final Environment environment;
     private boolean bootstrapAdminEnabled;
     private String bootstrapAdminUsername = DEFAULT_USERNAME;
     private String bootstrapAdminPassword = "";
     private String bootstrapAdminDisplayName = DEFAULT_DISPLAY_NAME;
+    /** 默认空列表，不扩大既有测试或基础管理员权限；仅在显式配置且处于 local/test 时附加。 */
+    private java.util.List<String> bootstrapAdminSettingsPermissions = java.util.List.of();
     /**
      * 创建 {@code BootstrapAdminProperties} 实例并保存其运行所需依赖。
      *
@@ -84,11 +89,52 @@ public class BootstrapAdminProperties {
     }
 
     /**
+     * 返回显式配置附带给 bootstrap admin 的平台系统配置权限子集。
+     *
+     * @return 不可变权限列表，默认为空
+     */
+    public java.util.List<String> getBootstrapAdminSettingsPermissions() {
+        return bootstrapAdminSettingsPermissions;
+    }
+
+    /**
+     * 设置可选附带给 bootstrap admin 的平台系统配置权限，仅允许 {@code settings:read} 与 {@code settings:write}。
+     *
+     * @param permissions 配置的权限集合，传 {@code null} 时按空列表处理
+     */
+    public void setBootstrapAdminSettingsPermissions(java.util.List<String> permissions) {
+        this.bootstrapAdminSettingsPermissions = permissions == null
+                ? java.util.List.of()
+                : java.util.List.copyOf(permissions);
+    }
+
+    /**
+     * 校验 bootstrap admin 附加的系统配置权限白名单，防止误配通配符或越权权限码。
+     *
+     * @throws IllegalStateException 包含未知或重复权限项，或在生产 profile 下配置时抛出
+     */
+    public void validateSettingsPermissions() {
+        if (bootstrapAdminSettingsPermissions.isEmpty()) {
+            return;
+        }
+        if (hasProductionProfile()) {
+            throw new IllegalStateException("production/prod/supabase profile 禁止配置 bootstrap admin 系统配置权限");
+        }
+        if (bootstrapAdminSettingsPermissions.size() > ALLOWED_SETTINGS_PERMISSIONS.size()
+                || bootstrapAdminSettingsPermissions.stream().distinct().count() != bootstrapAdminSettingsPermissions.size()
+                || !ALLOWED_SETTINGS_PERMISSIONS.containsAll(bootstrapAdminSettingsPermissions)) {
+            throw new IllegalStateException(
+                    "cm-agent.security.bootstrap-admin-settings-permissions 仅允许 settings:read 与 settings:write 且不能重复");
+        }
+    }
+
+    /**
      * 校验 bootstrap admin 是否违反生产 profile 安全约束。
      *
      * @throws IllegalStateException 生产环境启用 bootstrap admin 或缺少密码时抛出
      */
     public void validate() {
+        validateSettingsPermissions();
         if (!bootstrapAdminEnabled) {
             return;
         }

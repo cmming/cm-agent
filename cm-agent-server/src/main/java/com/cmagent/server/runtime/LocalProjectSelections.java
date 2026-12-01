@@ -7,6 +7,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.Supplier;
 
 /** 单桌面有界原生选择队列；HTTP立即返回编号，原生STA线程只处理一个明确选择动作。 */
 public final class LocalProjectSelections implements AutoCloseable {
@@ -18,8 +19,8 @@ public final class LocalProjectSelections implements AutoCloseable {
     private final LocalProjectAccessService access;
     /** 固定期限依据，不能使用浏览器时间。 */
     private final Clock clock;
-    /** 单次请求最长保留期限，不随轮询续期。 */
-    private final Duration ttl;
+    /** 单次请求最长保留期限来源，仅作用于新发起的选择请求，不随轮询续期。 */
+    private final Supplier<Duration> ttlSupplier;
     /** 单实例最多32项，不允许无界提交弹出原生窗口。 */
     private final Map<UUID, Entry> requests = new HashMap<>();
     /** 不把服务关停依赖于正在等待人的模态窗口；禁止重复排队。 */
@@ -36,7 +37,13 @@ public final class LocalProjectSelections implements AutoCloseable {
 
     LocalProjectSelections(Chooser chooser, LocalProjectDirectoryTickets tickets, LocalProjectAccessService access,
             Clock clock, Duration ttl) {
-        this.chooser = chooser; this.tickets = tickets; this.access = access; this.clock = clock; this.ttl = ttl;
+        this(chooser, tickets, access, clock, () -> ttl);
+    }
+
+    LocalProjectSelections(Chooser chooser, LocalProjectDirectoryTickets tickets, LocalProjectAccessService access,
+            Clock clock, Supplier<Duration> ttlSupplier) {
+        this.chooser = chooser; this.tickets = tickets; this.access = access; this.clock = clock;
+        this.ttlSupplier = Objects.requireNonNull(ttlSupplier);
     }
 
     /** @param principal 认证主体 @param requestId 明确选择动作的随机编号 @return 当前选择状态，不含宿主路径 */
@@ -48,10 +55,11 @@ public final class LocalProjectSelections implements AutoCloseable {
         if (closed || busy || requests.size() >= 32)
             throw access.reject(principal, requestId, "PROJECT_SELECTION_BUSY", 409, "已有目录选择窗口或请求过多，请完成当前选择后重试");
         access.record(principal, requestId, "PROJECT_SELECTION", "STARTED");
-        var entry = new Entry(principal, clock.instant().plus(ttl));
+        Duration activeTtl = resolveActiveTtl();
+        var entry = new Entry(principal, clock.instant().plus(activeTtl));
         requests.put(requestId, entry); busy = true;
         try {
-            entry.deadline = deadlines.schedule(() -> expire(requestId, entry), ttl.toMillis(), TimeUnit.MILLISECONDS);
+            entry.deadline = deadlines.schedule(() -> expire(requestId, entry), activeTtl.toMillis(), TimeUnit.MILLISECONDS);
             executor.execute(() -> choose(requestId, entry));
         } catch (RejectedExecutionException failure) {
             if (entry.deadline != null) entry.deadline.cancel(false);
@@ -59,6 +67,14 @@ public final class LocalProjectSelections implements AutoCloseable {
             throw access.infrastructure(principal, requestId, "PROJECT_SELECTION_START", failure);
         }
         return snapshot(requestId, entry);
+    }
+
+    private Duration resolveActiveTtl() {
+        Duration current = ttlSupplier.get();
+        if (current == null || current.isNegative() || current.isZero() || current.compareTo(Duration.ofMinutes(5)) > 0) {
+            return Duration.ofMinutes(2);
+        }
+        return current;
     }
 
     /** @param principal 认证主体 @param requestId 原选择动作编号 @return 固定期限内的同主体状态 */

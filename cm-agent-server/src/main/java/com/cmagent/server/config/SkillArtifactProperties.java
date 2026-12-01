@@ -26,11 +26,11 @@ public class SkillArtifactProperties {
     /** 租户存储文件数上限。 */
     private int maxFilesPerTenant = 4096;
     /** 发布后的有效期。 */
-    private java.time.Duration retention = java.time.Duration.ofDays(7);
+    private volatile java.time.Duration retention = java.time.Duration.ofDays(7);
     /** 补偿与过期清理间隔。 */
     private java.time.Duration cleanupInterval = java.time.Duration.ofMinutes(5);
     /** 收集阶段额外预算。 */
-    private java.time.Duration collectionTimeout = java.time.Duration.ofSeconds(5);
+    private volatile java.time.Duration collectionTimeout = java.time.Duration.ofSeconds(5);
     /** @return 是否收集文件，默认关闭 */
     public boolean isEnabled(){return enabled;}
     /** @param value 是否收集文件，默认关闭 */

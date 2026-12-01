@@ -6,23 +6,23 @@ import java.time.Duration;
 /** 导入输入的部署策略；密钥没有可用默认值，也不生成包含字段值的 toString。 */
 public final class WorkspaceImportProperties {
     /** 独立入口默认关闭，顶层工作区关闭时不能开启。 */
-    private boolean enabled;
+    private volatile boolean enabled;
     /** 独立私有本地持久卷；与 catalog/Skill 产物分开。 */
     private String rootDirectory = "";
     /** Base64 AES-256 独立密钥，缺失时拒绝初始化存储。 */
     private String encryptionKey = "";
     /** 单主体跨 Agent 仍保留的批次数。 */
-    private int maxImportsPerOwner = 8;
+    private volatile int maxImportsPerOwner = 8;
     /** 单租户仍保留的批次数。 */
-    private int maxImportsPerTenant = 64;
+    private volatile int maxImportsPerTenant = 64;
     /** 主体未物理清理的明文字节预留。 */
-    private long maxBytesPerOwner = 262144;
+    private volatile long maxBytesPerOwner = 262144;
     /** 租户未物理清理的明文字节预留。 */
-    private long maxBytesPerTenant = 2097152;
+    private volatile long maxBytesPerTenant = 2097152;
     /** 草稿最长一小时，不随上传续期。 */
-    private Duration draftTtl = Duration.ofHours(1);
+    private volatile Duration draftTtl = Duration.ofHours(1);
     /** 完成后固定期限，最长三十天。 */
-    private Duration readyTtl = Duration.ofDays(30);
+    private volatile Duration readyTtl = Duration.ofDays(30);
     /** 故障补偿和到期清理周期。 */
     private Duration cleanupInterval = Duration.ofMinutes(5);
 

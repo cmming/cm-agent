@@ -21,7 +21,7 @@ public final class LocalProjectProperties {
     /** 精确同源地址，不接受通配或转发头推断；非回环主机仅在 allowNonLoopback 开启时允许。 */
     private List<String> allowedOrigins = List.of();
     /** 原生选择授权固定有效期，不随轮询续期。 */
-    private Duration selectionTtl = Duration.ofMinutes(2);
+    private volatile Duration selectionTtl = Duration.ofMinutes(2);
     /** 本机bootstrap主体显式追加的项目权限，默认空，不自动扩大已有角色或通用工具授权。 */
     private List<String> bootstrapPermissions = List.of();
     /** 只允许本功能四项明细，不接受通配符或任意平台权限扩展。 */

@@ -17,6 +17,9 @@ public final class InMemoryRuntimeCheckpointRepository implements RuntimeCheckpo
     /** 系统排空探测只返回有无状态；过期或孤立条目也必须先由既有清理流程收口。 */
     public boolean hasAnyCheckpoints() { return !checkpoints.isEmpty(); }
 
+    /** 供系统排空门禁与平台级只读诊断返回当前检查点聚合数量。 */
+    public long countCheckpoints() { return checkpoints.size(); }
+
     @Override
     public RuntimeCheckpoint save(RuntimeCheckpoint checkpoint) {
         checkpoints.put(new Key(checkpoint.tenantId(), checkpoint.userId(), checkpoint.sessionId(), checkpoint.stateKey()),

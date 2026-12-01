@@ -7,11 +7,11 @@ import java.time.Duration;
 @ConfigurationProperties("cm-agent.approval-expiry")
 public class ApprovalExpiryProperties {
     /** 默认启用，独立于新审批开关，关闭新审批后仍可清理历史等待。 */
-    private boolean enabled = true;
+    private volatile boolean enabled = true;
     /** 每批结束后等待的时间，范围 1 秒～1 小时。 */
     private Duration interval = Duration.ofSeconds(30);
     /** 每轮最多发现的审批数量，范围 1～100。 */
-    private int batchSize = 50;
+    private volatile int batchSize = 50;
 
     public boolean isEnabled() { return enabled; }
     public void setEnabled(boolean enabled) { this.enabled = enabled; }

@@ -18,11 +18,11 @@ public class ModelCatalogDiscoveryProperties {
     private static final int ABSOLUTE_MAX_MODELS = 500;
     private static final int ABSOLUTE_MAX_RESPONSE_BYTES = 262_144;
 
-    private boolean allowHttp;
-    private Set<String> allowedHosts = Set.of("api.openai.com", "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com");
-    private int maxResponseBytes = 131_072;
-    private Duration timeout = Duration.ofSeconds(5);
-    private int maxModels = 200;
+    private volatile boolean allowHttp;
+    private volatile Set<String> allowedHosts = Set.of("api.openai.com", "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com");
+    private volatile int maxResponseBytes = 131_072;
+    private volatile Duration timeout = Duration.ofSeconds(5);
+    private volatile int maxModels = 200;
 
     /**
      * @return 是否允许模型目录使用明文 HTTP；默认仅允许 HTTPS

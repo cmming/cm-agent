@@ -172,6 +172,14 @@ public class JdbcPersistenceConfiguration {
                 cmAgentJdbcClient, cmAgentTransactionTemplate);
     }
 
+    /** 平台热生效配置覆盖仓储，与审计共用同一数据源与短事务模板以支持审计失败自动回滚。 */
+    @Bean
+    com.cmagent.core.repository.PlatformSettingRepository jdbcPlatformSettingRepository(
+            JdbcClient cmAgentJdbcClient, TransactionTemplate cmAgentTransactionTemplate) {
+        return new com.cmagent.persistence.JdbcPlatformSettingRepository(
+                cmAgentJdbcClient, cmAgentTransactionTemplate);
+    }
+
     /**
      * 创建与审计 Repository 共用事务管理器的技能工作单元。
      *

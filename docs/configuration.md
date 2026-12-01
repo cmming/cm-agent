@@ -5,7 +5,7 @@
 ## 按场景查找
 
 - 初次启动：[工作树配置快照](#当前工作树配置快照)、[Profile 选择](#profile-选择)、[基础配置](#基础配置)、[JDBC 与 Flyway](#jdbc-与-flyway)。
-- 生产安全：[安全配置](#安全配置)、[生产认证边界](#生产认证边界)、[执行模式与切换](#执行模式与切换)。
+- 生产安全：[安全配置](#安全配置)、[生产认证边界](#生产认证边界)、[执行模式与切换](#执行模式与切换)、[V3 系统配置页与热生效边界](#v3-系统配置页与热生效边界)。
 - 模型和工具：[模型配置管理](#模型配置管理)、[动态 HTTP 工具](#动态-http-工具)、[MCP Streamable HTTP](#mcp-streamable-http)。
 - 文件和设备：[只读工作区参考资料](#显式只读工作区参考资料)、[本地项目开发工作区](#本地项目开发工作区)、[本机客户端](#本机客户端功能开关)。
 - 技能执行：[Skill 配置与权限](#skill-配置与权限)、[技能沙箱](#技能脚本沙箱与远程-docker)、[文件产物](#技能沙箱文件产物)。
@@ -111,6 +111,36 @@ mvn -pl cm-agent-server -am spring-boot:run "-Dspring-boot.run.arguments=--sprin
 | `cm-agent.model-catalog-discovery.timeout` | `5s` | 单次目录请求的连接与读取超时，必须为正数 |
 | `cm-agent.model-catalog-discovery.max-response-bytes` | `131072` | 目录响应体上限，超过后返回受控失败 |
 | `cm-agent.model-catalog-discovery.max-models` | `200` | 单次返回给控制台的模型名称上限 |
+
+## V3 系统配置页与热生效边界
+
+V3 控制台提供 `/console/v3/settings.html`（短路径 `/console/v3/settings`，后端接口 `GET/PUT /api/system-settings`），用于在运行期安全管理白名单热生效策略并查看基础设施/安全密钥的脱敏诊断。该页面仅在 V3 提供，V1/V2 不新增入口。
+
+### 独立平台级权限与本地联调开关
+
+- `settings:read`：允许读取 `/api/system-settings`（含 8 大分组的当前生效值、部署基线值、脱敏基础设施/密钥就绪诊断与 `execution-mode` 只读排空计数）；无 write 权限时页面自动降级为只读诊断模式。
+- `settings:write`：允许在线修改白名单内的热生效配置项，或将单个/多个已覆盖项恢复为部署默认值；每次写入必须填写中文变更原因并同步记录严格安全审计（`SETTINGS_UPDATE`），审计失败时拒绝提交且不修改内存或数据库状态。
+- 生产环境（`prod` / `production` / `supabase`）仅能通过外部身份系统为平台运维主体授予上述权限。
+- 非生产环境（`local` / `test`）下，Bootstrap 初始管理员**默认不附带** `settings:read` / `settings:write`（保持既有默认权限集合不变）。如需在本地联调 V3 系统配置页，可显式配置：
+
+```yaml
+cm-agent:
+  security:
+    bootstrap-admin-settings-permissions:
+      - settings:read
+      - settings:write
+```
+
+该属性仅接受 `settings:read` 与 `settings:write`（不可重复、禁止其他权限码），在 `prod` / `production` / `supabase` profile 下由启动校验强制拒绝。
+
+### 配置生效优先级与安全边界
+
+- 生效优先级为：**硬编码安全上限 > 严格生产 Profile 门禁 > 持久化热生效覆盖（Flyway `V36`） > 部署 YAML / 环境变量 > 属性默认值**。
+- **支持在线热生效的 6 大白名单域**：运行时与审批超时/重试/批次（`cm-agent.agentscope.model-timeout`/`tool-timeout`/`model-max-attempts`/`permission-enabled`/`approval-ttl`、`cm-agent.approvals.expiry.*`）、出站网络与模型目录发现（`cm-agent.http-tools.*` 与 `cm-agent.model-catalog-discovery.*` 的协议开关、主机白名单、超时与上限）、MCP 校验白名单（`cm-agent.mcp.allowed-origins`/`allowed-hosts`）、技能容量/运行预算/扩展名/沙箱超时与产物保留期（`cm-agent.skills.*`）、工作区参考资料与本机导入预算/配额/TTL（`cm-agent.workspace-context.*`）、本机客户端与项目 TTL/超时（`cm-agent.local-client.*`、`cm-agent.local-projects.selection-ttl`、`cm-agent.client-projects.*`）。
+- **单轮冻结原则**：已开始的 Run 保持其启动时冻结的运行时选项与预算，在线修改仅作用于后续新建 Run 或新发起的出站/导入/选择请求。
+- **严格生产 Profile 门禁**：处于 `prod` / `production` / `supabase` 时，严禁在线将 `cm-agent.http-tools.allow-http` 或 `cm-agent.model-catalog-discovery.allow-http` 设为 `true`（返回 `403 SYSTEM_SETTINGS_FORBIDDEN_BY_PROFILE`）；即便数据库中残留历史覆盖也会在启动加载与多实例刷新时被忽略并强制保持关闭。
+- **严禁在线修改的只读红线项**：JWT 密钥、Bootstrap 管理员密码、全部 AES-256 主密钥、数据库 JDBC 连接凭据、宿主机私有目录/状态卷路径、本机命令 `.exe` 工具链、Profile 与监听端口、`cm-agent.agentscope.execution-mode`（页面仅提供只读排空计数诊断，切换仍必须停机排空后改外部部署配置重启）。
+- **持久化与多实例同步**：JDBC 模式通过 Flyway `V36`（`platform_settings_meta`、`platform_setting_overrides` 及 `permissions` 字典）保存热覆盖并使用全局单调版本号乐观锁（并发冲突返回 `409 SYSTEM_SETTINGS_CONFLICT`）；接口响应附带 `Cache-Control: no-store`，绝不回显任何密钥、密码、完整 JDBC URL 或宿主机绝对路径。
 
 ## 执行模式与切换
 

@@ -162,10 +162,15 @@ public class InMemoryPlatformStore implements AuditEventRepository, RunRepositor
 
     /** 只供系统部署排空门禁使用，不返回跨租户资源；未知状态同样阻塞策略切换。 */
     public boolean hasNonTerminalRuns() {
-        return runs.values().stream().anyMatch(run -> switch (run.status()) {
+        return countNonTerminalRuns() > 0;
+    }
+
+    /** 只供系统排空门禁与平台级只读诊断使用，返回非终态 Run 聚合数量。 */
+    public long countNonTerminalRuns() {
+        return runs.values().stream().filter(run -> switch (run.status()) {
             case SUCCEEDED, FAILED, DENIED, CANCELLED -> false;
             default -> true;
-        });
+        }).count();
     }
     private final List<RunToolCall> toolCalls = Collections.synchronizedList(new ArrayList<>());
     private final ConcurrentHashMap<String, HttpToolConfig> httpToolConfigs = new ConcurrentHashMap<>();

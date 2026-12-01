@@ -51,7 +51,8 @@ public final class SkillPackageParser {
     private static final Pattern FRONTMATTER = Pattern.compile("\\A---\\n(.*?)\\n---(?:\\n|\\z)(.*)\\z", Pattern.DOTALL);
     private static final Pattern NAME = Pattern.compile("[a-z0-9](?:[a-z0-9]|-(?!-)){0,62}[a-z0-9]|[a-z0-9]");
     private static final Set<String> DEPENDENCY_FIELDS = Set.of("key", "required", "description");
-    private final Set<String> allowedExtensions;
+    /** 每次解析 ZIP 时读取允许的扩展名集合，支持平台热更新资源白名单。 */
+    private final java.util.function.Supplier<Collection<String>> allowedResourceTypesSupplier;
 
     /**
      * 创建解析器并固化部署环境允许的文本资源扩展名。
@@ -60,11 +61,27 @@ public final class SkillPackageParser {
      *                             避免包内路径大小写造成同一类型判定不一致
      */
     public SkillPackageParser(Collection<String> allowedResourceTypes) {
+        Set<String> normalized = normalizeExtensions(allowedResourceTypes);
+        this.allowedResourceTypesSupplier = () -> normalized;
+    }
+
+    /**
+     * 创建支持动态扩展名白名单供应器的技能包解析器。
+     *
+     * @param allowedResourceTypesSupplier 每次解析前提供当前允许文本扩展名的供应器
+     */
+    public SkillPackageParser(java.util.function.Supplier<Collection<String>> allowedResourceTypesSupplier) {
+        this.allowedResourceTypesSupplier = Objects.requireNonNull(
+                allowedResourceTypesSupplier, "allowedResourceTypesSupplier 不能为空");
+        normalizeExtensions(this.allowedResourceTypesSupplier.get());
+    }
+
+    private static Set<String> normalizeExtensions(Collection<String> allowedResourceTypes) {
         Objects.requireNonNull(allowedResourceTypes, "allowedResourceTypes 不能为空");
         if (allowedResourceTypes.isEmpty()) {
             throw new IllegalArgumentException("allowedResourceTypes 不能为空");
         }
-        this.allowedExtensions = allowedResourceTypes.stream()
+        return allowedResourceTypes.stream()
                 .map(type -> type.toLowerCase(Locale.ROOT))
                 .collect(Collectors.toUnmodifiableSet());
     }
@@ -164,9 +181,10 @@ public final class SkillPackageParser {
         }
         String instruction = decodeUtf8(instructionBytes);
         Frontmatter parsed = parseFrontmatter(instruction, limits);
+        Set<String> allowedExtensions = normalizeExtensions(allowedResourceTypesSupplier.get());
         Map<String, String> resources = new LinkedHashMap<>();
         relativeFiles.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> {
-            validateExtension(entry.getKey());
+            validateExtension(entry.getKey(), allowedExtensions);
             if (entry.getValue().length > limits.resourceBytes()) {
                 throw tooLarge("技能资源超过单文件大小上限");
             }
@@ -326,7 +344,7 @@ public final class SkillPackageParser {
         return raw;
     }
 
-    private void validateExtension(String path) {
+    private void validateExtension(String path, Set<String> allowedExtensions) {
         String lower = path.toLowerCase(Locale.ROOT);
         if (allowedExtensions.stream().noneMatch(lower::endsWith)) {
             throw unsupported("技能资源类型不受支持");

@@ -343,15 +343,15 @@ test("跨页导航 loadMultiPage 与 handleMultiPageLink 保留查询参数和�
 });
 
 test("V3 静态壳层已完成样式瘦身、脚本 defer、顶栏统一、独立项目管理页下线与工具目录迁移", () => {
-    const allPages = ["login", "overview", "agents", "model-configs", "tools", "skills", "local-client", "chat", "runs", "audit"];
-    const nonChatPages = ["overview", "agents", "model-configs", "tools", "skills", "local-client", "runs", "audit"];
+    const allPages = ["login", "overview", "agents", "model-configs", "tools", "skills", "local-client", "chat", "runs", "audit", "settings"];
+    const nonChatPages = ["overview", "agents", "model-configs", "tools", "skills", "local-client", "runs", "audit", "settings"];
     assert.equal(fs.existsSync(path.join(v3Dir, "projects.html")), false, "V3 不应保留独立 projects.html 页面");
     for (const page of allPages) {
         const html = fs.readFileSync(path.join(v3Dir, `${page}.html`), "utf8");
         assert.doesNotMatch(html, /\/console\/v2\/assets\/[^"]+\.css/, `${page}.html 不应再引入冗余 V2 CSS`);
         assert.doesNotMatch(html, /href="\/console\/v3\/projects\.html"/, `${page}.html 顶栏或页面不应再保留独立项目管理页导航链接`);
         const deferScripts = Array.from(html.matchAll(/<script\s+src="([^"]+)"\s+defer><\/script>/g), (m) => m[1]);
-        assert.equal(deferScripts.length, 15, `${page}.html 的 15 个预载脚本均应使用 defer`);
+        assert.equal(deferScripts.length, 16, `${page}.html 的 16 个预载脚本均应使用 defer`);
     }
     for (const page of nonChatPages) {
         const html = fs.readFileSync(path.join(v3Dir, `${page}.html`), "utf8");
@@ -394,19 +394,21 @@ test("V3 静态壳层已完成样式瘦身、脚本 defer、顶栏统一、独�
 });
 
 test("V3 二轮样式收敛已清除 V2 蓝色硬编码、统一焦点与运行态覆盖并同步升级缓存版本", () => {
-    const allPages = ["login", "overview", "agents", "model-configs", "tools", "skills", "local-client", "chat", "runs", "audit"];
+    const allPages = ["login", "overview", "agents", "model-configs", "tools", "skills", "local-client", "chat", "runs", "audit", "settings"];
     for (const page of allPages) {
         const html = fs.readFileSync(path.join(v3Dir, `${page}.html`), "utf8");
         assert.match(html, /compatibility\.css\?v=3\.2\.0/, `${page}.html 应引用 compatibility.css?v=3.2.0`);
         assert.match(html, /workspace\.css\?v=3\.8\.0/, `${page}.html 应引用 workspace.css?v=3.8.0`);
         assert.match(html, /chat-workspace\.css\?v=3\.14\.0/, `${page}.html 应引用 chat-workspace.css?v=3.14.0`);
         assert.match(html, /project-file-preview\.css\?v=3\.10\.0/, `${page}.html 应引用 project-file-preview.css?v=3.10.0`);
+        assert.match(html, /system-settings\.css\?v=3\.1\.0/, `${page}.html 应引用 system-settings.css?v=3.1.0`);
         assert.match(html, /console-core\.js\?v=2\.0\.25/, `${page}.html 应引用 console-core.js?v=2.0.25`);
         assert.match(html, /chat-navigation\.js\?v=3\.7\.0/, `${page}.html 应引用 chat-navigation.js?v=3.7.0`);
         assert.match(html, /project-file-preview\.js\?v=3\.11\.0/, `${page}.html 应引用 project-file-preview.js?v=3.11.0`);
         assert.match(html, /project-operations\.js\?v=3\.1\.0/, `${page}.html 应引用 project-operations.js?v=3.1.0`);
         assert.match(html, /chat-workspace\.js\?v=3\.13\.0/, `${page}.html 应引用 chat-workspace.js?v=3.13.0`);
-        assert.match(html, /app\.js\?v=2\.0\.60/, `${page}.html 应引用 app.js?v=2.0.60`);
+        assert.match(html, /system-settings\.js\?v=3\.1\.0/, `${page}.html 应引用 system-settings.js?v=3.1.0`);
+        assert.match(html, /app\.js\?v=2\.0\.61/, `${page}.html 应引用 app.js?v=2.0.61`);
     }
 
     const compatCss = fs.readFileSync(path.join(v3Dir, "assets/compatibility.css"), "utf8");
