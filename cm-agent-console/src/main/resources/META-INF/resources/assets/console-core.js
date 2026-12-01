@@ -1027,9 +1027,9 @@
     }
 
     // 只在当前页面持有File/句柄和草稿。任何文件正文、路径或manifest都必须等明确确认后才发送。
-    function createNativeWorkspaceImportState({api, getEpoch, getContext, directoryInput, getDirectoryInput = () => directoryInput, host = globalThis, onChange = () => {}, now = () => Date.now()}) {
+    function createNativeWorkspaceImportState({api, getEpoch, getContext, directoryInput, getDirectoryInput = () => directoryInput, fileInput, getFileInput = () => fileInput, host = globalThis, onChange = () => {}, now = () => Date.now()}) {
         let generation = 0, capabilityGeneration = 0, context = null, pendingInput = null, operationAbort = null;
-        const empty = () => ({phase: "IDLE", capabilities: null, name: "", candidates: [], excluded: [], selected: new Set(),
+        const empty = () => ({phase: "IDLE", capabilities: null, selectionKind: "", name: "", candidates: [], excluded: [], selected: new Set(),
             preview: "", message: "", progress: "", batch: null, requestId: "", manifest: null, attempted: 0, bindingVersion: null, canConfirm: false});
         let current = empty();
         const same = value => !!context && value?.agent === context.agent && (value?.conversation || "") === context.conversation && context.epoch === getEpoch();
@@ -1072,7 +1072,7 @@
             api.request(`${base()}/capabilities`).then(capabilities => {
                 if (ticket !== capabilityGeneration || !same(stamp) || !same(getContext())) return;
                 current.capabilities = capabilities; current.phase = "IDLE";
-                current.message = enabled() ? "先在本机选择文件夹，再勾选要上传的资料。"
+                current.message = enabled() ? "可在本机直接选择 1 个或多个文件，或选择文件夹，再核对并上传。"
                     : capabilities?.enabled ? "导入运行尚未开放或预算无法确认，请使用服务器登记目录。" : "部署者尚未启用本机资料导入，请使用服务器登记目录。";
                 emit();
             }, error => { if (ticket === capabilityGeneration && same(stamp) && same(getContext())) { current.phase = "ERROR"; current.message = explain(error) + " 可继续使用服务器登记目录。"; emit(); } });
@@ -1080,7 +1080,13 @@
         function explain(error) {
             return formatWorkspaceImportFailure(error);
         }
-        function nativeError(error) {
+        function nativeError(error, kind = "directory") {
+            if (kind === "files") {
+                if (error?.name === "AbortError") return "已取消系统文件选择，原工作区未变。";
+                if (error?.name === "SecurityError") return "浏览器限制了系统文件选择，请使用HTTPS并在独立窗口打开控制台。";
+                if (error?.name === "NotAllowedError") return "未获文件读取权限，请重新选择并允许只读访问。";
+                return error?.local ? error.message : "所选文件暂不可读，请重新选择。原工作区未变。";
+            }
             if (error?.name === "AbortError") return "已取消系统文件夹选择，原工作区未变。";
             if (error?.name === "SecurityError") return "浏览器限制了系统目录选择，请使用HTTPS并在独立窗口打开控制台。";
             if (error?.name === "NotAllowedError") return "未获文件夹读取权限，请重新选择并允许只读访问。";
@@ -1101,6 +1107,14 @@
             if (!name || name.length > 120 || /[\/:\\]|[\p{Cc}\p{Cf}]/u.test(name) || excludedName(name))
                 throw local("该文件夹名称或范围不适合导入，请选择一个普通资料子目录。");
             return name;
+        }
+        // 单/多文件直选生成符合后端 WorkspaceImport displayName 约束（<=120 且不含路径分隔符与控制符）的批次名称。
+        function directFilesName(found) {
+            if (!found.length) return "所选本机文件";
+            if (found.length === 1) return found[0].path.slice(0, 120);
+            const suffix = ` 等 ${found.length} 个文件`;
+            const head = found[0].path.slice(0, Math.max(1, 120 - suffix.length));
+            return `${head}${suffix}`;
         }
         function candidate(path, file, found, rejected, identities) {
             const identity = path.normalize("NFKC").toLocaleLowerCase();
@@ -1152,11 +1166,28 @@
             }
             return {name, found, rejected};
         }
+        // 单/多文件直选入口复用与目录导入完全一致的路径、扩展名、敏感词与大小校验，且绝不在选择阶段读取正文。
+        async function fromDirectFiles(items, ticket, stamp) {
+            const policy = limits();
+            if (!items?.length) return null;
+            if (items.length > policy.entries) throw local("所选文件数量超过枚举预算，未采用部分结果；请减少选择数量。");
+            const found = [], rejected = [], identities = new Set(), deadline = now() + policy.milliseconds;
+            for (let index = 0; index < items.length; index++) {
+                if (!valid(ticket, stamp)) return null;
+                if (now() > deadline) throw local("文件检查超过时间预算，请减少选择数量。");
+                const entry = items[index];
+                const file = entry?.kind === "file" && typeof entry.getFile === "function" ? await entry.getFile() : entry;
+                if (!valid(ticket, stamp)) return null;
+                const path = String(file?.name || "");
+                candidate(path, file, found, rejected, identities);
+            }
+            return {name: directFilesName(found), found, rejected};
+        }
         function pick() {
             if (!enabled()) return Promise.resolve(false);
             if (!getContext()?.editable || busy()) return Promise.resolve(false);
             const ticket = ++generation, stamp = {...context}; clearInput();
-            current = {...empty(), capabilities: cap(), phase: "PICKING", bindingVersion: getContext().bindingVersion, message: "请在系统窗口中选择资料文件夹；仅选择不会上传。"}; emit();
+            current = {...empty(), capabilities: cap(), selectionKind: "directory", phase: "PICKING", bindingVersion: getContext().bindingVersion, message: "请在系统窗口中选择资料文件夹；仅选择不会上传。"}; emit();
             let selected; const input = getDirectoryInput();
             // 原生调用必须在点击栈同步发生，前面不能await网络、能力读取或浏览器权限请求。
             if (typeof host.showDirectoryPicker === "function") {
@@ -1179,11 +1210,56 @@
                 const result = value.kind === "directory" ? await fromHandle(value, ticket, stamp) : fromFiles(value);
                 if (!valid(ticket, stamp)) return false;
                 if (!result) { current.phase = "IDLE"; current.message = "未取得目录内容；原工作区未变。"; emit(); return false; }
-                current = {...current, phase: "LOCAL", name: result.name, candidates: result.found, excluded: result.rejected, selected: new Set(), preview: "",
+                current = {...current, phase: "LOCAL", selectionKind: "directory", name: result.name, candidates: result.found, excluded: result.rejected, selected: new Set(), preview: "",
                     message: result.found.length ? "文件默认未勾选。核对后选择资料，再明确确认上传。" : "此目录没有符合当前预算的资料，请查看排除原因或选择其他目录。"};
                 if (!host.crypto?.subtle || !host.crypto?.getRandomValues) current.message += " 当前环境缺少安全摘要能力，需使用HTTPS或更换浏览器后上传。";
                 emit(); return true;
-            }).catch(error => { if (valid(ticket, stamp)) { current.phase = "ERROR"; current.candidates = []; current.selected = new Set(); current.message = nativeError(error); emit(); } return false; });
+            }).catch(error => { if (valid(ticket, stamp)) { current.phase = "ERROR"; current.candidates = []; current.selected = new Set(); current.message = nativeError(error, "directory"); emit(); } return false; });
+        }
+        function pickFiles() {
+            if (!enabled()) return Promise.resolve(false);
+            if (!getContext()?.editable || busy()) return Promise.resolve(false);
+            const ticket = ++generation, stamp = {...context}; clearInput();
+            current = {...empty(), capabilities: cap(), selectionKind: "files", phase: "PICKING", bindingVersion: getContext().bindingVersion, message: "请在系统窗口中选择 1 个或多个文本文件；仅选择不会上传。"}; emit();
+            let selected; const input = getFileInput();
+            // 原生文件选择器必须在点击事件同步调用栈内触发，避免浏览器拦截用户手势。
+            if (typeof host.showOpenFilePicker === "function") {
+                const allowed = [".md", ".txt", ".json", ".csv"].filter(type => cap()?.allowedTypes?.includes(type));
+                const options = {multiple: true, ...(allowed.length ? {types: [{description: "只读文本参考资料", accept: {"text/plain": allowed}}]} : {})};
+                try { selected = host.showOpenFilePicker(options); }
+                catch (error) { selected = Promise.reject(error); }
+            } else if (input && typeof input.click === "function") {
+                selected = new Promise(resolve => {
+                    const change = () => { const files = input.files; clearHandlers(); resolve(files); };
+                    const cancel = () => { clearHandlers(); resolve(null); };
+                    const clearHandlers = () => { input.removeEventListener("change", change); input.removeEventListener("cancel", cancel); pendingInput = null; };
+                    pendingInput = {input, change, cancel, resolve}; input.value = "";
+                    input.addEventListener("change", change); input.addEventListener("cancel", cancel);
+                    input.click();
+                });
+            } else { current.phase = "ERROR"; current.message = "当前浏览器不支持本机文件选择，请更换受支持浏览器或使用服务器登记目录。"; emit(); return Promise.resolve(false); }
+            return Promise.resolve(selected).then(async value => {
+                if (!valid(ticket, stamp)) return false;
+                if (!value || !value.length) { current.phase = "IDLE"; current.message = "未选择任何文件；原工作区未变，可重新选择。"; emit(); return false; }
+                current.phase = "ENUMERATING"; current.message = "仅在本机检查文件名称与大小…"; emit();
+                const result = await fromDirectFiles(value, ticket, stamp);
+                if (!valid(ticket, stamp)) return false;
+                if (!result) { current.phase = "IDLE"; current.message = "未取得所选文件；原工作区未变。"; emit(); return false; }
+                const policy = limits();
+                const totalBytes = result.found.reduce((sum, item) => sum + item.size, 0);
+                // 用户逐一挑选的文件仅在全部落入单轮数量与总字节预算内时预勾选，但仍须显式点击上传确认按钮才会读取正文并上传。
+                const withinBudget = result.found.length > 0 && result.found.length <= policy.files && totalBytes <= policy.total;
+                const initialSelected = withinBudget ? new Set(result.found.map(item => item.path)) : new Set();
+                const statusMessage = !result.found.length
+                    ? "所选文件均不符合当前格式或预算要求，请查看排除原因或重新选择。"
+                    : withinBudget
+                        ? "已预选你刚挑选的文件（尚未上传、未读取正文）。核对后点击下方按钮确认上传。"
+                        : "所选文件合计超出单轮预算，默认不自动勾选；请仅勾选预算内的文件后再上传。";
+                current = {...current, phase: "LOCAL", selectionKind: "files", name: result.name, candidates: result.found, excluded: result.rejected, selected: initialSelected, preview: "",
+                    message: statusMessage};
+                if (!host.crypto?.subtle || !host.crypto?.getRandomValues) current.message += " 当前环境缺少安全摘要能力，需使用HTTPS或更换浏览器后上传。";
+                emit(); return true;
+            }).catch(error => { if (valid(ticket, stamp)) { current.phase = "ERROR"; current.candidates = []; current.selected = new Set(); current.message = nativeError(error, "files"); emit(); } return false; });
         }
         async function bytesOf(item, ticket, stamp) {
             const bytes = new Uint8Array(await item.file.slice(0, limits().fileBytes + 1).arrayBuffer());
@@ -1300,7 +1376,7 @@
             } catch (error) { if (valid(ticket, stamp)) { current.phase = "UNKNOWN"; current.message = explain(error) + " 撤销结果未确认，请先核对。"; emit(); } }
             finally { if (operationAbort === controller) operationAbort = null; }
         }
-        return {activate, pick, select, preview, confirm, check, revoke, discard, budget, busy, enabled, value: () => current,
+        return {activate, pick, pickFiles, select, preview, confirm, check, revoke, discard, budget, busy, enabled, value: () => current,
             canPick: () => enabled() && !busy() && same(getContext()) && !!getContext()?.editable,
             refresh: () => { if (context) activate(context.agent, context.conversation, true); },
             markBinding: () => { if (current.phase === "READY") { current.phase = "BINDING"; emit(); } },

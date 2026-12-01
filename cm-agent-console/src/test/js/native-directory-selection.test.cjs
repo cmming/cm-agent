@@ -17,9 +17,15 @@ class DirectoryInput extends EventTarget {
     webkitdirectory = true; value = ''; files = []; clicks = 0;
     click() { this.clicks++; }
 }
-function setup({handle, input, caps = capabilities, intercept, crypto = webcrypto} = {}) {
+class MultiFileInput extends EventTarget {
+    multiple = true; value = ''; files = []; clicks = 0;
+    click() { this.clicks++; }
+}
+function setup({handle, openFiles, input, fileInput, caps = capabilities, intercept, crypto = webcrypto} = {}) {
     let epoch = 1, context = {agent: 'agent', conversation: 'conversation', editable: true, bindingVersion: 4}, batch = null;
-    const calls = [], host = {crypto, setTimeout, clearTimeout}; if (handle) host.showDirectoryPicker = handle;
+    const calls = [], host = {crypto, setTimeout, clearTimeout};
+    if (handle) host.showDirectoryPicker = handle;
+    if (openFiles) host.showOpenFilePicker = openFiles;
     const api = {request: async (path, options) => {
         calls.push({path, options, bytes: options?.body instanceof Uint8Array ? Uint8Array.from(options.body) : null});
         if (intercept) { const custom = await intercept(path, options, batch); if (custom !== undefined) return custom; }
@@ -35,7 +41,7 @@ function setup({handle, input, caps = capabilities, intercept, crypto = webcrypt
         if (!options?.method && batch) return structuredClone(batch);
         throw new Error('合成未找到');
     }};
-    const model = createNativeWorkspaceImportState({api, host, directoryInput: input, getEpoch: () => epoch, getContext: () => context});
+    const model = createNativeWorkspaceImportState({api, host, directoryInput: input, fileInput, getEpoch: () => epoch, getContext: () => context});
     model.activate(context.agent, context.conversation);
     return {model, calls, host, context: value => {context = {...context, ...value};}, epoch: () => {epoch++;}, batch: () => batch};
 }
@@ -123,4 +129,89 @@ test('输入读取使用slice硬界，非法UTF8或NUL不上传，失败包含�
     const a = file('a.txt', new Uint8Array([0xff])); const t = setup({handle: async () => folder([a])}); await settled(); await t.model.pick(); t.model.select('a.txt', true); await t.model.confirm();
     assert.equal(t.calls.filter(call => call.options).length, 0); assert.match(t.model.value().message, /UTF-8/);
     assert.match(formatWorkspaceImportFailure(Object.assign(new Error('权限不足'), {code: 'FORBIDDEN', errorId: 'E-SAME'})), /FORBIDDEN.*E-SAME/);
+});
+
+test('P2-1：pickFiles 经 showOpenFilePicker 同步选择单/多文件，预算内预勾选但不读正文，确认后才上传', async () => {
+    const a = file('guide.md', '规范正文A'), b = file('notes.txt', '补充说明B');
+    let pickerCalls = 0, receivedOptions = null;
+    const t = setup({openFiles: options => {
+        pickerCalls++; receivedOptions = options;
+        return Promise.resolve([{kind: 'file', getFile: async () => a}, {kind: 'file', getFile: async () => b}]);
+    }});
+    await settled();
+    const picked = t.model.pickFiles();
+    assert.equal(pickerCalls, 1, '必须在点击同步栈内触发 showOpenFilePicker');
+    assert.equal(receivedOptions.multiple, true);
+    await picked;
+    assert.equal(t.model.value().selectionKind, 'files');
+    assert.equal(t.model.value().name, 'guide.md 等 2 个文件');
+    assert.equal(t.model.value().selected.size, 2, '预算内应预勾选用户明确挑选的文件');
+    assert.equal(t.model.value().canConfirm, true);
+    assert.equal(a.reads(), 0, '选择阶段不得读取文件正文');
+    assert.equal(b.reads(), 0, '选择阶段不得读取文件正文');
+    assert.equal(t.calls.length, 1, '仅 capabilities 请求，未触发上传');
+
+    // 用户仍可在确认前取消勾选部分文件并执行上传。
+    t.model.select('notes.txt', false);
+    const result = await t.model.confirm();
+    assert.equal(result.batch.state, 'READY');
+    const create = t.calls.find(call => call.options?.method === 'POST' && call.path.endsWith('/workspace-imports'));
+    const manifest = JSON.parse(create.options.body);
+    assert.equal(manifest.displayName, 'guide.md 等 2 个文件');
+    assert.equal(manifest.files.length, 1);
+    assert.equal(manifest.files[0].relativePath, 'guide.md');
+    assert.equal(b.reads(), 0, '取消勾选的文件不应被读取');
+});
+
+test('P2-1：pickFiles 降级多文件 input 复用敏感词/格式/重名排除，超预算时不自动勾选', async () => {
+    const fileInput = new MultiFileInput();
+    const t = setup({fileInput}); await settled();
+
+    // 1. 单文件直选 + 敏感名/不支持类型被排除，批次名直接取合法文件名。
+    let pending = t.model.pickFiles();
+    assert.equal(fileInput.clicks, 1);
+    fileInput.files = [file('spec.md', '单文件正文'), file('.env.local', 'SECRET=1'), file('bin.exe', 'MZ')];
+    fileInput.dispatchEvent(new Event('change'));
+    await pending;
+    assert.equal(t.model.value().name, 'spec.md');
+    assert.equal(t.model.value().candidates.length, 1);
+    assert.equal(t.model.value().excluded.length, 2);
+    assert.equal(t.model.value().selected.size, 1);
+
+    // 2. 选中文件数超过单轮上限（maxFiles=4）时不自动勾选，需用户自行删减勾选。
+    pending = t.model.pickFiles();
+    fileInput.files = Array.from({length: 5}, (_, idx) => file(`doc-${idx}.md`, '内容'));
+    fileInput.dispatchEvent(new Event('change'));
+    await pending;
+    assert.equal(t.model.value().candidates.length, 5);
+    assert.equal(t.model.value().selected.size, 0, '超出单轮文件数预算时不得自动预勾选');
+    assert.equal(t.model.value().canConfirm, false);
+    assert.match(t.model.value().message, /超出单轮预算/);
+
+    // 3. 大小写等价重名文件被拒绝。
+    pending = t.model.pickFiles();
+    fileInput.files = [file('Readme.md', 'A'), file('readme.md', 'B')];
+    fileInput.dispatchEvent(new Event('change'));
+    await pending;
+    assert.equal(t.model.value().phase, 'ERROR');
+    assert.match(t.model.value().message, /重复/);
+});
+
+test('P2-1：pickFiles 取消不回退 input，切换会话后迟到选择结果不串台', async () => {
+    const fileInput = new MultiFileInput();
+    const canceled = setup({fileInput, openFiles: () => Promise.reject(Object.assign(new Error(), {name: 'AbortError'}))});
+    await settled();
+    await canceled.model.pickFiles();
+    assert.equal(fileInput.clicks, 0);
+    assert.match(canceled.model.value().message, /已取消系统文件选择/);
+
+    let resolveLate;
+    const stale = setup({openFiles: () => new Promise(resolve => { resolveLate = resolve; })});
+    await settled();
+    const pending = stale.model.pickFiles();
+    stale.context({conversation: 'conv-other'});
+    stale.model.activate('agent', 'conv-other');
+    resolveLate([{kind: 'file', getFile: async () => file('late.md', '迟到文件')}]);
+    await pending;
+    assert.equal(stale.model.value().candidates.length, 0);
 });
