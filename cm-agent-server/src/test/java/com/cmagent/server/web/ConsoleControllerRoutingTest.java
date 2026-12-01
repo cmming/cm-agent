@@ -40,7 +40,7 @@ class ConsoleControllerRoutingTest {
                     .andExpect(header().string("Location", "/console/v3/login.html"));
         }
         for (String page : new String[]{"login", "overview", "agents", "model-configs", "tools", "skills",
-                "projects", "local-client", "chat", "runs", "audit"}) {
+                "local-client", "chat", "runs", "audit"}) {
             mockMvc.perform(get("/console/v3/" + page))
                     .andExpect(status().isFound())
                     .andExpect(header().string("Location", "/console/v3/" + page + ".html"));
@@ -49,6 +49,27 @@ class ConsoleControllerRoutingTest {
                 .andExpect(status().isNotFound());
         mockMvc.perform(get("/console/v3/https:external.example"))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void 下线的v3项目管理入口兼容跳转到聊天工作区且仅透传合法UUID() throws Exception {
+        String localId = "2ddb469e-dcdb-4bb5-95ae-3370c2808888";
+        String clientId = "a9794278-6355-4493-be7d-6e4657a730b8";
+        for (String entry : new String[]{"/console/v3/projects", "/console/v3/projects.html"}) {
+            mockMvc.perform(get(entry))
+                    .andExpect(status().isFound())
+                    .andExpect(header().string("Location", "/console/v3/chat.html"));
+            mockMvc.perform(get(entry).param("projectId", localId))
+                    .andExpect(status().isFound())
+                    .andExpect(header().string("Location", "/console/v3/chat.html?projectId=" + localId));
+            mockMvc.perform(get(entry).param("clientProjectId", clientId))
+                    .andExpect(status().isFound())
+                    .andExpect(header().string("Location", "/console/v3/chat.html?clientProjectId=" + clientId));
+            // 拒绝把非法参数或外部地址拼入 Location 标头
+            mockMvc.perform(get(entry).param("projectId", "https://evil.example/phish"))
+                    .andExpect(status().isFound())
+                    .andExpect(header().string("Location", "/console/v3/chat.html"));
+        }
     }
 
     @Test

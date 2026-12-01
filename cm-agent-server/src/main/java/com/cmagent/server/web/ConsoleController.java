@@ -8,9 +8,11 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestParam;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.UUID;
 
 @Controller
 /** 提供轻量控制台静态页面入口，不承载业务数据和权限逻辑。 */
@@ -50,11 +52,50 @@ class ConsoleController {
      * @param page 已由路由白名单限定的页面名称
      * @return 指向同源 v3 HTML 的临时重定向
      */
-    @GetMapping("/console/v3/{page:login|overview|agents|model-configs|tools|skills|projects|local-client|chat|runs|audit}")
+    @GetMapping("/console/v3/{page:login|overview|agents|model-configs|tools|skills|local-client|chat|runs|audit}")
     ResponseEntity<Void> workspaceV3Page(@PathVariable("page") String page) {
         return ResponseEntity.status(HttpStatus.FOUND)
                 .location(URI.create("/console/v3/" + page + ".html"))
                 .build();
+    }
+
+    /**
+     * 将已下线的 v3 独立项目管理页兼容跳转至统一聊天工作区。
+     *
+     * <p>V3 的项目管理、正文搜索、受控操作对账与工具目录登记已分别归位至侧栏项目菜单、
+     * 聊天右侧工作台、运行记录页与工具治理页。本兼容入口仅在查询参数严格符合 UUID 格式时
+     * 透传 {@code projectId} 或 {@code clientProjectId}，拒绝回显任意外部文本，防止开放重定向与标头注入。</p>
+     *
+     * @param projectId 可选的旧书签本机项目标识，非法值会被静默忽略
+     * @param clientProjectId 可选的旧书签配对设备项目标识，仅在 {@code projectId} 为空或非法时生效
+     * @return 指向同源 v3 聊天工作区的临时重定向
+     */
+    @GetMapping({"/console/v3/projects", "/console/v3/projects.html"})
+    ResponseEntity<Void> retiredV3ProjectsPage(
+            @RequestParam(name = "projectId", required = false) String projectId,
+            @RequestParam(name = "clientProjectId", required = false) String clientProjectId
+    ) {
+        UUID validLocal = parseUuidOrNull(projectId);
+        UUID validClient = validLocal == null ? parseUuidOrNull(clientProjectId) : null;
+        String target = validLocal != null
+                ? "/console/v3/chat.html?projectId=" + validLocal
+                : validClient != null
+                ? "/console/v3/chat.html?clientProjectId=" + validClient
+                : "/console/v3/chat.html";
+        return ResponseEntity.status(HttpStatus.FOUND)
+                .location(URI.create(target))
+                .build();
+    }
+
+    private static UUID parseUuidOrNull(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return UUID.fromString(raw.trim());
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
     }
 
     /**

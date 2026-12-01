@@ -55,6 +55,25 @@ public class RunController {
     @org.springframework.beans.factory.annotation.Autowired
     void configureWorkspaceSelections(com.cmagent.server.runtime.WorkspaceSelectionService service) { this.workspaceSelections = service; }
 
+    /** 可选项目来源仓储：仅用于为拥有 project:read 且为原主体的 Run 补充安全元数据，不放宽租户或 owner 隔离。 */
+    private org.springframework.beans.factory.ObjectProvider<com.cmagent.core.repository.LocalProjectBindingRepository> localProjectBindings;
+    private org.springframework.beans.factory.ObjectProvider<com.cmagent.core.repository.LocalProjectRepository> localProjects;
+    private org.springframework.beans.factory.ObjectProvider<com.cmagent.core.repository.ClientProjectBindingRepository> clientProjectBindings;
+    private org.springframework.beans.factory.ObjectProvider<com.cmagent.core.repository.ClientProjectRepository> clientProjects;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void configureProjectBindings(
+            org.springframework.beans.factory.ObjectProvider<com.cmagent.core.repository.LocalProjectBindingRepository> localProjectBindings,
+            org.springframework.beans.factory.ObjectProvider<com.cmagent.core.repository.LocalProjectRepository> localProjects,
+            org.springframework.beans.factory.ObjectProvider<com.cmagent.core.repository.ClientProjectBindingRepository> clientProjectBindings,
+            org.springframework.beans.factory.ObjectProvider<com.cmagent.core.repository.ClientProjectRepository> clientProjects
+    ) {
+        this.localProjectBindings = localProjectBindings;
+        this.localProjects = localProjects;
+        this.clientProjectBindings = clientProjectBindings;
+        this.clientProjects = clientProjects;
+    }
+
     private final RunExecutionService executionService;
     private final RunPersistenceService persistenceService;
     private final PermissionEvaluator permissionEvaluator;
@@ -334,7 +353,52 @@ public class RunController {
         RunPersistenceService.RunDetail detail = persistenceService.findDetail(
                 principal, agentId, runId
         );
-        return new RunDetailResponse(detail.run(), detail.toolCalls(), workspaceSelections == null ? null : workspaceSelections.describeRun(principal.tenantId(), agentId, runId));
+        return new RunDetailResponse(
+                detail.run(),
+                detail.toolCalls(),
+                workspaceSelections == null ? null : workspaceSelections.describeRun(principal.tenantId(), agentId, runId),
+                resolveProjectContext(principal, runId)
+        );
+    }
+
+    /**
+     * 解析当前运行归属的项目安全元数据，供运行记录页直接加载对应项目的受控操作与 UNKNOWN 对账。
+     *
+     * <p>必须同时满足当前主体具备 {@code project:read} 权限，且持久绑定与项目记录均严格匹配
+     * 可信 {@code tenantId} 与精确 {@code principalId}；不具备权限或非原主体时返回 {@code null}，
+     * 不泄露项目存在性、宿主路径或设备信息。</p>
+     *
+     * @param principal 已完成认证的当前主体
+     * @param runId 已通过 {@code agent:read} 与租户校验的运行标识
+     * @return 安全项目元数据；普通运行、无权限或未装配项目能力时返回 {@code null}
+     */
+    private ProjectRunContext resolveProjectContext(PrincipalRef principal, UUID runId) {
+        if (!permissionEvaluator.check(principal, "project:read").allowed()) {
+            return null;
+        }
+        var localBindingRepo = localProjectBindings == null ? null : localProjectBindings.getIfAvailable();
+        var localProjectRepo = localProjects == null ? null : localProjects.getIfAvailable();
+        if (localBindingRepo != null && localProjectRepo != null) {
+            var binding = localBindingRepo.run(principal.tenantId(), principal.principalId(), runId).orElse(null);
+            if (binding != null) {
+                var project = localProjectRepo.find(principal.tenantId(), principal.principalId(), binding.projectId()).orElse(null);
+                if (project != null) {
+                    return new ProjectRunContext("local", project.id(), project.name(), project.state().name());
+                }
+            }
+        }
+        var clientBindingRepo = clientProjectBindings == null ? null : clientProjectBindings.getIfAvailable();
+        var clientProjectRepo = clientProjects == null ? null : clientProjects.getIfAvailable();
+        if (clientBindingRepo != null && clientProjectRepo != null) {
+            var binding = clientBindingRepo.run(principal.tenantId(), principal.principalId(), runId).orElse(null);
+            if (binding != null) {
+                var project = clientProjectRepo.find(principal.tenantId(), principal.principalId(), binding.projectId()).orElse(null);
+                if (project != null) {
+                    return new ProjectRunContext("client", project.id(), project.name(), project.state().name());
+                }
+            }
+        }
+        return null;
     }
 
     /**
@@ -476,20 +540,41 @@ public class RunController {
     }
 
     /**
+     * 运行关联的项目安全元数据，不包含宿主目录路径或凭据。
+     *
+     * @param source 项目来源，取值为 {@code local}（服务端本机项目）或 {@code client}（已配对设备项目）
+     * @param projectId 项目唯一标识
+     * @param projectName 项目展示名称
+     * @param state 项目当前生命周期状态，如 {@code ACTIVE} 或 {@code ARCHIVED}
+     */
+    public record ProjectRunContext(String source, UUID projectId, String projectName, String state) {
+    }
+
+    /**
      * 运行详情，不包含资料正文或宿主绝对路径。
+     *
      * @param run 运行记录
      * @param toolCalls 关联工具调用
      * @param workspaceSelection 本轮固定的目录选择安全视图
+     * @param projectContext 本轮关联的项目安全元数据，普通运行或无项目查看权限时为空
      */
     public record RunDetailResponse(RunRecord run, List<RunToolCall> toolCalls,
-            com.cmagent.server.runtime.WorkspaceSelectionService.View workspaceSelection) {
-        public RunDetailResponse(RunRecord run, List<RunToolCall> toolCalls) { this(run, toolCalls, null); }
+            com.cmagent.server.runtime.WorkspaceSelectionService.View workspaceSelection,
+            ProjectRunContext projectContext) {
+        public RunDetailResponse(RunRecord run, List<RunToolCall> toolCalls) { this(run, toolCalls, null, null); }
+
+        public RunDetailResponse(RunRecord run, List<RunToolCall> toolCalls,
+                com.cmagent.server.runtime.WorkspaceSelectionService.View workspaceSelection) {
+            this(run, toolCalls, workspaceSelection, null);
+        }
+
         /**
          * 校验并构造 {@code RunDetailResponse} 实例。
          *
-         * @param run 当前运行记录。
-         * @param toolCalls 当前运行关联的工具调用记录。
+         * @param run 当前运行记录
+         * @param toolCalls 当前运行关联的工具调用记录
          * @param workspaceSelection 本轮选择安全视图
+         * @param projectContext 本轮关联的项目安全元数据
          */
         public RunDetailResponse {
             toolCalls = List.copyOf(toolCalls);
