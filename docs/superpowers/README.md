@@ -6,6 +6,10 @@
 
 ## 2026-11-13 之后的工作包
 
+- [2026-12-01 V3 下线独立项目管理页（方案 A 全量能力归位）](progress/2026-12-01-v3-retire-projects-page-ledger.md)：删除 `/console/v3/projects.html` 并将 6 项原独有能力归位至 V3 聊天侧栏设置弹窗与多来源项目登记、右侧工作台脱敏正文搜索、`project-operations.js`（工作台运行记录 Tab + `runs.html` 详情联动 `RunController` 项目上下文）及 `tools.html` 固定 `project_*` 工具目录登记；旧书签兼容 302 跳转至 `/console/v3/chat.html`（严格校验 UUID），保持 V1/V2 兼容与零数据库迁移。
+- [2026-12-01 V3 聊天页「文件与资料」第三期改造（项目引用到对话 + 项目外额外参考资料）](progress/2026-12-01-v3-chat-files-panel-phase3-ledger.md)：零数据库迁移落地项目文件 `@path` 受控引用（`ProjectFileReferenceValidator` + `<referenced-project-files>` 非权威只读定位块 + `#v3ReferencedFilesBar`）与固定 Agent 项目会话的项目外额外参考资料（默认 `NONE`、支持 `SELECTED`/`IMPORTED` 与 `projectContext` 运行期并存、保留协议 `4`/`5` 与 `D2` 首发锁定、工作台双槽位同时呈现与双分组菜单）。
+- [2026-11-30 V3 普通会话参考资料只读列表与预览（第二期）](progress/2026-11-30-v3-chat-files-panel-phase2-ledger.md)：后端新增 `WorkspacePreviewService` 与会话/草稿 6 个只读预览接口（复用安全读取、导入 `READ` 租约、`SensitiveDataRedactor` 脱敏与 `Cache-Control: no-store`），前端复用 `project-file-preview.js` 实现普通会话双栏浏览与页内搜索。
+- [2026-11-30 V3 聊天页「文件与资料」第一期改造](progress/2026-11-30-v3-chat-files-panel-phase1-ledger.md)：统一 `body.dataset.chatScope` 作用域、重构右侧工作台「文件与资料」双槽位与普通会话只读卡片（修复 220px 垂直留白及「新会话换目录」误禁用）、输入栏上下文弹出菜单与页内项目文件搜索收口（纯前端第一期，遵循 `D1`/`D2`/`D3`）。
 - [2026-11-25 Console V3 前端专项优化](progress/2026-11-25-console-v3-frontend-optimization-ledger.md)：含 `R0` 样式瘦身/交互与实屏视觉修复，以及 `R1` 二轮 `compatibility.css` 残留 V2 蓝灰清零、V1 样式渗漏隔离、项目页左栏短视口自适应与全站焦点/圆角令牌统一（不改后端与 V1/V2）。
 - [2026-11-20 本地项目页字阶与会话态收敛](progress/2026-11-20-projects-typeset-refresh-ledger.md)：固定产品字阶，重排真实会话，并把项目会话导航移到左侧项目列表下方。
 - [2026-11-20 本地项目页布局优化](progress/2026-11-20-projects-layout-refresh-ledger.md)：重组环境与来源控制带、项目列表/详情层级、窄屏单列和共享样式缓存版本。
