@@ -235,11 +235,17 @@ public final class LocalProjectController {
     /** 普通聊天复用原生目录的请求校验，不信任浏览器能声明任意目录或项目所有者。 */
     Conversation createSelectedAgentChat(Authentication authentication, HttpServletRequest request,
             UUID projectId, UUID agentId, UUID requestId) {
+        return createSelectedAgentChat(authentication, request, projectId, agentId, requestId, null);
+    }
+
+    /** 普通聊天创建本机项目会话并可选附带项目外只读额外参考资料（仅接受 NONE/SELECTED/IMPORTED）。 */
+    Conversation createSelectedAgentChat(Authentication authentication, HttpServletRequest request,
+            UUID projectId, UUID agentId, UUID requestId, com.cmagent.core.domain.WorkspaceSelection workspaceSelection) {
         var principal = principal(authentication);
         guard(principal, request, projectId);
         if (projectTools == null || projectTools.getIfAvailable() == null)
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "本地项目尚未开放运行能力");
-        return services.getObject().createSelectedAgentConversation(principal, projectId, agentId, requestId);
+        return services.getObject().createSelectedAgentConversation(principal, projectId, agentId, requestId, workspaceSelection);
     }
 
     private void guard(PrincipalRef principal, HttpServletRequest request, UUID resourceId) {

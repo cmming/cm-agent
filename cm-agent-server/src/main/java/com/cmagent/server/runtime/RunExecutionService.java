@@ -494,11 +494,19 @@ public class RunExecutionService {
                 credentialFingerprint = prepared.credentialFingerprint();
             }
             clientCommands[0] = projectContext != null && projectContext.binding() == null;
-            boolean workspaceAttempted = projectContext == null && localAuthorization == null && workspaceContexts != null;
+            boolean projectExtraWorkspace = projectContext != null && runningRun.agentId() != null
+                    && localAuthorization == null && workspaceContexts != null;
+            boolean workspaceAttempted = (projectContext == null && localAuthorization == null && workspaceContexts != null)
+                    || projectExtraWorkspace;
             AgentRuntimeResult workspaceResult = null;
+            com.cmagent.core.domain.WorkspaceContextSnapshot preparedWorkspace = null;
             RuntimeException primaryWorkspaceFailure = null;
             try {
-                var workspace = !workspaceAttempted ? null : workspaceContexts.prepare(principal, runningRun, approvalDecisions != null);
+                var workspace = !workspaceAttempted ? null
+                        : projectExtraWorkspace
+                            ? workspaceContexts.prepareForProject(principal, runningRun, projectContext, approvalDecisions != null)
+                            : workspaceContexts.prepare(principal, runningRun, approvalDecisions != null);
+                preparedWorkspace = workspace;
                 // 将完整运行上下文交给 Runtime；Runtime 内部可能继续发起受治理的工具调用。
                 var skills = projectContext != null && scope == null ? null : approvalDecisions == null
                         ? skillRuntimeService.prepare(principal, runningRun, selection)
@@ -552,8 +560,10 @@ public class RunExecutionService {
                     // 否则Run会提前终结并释放停止句柄，使仍在执行的进程无法通过运行入口停止。
                     if (projectContext != null) runtimeRequest.cancellation().awaitQuiescence();
                 }
-                if (workspace != null && workspaceResult.run().status() == com.cmagent.core.domain.RunStatus.WAITING_APPROVAL)
-                    workspaceContexts.retain(runningRun, workspace);
+                if (workspace != null && workspaceResult.run().status() == com.cmagent.core.domain.RunStatus.WAITING_APPROVAL) {
+                    if (projectExtraWorkspace) workspaceContexts.retainForProject(runningRun, projectContext, workspace);
+                    else workspaceContexts.retain(runningRun, workspace);
+                }
                 if (projectContext != null && workspaceResult.run().status() == com.cmagent.core.domain.RunStatus.WAITING_APPROVAL) {
                     if (projectContext.binding() != null) projectRuns.retain(principal, runningRun, projectContext);
                     else clientProjectRuns.retain(principal, runningRun, projectContext);
@@ -563,8 +573,12 @@ public class RunExecutionService {
                 throw failure;
             } finally {
                 // 在进入最终Run/文件发布短事务之前清理资料状态，清理失败必须阻止成功；ASK正常交付才保留。
-                if (workspaceAttempted && (primaryWorkspaceFailure != null || workspaceResult == null
-                        || workspaceResult.run().status() != com.cmagent.core.domain.RunStatus.WAITING_APPROVAL)) {
+                // 项目运行未配置额外参考资料（preparedWorkspace == null 且未在准备阶段出错）时跳过无谓清理。
+                boolean shouldCleanupWorkspace = workspaceAttempted
+                        && (!projectExtraWorkspace || preparedWorkspace != null || primaryWorkspaceFailure != null)
+                        && (primaryWorkspaceFailure != null || workspaceResult == null
+                        || workspaceResult.run().status() != com.cmagent.core.domain.RunStatus.WAITING_APPROVAL);
+                if (shouldCleanupWorkspace) {
                     try { workspaceContexts.cleanup(principal, runningRun); }
                     catch (RuntimeException cleanup) {
                         if (primaryWorkspaceFailure != null && cleanup != primaryWorkspaceFailure) cleanup.addSuppressed(primaryWorkspaceFailure);

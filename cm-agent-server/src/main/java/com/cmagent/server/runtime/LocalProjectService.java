@@ -29,6 +29,13 @@ public final class LocalProjectService {
     /** 只包元数据和审计，禁止把I/O或原生窗口放入事务。 */ private final TransactionTemplate transactions;
     /** 可信时钟，不读取客户端创建时间。 */ private final Clock clock;
     /** 本实例固定执行节点。 */ private final String nodeId;
+    /** 可选项目外只读参考资料选择编排，由 Spring 生产环境按需装配，不影响旧单测构造器。 */
+    private WorkspaceSelectionService workspaceSelections;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void configureWorkspaceSelections(org.springframework.beans.factory.ObjectProvider<WorkspaceSelectionService> provider) {
+        this.workspaceSelections = provider.getIfAvailable();
+    }
 
     LocalProjectService(LocalProjectRepository projects, LocalProjectRootRepository roots,
             LocalProjectBindingRepository bindings, ConversationRepository conversations, AgentDefinitionRepository agents,
@@ -207,7 +214,7 @@ public final class LocalProjectService {
      * @return 原会话或新会话元数据
      */
     public Conversation createConversation(PrincipalRef principal, UUID projectId, UUID agentId, UUID requestId) {
-        return createAgentConversation(principal, projectId, agentId, requestId, false);
+        return createAgentConversation(principal, projectId, agentId, requestId, false, null);
     }
 
     /**
@@ -220,14 +227,42 @@ public final class LocalProjectService {
      * @return 与原项目原子绑定的新会话
      */
     public Conversation createSelectedAgentConversation(PrincipalRef principal, UUID projectId, UUID agentId, UUID requestId) {
-        return createAgentConversation(principal, projectId, agentId, java.util.Objects.requireNonNull(requestId), true);
+        return createSelectedAgentConversation(principal, projectId, agentId, requestId, null);
+    }
+
+    /**
+     * 创建普通 Chat 的项目会话并可选绑定项目外只读额外参考资料（仅接受 {@code NONE}/{@code SELECTED}/{@code IMPORTED}）。
+     *
+     * <p>必须先完成项目绑定（写入 {@code workspace_protocol=4}），再在同一短事务中保存额外参考资料元数据，
+     * 既保证原项目绑定护栏生效，又确保项目会话与额外参考资料原子落库。</p>
+     *
+     * @param principal 当前认证主体
+     * @param projectId 已登记的服务端项目
+     * @param agentId 初始 Agent
+     * @param requestId 幂等编号
+     * @param workspaceSelection 可选项目外额外参考资料选择，为空或 {@code NONE} 时不附加额外参考资料
+     * @return 与原项目原子绑定的新会话
+     */
+    public Conversation createSelectedAgentConversation(PrincipalRef principal, UUID projectId, UUID agentId,
+            UUID requestId, WorkspaceSelection workspaceSelection) {
+        return createAgentConversation(principal, projectId, agentId, java.util.Objects.requireNonNull(requestId),
+                true, workspaceSelection);
     }
 
     private Conversation createAgentConversation(PrincipalRef principal, UUID projectId, UUID agentId, UUID requestId,
-            boolean selectedAgent) {
+            boolean selectedAgent, WorkspaceSelection workspaceSelection) {
         var scope = access.scope(principal, projectId, "project:read");
         access.authorize(principal, "agent:read", projectId);
         access.authorize(principal, "agent:run", projectId);
+        if (workspaceSelection != null && workspaceSelection.mode() != WorkspaceSelection.Mode.NONE) {
+            if (workspaceSelection.mode() == WorkspaceSelection.Mode.DEFAULT) {
+                throw access.reject(principal, projectId, "PROJECT_WORKSPACE_INVALID", 400,
+                        "项目会话额外参考资料不支持沿用 Agent 默认配置，请选择指定目录、本机导入或不使用");
+            }
+            if (workspaceSelections == null) {
+                throw new IllegalStateException("当前服务未装配工作区选择能力");
+            }
+        }
         if (requestId == null) {
             // 旧管理客户端依赖自动准备工具，必须保留原权限门禁；聊天入口不修改授权。
             access.authorize(principal, "project:manage", projectId);
@@ -257,6 +292,13 @@ public final class LocalProjectService {
                 if (!bindings.insertConversation(new LocalProjectBinding(principal.tenantId(), principal.principalId(),
                         project.id(), agentId, conversation.id(), null, project.rootBindingId(), project.rootIdentity(),
                         project.nodeId(), project.version(), now))) throw new IllegalStateException("项目会话绑定冲突");
+                // 项目绑定落库后再保存项目外参考资料元数据，不改写 conversations.workspace_protocol（保持为 4）。
+                if (workspaceSelection != null && workspaceSelection.mode() != WorkspaceSelection.Mode.NONE) {
+                    var extraBinding = workspaceSelections.newProjectConversation(principal, agentId, conversation.id(), workspaceSelection);
+                    if (extraBinding != null) {
+                        workspaceSelections.saveNewConversation(extraBinding);
+                    }
+                }
                 audit(principal, projectId, "PROJECT_CONVERSATION_CREATE");
                 return conversation;
             });
@@ -266,7 +308,7 @@ public final class LocalProjectService {
             throw access.reject(principal, projectId, "PROJECT_AGENT_NOT_READY", 409, selectedAgent
                     ? "所选 Agent 未启用，请选择已启用的 Agent"
                     : "所选 Agent 未启用或尚未准备项目工具，请选择已配置的 Agent");
-        } catch (LocalProjectAccessException failure) { throw failure; }
+        } catch (LocalProjectAccessException | com.cmagent.core.runtime.WorkspaceContextException | DeferredWorkspaceFailure failure) { throw failure; }
         catch (RuntimeException failure) { throw access.infrastructure(principal, projectId, "PROJECT_CONVERSATION_CREATE", failure); }
     }
 

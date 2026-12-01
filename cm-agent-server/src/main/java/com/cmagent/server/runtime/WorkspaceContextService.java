@@ -81,10 +81,74 @@ public final class WorkspaceContextService {
         long start = System.nanoTime();
         try {
             // 项目只走专用执行入口；持久绑定仍存在而头字段降级也不能按旧目录/DEFAULT重新准备资料。
-            if (selections != null && (selections.protocol(run) == LocalProjectBinding.PROTOCOL || selections.hasLocalProjectSource(run)))
+            if (selections != null && (selections.protocol(run) == LocalProjectBinding.PROTOCOL
+                    || selections.protocol(run) == ClientProjectBinding.PROTOCOL
+                    || selections.hasLocalProjectSource(run) || selections.hasClientProjectSource(run)))
                 throw controlled(run, ApiErrorCode.WORKSPACE_CONTEXT_SNAPSHOT_UNAVAILABLE);
             policy.validate();
-            if(imported(run))return prepareImported(run,resume,start);
+            if(imported(run))return prepareImported(run,resume,start,false);
+            return prepareDirectory(run, resume, start);
+        } catch (Exception failure) { throw failure(run, failure); }
+    }
+
+    /**
+     * 为已核验项目上下文的固定 Agent 项目运行准备或恢复显式绑定的项目外只读参考资料。
+     *
+     * <p>本入口仅接受已由 {@link LocalProjectRunService} 或 {@link ClientProjectRunService} 完成来源与权限核验的
+     * {@link ProjectRuntimeContext}，并二次验证运行协议见证（4/5）未被降级。未显式绑定额外资料或模式为
+     * {@code NONE} 时返回 {@code null}，绝不回退 Agent 的 {@code DEFAULT} 映射。</p>
+     *
+     * @param principal 原认证主体
+     * @param run 已持久化且绑定固定 Agent 的项目运行
+     * @param projectContext 本轮已核验的项目运行上下文，不能为空
+     * @param resume 是否为审批恢复；恢复时缺失原冻结快照必须失败关闭
+     * @return 显式绑定的冻结只读参考快照；项目运行未附加额外参考资料时返回 {@code null}
+     * @throws WorkspaceContextException 协议降级、快照损坏、撤销、超预算或审计/存储失败时抛出
+     */
+    public WorkspaceContextSnapshot prepareForProject(
+            PrincipalRef principal,
+            RunRecord run,
+            ProjectRuntimeContext projectContext,
+            boolean resume
+    ) {
+        requireOwner(principal, run);
+        if (projectContext == null || run.agentId() == null) {
+            throw new IllegalArgumentException("项目额外参考资料仅适用于已核验的固定 Agent 项目运行");
+        }
+        if (selections == null) {
+            return null;
+        }
+        long start = System.nanoTime();
+        try {
+            int expectedProtocol = projectContext.binding() != null
+                    ? LocalProjectBinding.PROTOCOL
+                    : ClientProjectBinding.PROTOCOL;
+            if (selections.protocol(run) != expectedProtocol) {
+                throw controlled(run, ApiErrorCode.WORKSPACE_CONTEXT_SNAPSHOT_UNAVAILABLE);
+            }
+            var fixed = selections.frozen(run);
+            if (fixed == null || fixed.selection().mode() == WorkspaceSelection.Mode.NONE) {
+                // 若无显式绑定却存在残留检查点，视为状态异常并拒绝继续，避免脏状态被误用。
+                if (checkpoints.find(run.tenantId(), user(run), run.id().toString(), KEY).isPresent()
+                        || checkpoints.find(run.tenantId(), user(run), run.id().toString(), GUARD).isPresent()) {
+                    throw controlled(run, ApiErrorCode.WORKSPACE_CONTEXT_SNAPSHOT_UNAVAILABLE);
+                }
+                return null;
+            }
+            if (fixed.selection().mode() == WorkspaceSelection.Mode.DEFAULT) {
+                throw controlled(run, ApiErrorCode.WORKSPACE_CONTEXT_SNAPSHOT_UNAVAILABLE);
+            }
+            policy.validate();
+            if (fixed.selection().mode() == WorkspaceSelection.Mode.IMPORTED) {
+                return prepareImported(run, resume, start, true);
+            }
+            return prepareDirectory(run, resume, start);
+        } catch (Exception failure) {
+            throw failure(run, failure);
+        }
+    }
+
+    private WorkspaceContextSnapshot prepareDirectory(RunRecord run, boolean resume, long start) throws Exception {
             var row = checkpoints.find(run.tenantId(), user(run), run.id().toString(), KEY).orElse(null);
             var guard = checkpoints.find(run.tenantId(), user(run), run.id().toString(), GUARD).orElse(null);
             if(guard!=null && "cm-agent-workspace-guard-v3".equals(guard.stateType()))
@@ -134,14 +198,32 @@ public final class WorkspaceContextService {
             // 严格审计结束后再检查一次Windows权限，避免审计等待期间权限漂移后仍交付快照。
             files.verifyAccess(policy, binding);
             return snapshot;
-        } catch (Exception failure) { throw failure(run, failure); }
     }
 
     /** 每次正常ASK刷新原冻结快照期限，不能重读文件或替换摘要。 */
     public void retain(RunRecord run, WorkspaceContextSnapshot snapshot) {
+        retainInternal(run, snapshot, false);
+    }
+
+    /**
+     * 刷新固定 Agent 项目运行叠加的只读参考快照审批期限。
+     *
+     * @param run 当前项目运行
+     * @param projectContext 已核验的项目运行上下文
+     * @param snapshot 首次冻结的只读参考快照
+     */
+    public void retainForProject(RunRecord run, ProjectRuntimeContext projectContext, WorkspaceContextSnapshot snapshot) {
+        if (snapshot == null) return;
+        if (projectContext == null || run.agentId() == null) {
+            throw new IllegalArgumentException("项目额外参考快照续期需要有效的固定 Agent 项目上下文");
+        }
+        retainInternal(run, snapshot, true);
+    }
+
+    private void retainInternal(RunRecord run, WorkspaceContextSnapshot snapshot, boolean allowProjectProtocol) {
         if (snapshot == null) return;
         try {
-            if(imported(run)){retainImported(run,snapshot);return;}
+            if(imported(run)){retainImported(run,snapshot,allowProjectProtocol);return;}
             var current = binding(run);
             if (current == null || !snapshot.mappingDigest().equals(mappingDigest(current)))
                 throw controlled(run, ApiErrorCode.WORKSPACE_CONTEXT_REVOKED);
@@ -160,17 +242,21 @@ public final class WorkspaceContextService {
         } catch (Exception failure) { throw failure(run, failure); }
     }
 
-    /** 新协议要求Run见证、长期选择和v3守卫三方一致，不能将丢失元数据解释为旧DEFAULT。 */
-    private WorkspaceBinding importedSelection(RunRecord run){
+    /** 新协议要求Run见证、长期选择和v3守卫三方一致，不能将丢失元数据解释为旧DEFAULT；项目叠加路径仅放行已核验的协议4/5。 */
+    private WorkspaceBinding importedSelection(RunRecord run, boolean allowProjectProtocol){
         var fixed=selections==null?null:selections.frozen(run);
-        if(imported==null || selections==null || selections.protocol(run)!=3 || fixed==null
+        int protocol = selections == null ? 0 : selections.protocol(run);
+        boolean validProtocol = allowProjectProtocol
+                ? (protocol == LocalProjectBinding.PROTOCOL || protocol == ClientProjectBinding.PROTOCOL)
+                : protocol == 3;
+        if(imported==null || selections==null || !validProtocol || fixed==null
                 || fixed.selection().mode()!=WorkspaceSelection.Mode.IMPORTED)
             throw controlled(run,ApiErrorCode.WORKSPACE_CONTEXT_SNAPSHOT_UNAVAILABLE);
         return fixed;
     }
 
-    private WorkspaceContextSnapshot prepareImported(RunRecord run,boolean resume,long start) throws Exception {
-        var fixed=importedSelection(run);
+    private WorkspaceContextSnapshot prepareImported(RunRecord run,boolean resume,long start,boolean allowProjectProtocol) throws Exception {
+        var fixed=importedSelection(run, allowProjectProtocol);
         var row=checkpoints.find(run.tenantId(),user(run),run.id().toString(),KEY).orElse(null);
         var guard=checkpoints.find(run.tenantId(),user(run),run.id().toString(),GUARD).orElse(null);
         if((row==null)!=(guard==null) || row==null && resume)throw controlled(run,ApiErrorCode.WORKSPACE_CONTEXT_SNAPSHOT_UNAVAILABLE);
@@ -206,8 +292,8 @@ public final class WorkspaceContextService {
                     || !cipher.decrypt(guard.encryptedPayload()).equals(digest))throw controlled(run,ApiErrorCode.WORKSPACE_CONTEXT_SNAPSHOT_UNAVAILABLE);
         }catch(RuntimeException invalid){throw controlled(run,ApiErrorCode.WORKSPACE_CONTEXT_SNAPSHOT_UNAVAILABLE);}
     }
-    private void retainImported(RunRecord run,WorkspaceContextSnapshot snapshot) throws Exception {
-        var fixed=importedSelection(run);var batch=imported.require(run,fixed);
+    private void retainImported(RunRecord run,WorkspaceContextSnapshot snapshot,boolean allowProjectProtocol) throws Exception {
+        var fixed=importedSelection(run, allowProjectProtocol);var batch=imported.require(run,fixed);
         if(!snapshot.runId().equals(run.id()) || !snapshot.tenantId().equals(run.tenantId()) || !snapshot.agentId().equals(run.agentId())
                 || !snapshot.principalId().equals(run.principalId()) || !snapshot.mappingDigest().equals(batch.manifestDigest()))
             throw controlled(run,ApiErrorCode.WORKSPACE_CONTEXT_SNAPSHOT_UNAVAILABLE);

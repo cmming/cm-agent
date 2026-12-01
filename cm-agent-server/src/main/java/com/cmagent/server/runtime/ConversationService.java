@@ -280,6 +280,61 @@ public class ConversationService {
     }
 
     /**
+     * 在提交 HTTP 或 SSE 响应前预检本轮附带的项目文件相对路径引用。
+     *
+     * <p>此预检让非法路径或非项目会话传参在同步 HTTP 边界即返回结构化 400 与统一 {@code errorId}；
+     * 实际运行时 {@link #sendResolved} 仍会基于已锁定的项目绑定再做一次权威校验。</p>
+     *
+     * @param principal 已认证可信主体
+     * @param agentId 路由 Agent 标识，原生项目入口可为空
+     * @param conversationId 目标会话标识
+     * @param selectedAgent 是否使用跨 Agent 续聊入口
+     * @param localClient 本轮是否选择了配对设备授权
+     * @param referencedPaths 请求体附带的项目相对路径列表
+     * @param errorId 与请求关联的统一错误编号
+     * @return 规范化且去重后的合法相对路径列表
+     */
+    public List<String> verifyReferencedPaths(
+            PrincipalRef principal,
+            UUID agentId,
+            UUID conversationId,
+            boolean selectedAgent,
+            LocalClientRunSelection localClient,
+            List<String> referencedPaths,
+            String errorId
+    ) {
+        if (referencedPaths == null || referencedPaths.isEmpty()) {
+            return List.of();
+        }
+        Conversation conversation = selectedAgent
+                ? getById(principal, conversationId)
+                : get(principal, agentId, conversationId);
+        return ProjectFileReferenceValidator.validate(
+                referencedPaths,
+                isProjectConversationSource(principal, conversation),
+                localClient != null,
+                principal,
+                conversationId,
+                errorId);
+    }
+
+    private boolean isProjectConversationSource(PrincipalRef principal, Conversation conversation) {
+        if (conversation.sourceKind() == com.cmagent.core.domain.ChatSourceKind.LOCAL_PROJECT
+                || conversation.sourceKind() == com.cmagent.core.domain.ChatSourceKind.CLIENT_PROJECT) {
+            return true;
+        }
+        if (conversationRepository.hasLocalProjectSource(principal.tenantId(), conversation.agentId(), conversation.id())
+                || conversationRepository.hasClientProjectSource(principal.tenantId(), conversation.agentId(), conversation.id())) {
+            return true;
+        }
+        if (!conversationRepository.supportsWorkspaceProtocol()) {
+            return false;
+        }
+        int protocol = conversationRepository.workspaceProtocol(principal.tenantId(), conversation.agentId(), conversation.id());
+        return protocol == LocalProjectBinding.PROTOCOL || protocol == ClientProjectBinding.PROTOCOL;
+    }
+
+    /**
      * 按稳定复合游标列出当前主体可见的 Agent 会话。
      */
     public List<Conversation> list(
@@ -522,7 +577,16 @@ public class ConversationService {
     public ConversationRunResult send(
             PrincipalRef principal, UUID agentId, UUID conversationId, String input,
             LocalClientRunSelection localClient, OperationAuthorizationMode projectAuthorizationMode) {
-        return send(principal, agentId, conversationId, input, localClient, projectAuthorizationMode,
+        return send(principal, agentId, conversationId, input, localClient, projectAuthorizationMode, List.of(),
+                ignored -> { }, ignored -> { }, ignored -> { });
+    }
+
+    /** 同步项目入口携带本轮授权方式与可选项目文件相对路径引用。 */
+    public ConversationRunResult send(
+            PrincipalRef principal, UUID agentId, UUID conversationId, String input,
+            LocalClientRunSelection localClient, OperationAuthorizationMode projectAuthorizationMode,
+            List<String> referencedPaths) {
+        return send(principal, agentId, conversationId, input, localClient, projectAuthorizationMode, referencedPaths,
                 ignored -> { }, ignored -> { }, ignored -> { });
     }
 
@@ -537,7 +601,7 @@ public class ConversationService {
             Consumer<AgentTextDelta> deltaConsumer,
             Consumer<AgentProgressEvent> progressConsumer
     ) {
-        return send(principal, agentId, conversationId, input, localClient, null,
+        return send(principal, agentId, conversationId, input, localClient, null, List.of(),
                 startedConsumer, deltaConsumer, progressConsumer);
     }
 
@@ -558,9 +622,40 @@ public class ConversationService {
             Consumer<AgentTextDelta> deltaConsumer,
             Consumer<AgentProgressEvent> progressConsumer
     ) {
-        Conversation conversation = get(principal, agentId, conversationId);
-        return sendResolved(principal, conversation, input, localClient, projectAuthorizationMode,
+        return send(principal, agentId, conversationId, input, localClient, projectAuthorizationMode, List.of(),
                 startedConsumer, deltaConsumer, progressConsumer);
+    }
+
+    /**
+     * 追加消息并可选携带本轮引用的当前项目相对路径定位提示。
+     *
+     * @param principal 已认证可信主体
+     * @param agentId 当前 Agent 标识
+     * @param conversationId 目标会话标识
+     * @param input 本轮用户输入
+     * @param localClient 可选单轮配对设备授权
+     * @param projectAuthorizationMode 可选本轮项目授权方式
+     * @param referencedPaths 可选项目文件相对路径提示，仅项目会话且未选配对设备时允许
+     * @param startedConsumer 事务提交后的启动通知
+     * @param deltaConsumer 脱敏文本增量消费者
+     * @param progressConsumer 脱敏执行进度消费者
+     * @return 持久化的运行结果
+     */
+    public ConversationRunResult send(
+            PrincipalRef principal,
+            UUID agentId,
+            UUID conversationId,
+            String input,
+            LocalClientRunSelection localClient,
+            OperationAuthorizationMode projectAuthorizationMode,
+            List<String> referencedPaths,
+            Consumer<ConversationRunStarted> startedConsumer,
+            Consumer<AgentTextDelta> deltaConsumer,
+            Consumer<AgentProgressEvent> progressConsumer
+    ) {
+        Conversation conversation = get(principal, agentId, conversationId);
+        return sendResolved(principal, conversation, conversation.agentId(), false, input, localClient,
+                projectAuthorizationMode, referencedPaths, startedConsumer, deltaConsumer, progressConsumer);
     }
 
     /**
@@ -577,7 +672,28 @@ public class ConversationService {
     public ConversationRunResult sendProject(PrincipalRef principal, Conversation source, String input,
             OperationAuthorizationMode mode, Consumer<ConversationRunStarted> startedConsumer,
             Consumer<AgentTextDelta> deltaConsumer, Consumer<AgentProgressEvent> progressConsumer) {
-        return sendResolved(principal, requireProjectConversation(principal, source), input, null, mode,
+        return sendProject(principal, source, input, mode, List.of(), startedConsumer, deltaConsumer, progressConsumer);
+    }
+
+    /**
+     * 使用项目入口核验后的来源启动原生项目会话并可选附带项目文件相对路径提示。
+     *
+     * @param principal 可信认证主体
+     * @param source 项目入口解析的项目会话
+     * @param input 当前输入
+     * @param mode 本轮授权方式
+     * @param referencedPaths 可选项目相对路径定位提示
+     * @param startedConsumer 启动事件消费者
+     * @param deltaConsumer 输出增量消费者
+     * @param progressConsumer 安全执行进度消费者
+     * @return 持久化的运行结果
+     */
+    public ConversationRunResult sendProject(PrincipalRef principal, Conversation source, String input,
+            OperationAuthorizationMode mode, List<String> referencedPaths,
+            Consumer<ConversationRunStarted> startedConsumer,
+            Consumer<AgentTextDelta> deltaConsumer, Consumer<AgentProgressEvent> progressConsumer) {
+        var verified = requireProjectConversation(principal, source);
+        return sendResolved(principal, verified, verified.agentId(), false, input, null, mode, referencedPaths,
                 startedConsumer, deltaConsumer, progressConsumer);
     }
 
@@ -599,9 +715,32 @@ public class ConversationService {
             String input, LocalClientRunSelection localClient, OperationAuthorizationMode projectAuthorizationMode,
             Consumer<ConversationRunStarted> startedConsumer, Consumer<AgentTextDelta> deltaConsumer,
             Consumer<AgentProgressEvent> progressConsumer) {
+        return sendWithSelectedAgent(principal, selectedAgentId, conversationId, input, localClient,
+                projectAuthorizationMode, List.of(), startedConsumer, deltaConsumer, progressConsumer);
+    }
+
+    /**
+     * 在已有会话按本轮所选 Agent 运行并可选附带项目文件相对路径定位提示。
+     *
+     * @param principal 当前认证主体
+     * @param selectedAgentId 本轮 Agent，必须属于认证租户
+     * @param conversationId 原会话编号
+     * @param input 本轮用户输入
+     * @param localClient 可选的本轮客户端授权
+     * @param projectAuthorizationMode 固定项目目录上的本轮审批方式
+     * @param referencedPaths 可选项目文件相对路径定位提示
+     * @param startedConsumer 事务提交后的启动通知
+     * @param deltaConsumer 脱敏文本增量消费者
+     * @param progressConsumer 脱敏进度消费者
+     * @return 原会话中的持久化运行结果
+     */
+    public ConversationRunResult sendWithSelectedAgent(PrincipalRef principal, UUID selectedAgentId, UUID conversationId,
+            String input, LocalClientRunSelection localClient, OperationAuthorizationMode projectAuthorizationMode,
+            List<String> referencedPaths, Consumer<ConversationRunStarted> startedConsumer,
+            Consumer<AgentTextDelta> deltaConsumer, Consumer<AgentProgressEvent> progressConsumer) {
         var source = verifySelectedAgent(principal, selectedAgentId, conversationId);
         return sendResolved(principal, source, selectedAgentId, true, input, localClient, projectAuthorizationMode,
-                startedConsumer, deltaConsumer, progressConsumer);
+                referencedPaths, startedConsumer, deltaConsumer, progressConsumer);
     }
 
     /** 项目归属来自持久化数据，按 tenant、owner、项目类别和 ID 重新核验会话。 */
@@ -680,16 +819,9 @@ public class ConversationService {
         return cancelResolved(principal, source.id(), runId, () -> runProject(principal, source, runId));
     }
 
-    private ConversationRunResult sendResolved(PrincipalRef principal, Conversation conversation, String input,
-            LocalClientRunSelection localClient, OperationAuthorizationMode projectAuthorizationMode,
-            Consumer<ConversationRunStarted> startedConsumer, Consumer<AgentTextDelta> deltaConsumer,
-            Consumer<AgentProgressEvent> progressConsumer) {
-        return sendResolved(principal, conversation, conversation.agentId(), false, input, localClient, projectAuthorizationMode,
-                startedConsumer, deltaConsumer, progressConsumer);
-    }
-
     private ConversationRunResult sendResolved(PrincipalRef principal, Conversation conversation, UUID agentId, boolean selectedAgent, String input,
             LocalClientRunSelection localClient, OperationAuthorizationMode projectAuthorizationMode,
+            List<String> referencedPaths,
             Consumer<ConversationRunStarted> startedConsumer, Consumer<AgentTextDelta> deltaConsumer,
             Consumer<AgentProgressEvent> progressConsumer) {
         UUID conversationId = conversation.id();
@@ -729,6 +861,10 @@ public class ConversationService {
         if (projectAuthorizationMode != null && (project == null && clientProject == null || localClient != null)) {
             throw new IllegalArgumentException("只有选择项目执行时才能设置项目授权方式");
         }
+        // 在服务端基于已核验的真实项目绑定再做一次权威路径校验，防止任何直接服务调用绕过入口限制。
+        List<String> safeReferencedPaths = ProjectFileReferenceValidator.validate(
+                referencedPaths, project != null || clientProject != null, localClient != null,
+                principal, conversationId, runId.toString());
         java.util.concurrent.atomic.AtomicReference<com.cmagent.core.security.OperationAuthorizationSnapshot>
                 localGrant = new java.util.concurrent.atomic.AtomicReference<>();
         StartedState started = executionService.controls().withConversation(conversationId, () -> inTransaction(() -> {
@@ -745,15 +881,21 @@ public class ConversationService {
                 throw new RunControlException(com.cmagent.api.ApiErrorCode.RUN_CONTROL_CONFLICT,
                         "当前会话仍有未结束运行，请先停止或核对运行状态");
             }
-            var workspace = localClient != null || project != null || clientProject != null
-                    || workspaceSelections == null
-                    ? null : workspaceSelections.forConversation(principal, conversation, agentId, runId);
+            // 项目会话仅在未启用配对设备模式时解析显式项目外额外参考资料，未显式配置时返回 null，绝不隐式继承 Agent 默认映射。
+            var workspace = localClient != null || workspaceSelections == null ? null
+                    : (project != null || clientProject != null)
+                        ? workspaceSelections.forProjectConversation(principal, conversation, agentId, runId)
+                        : workspaceSelections.forConversation(principal, conversation, agentId, runId);
+            // 项目运行必须严格保留项目协议见证（4/5），即使叠加 IMPORTED 额外参考资料也绝不能把 runs.workspace_protocol 写为 3。
             RunRecord run = agentId == null ? runPersistenceService.startProject(principal, conversation, safeInput, runId)
-                    : workspace!=null && workspace.selection().mode()==com.cmagent.core.domain.WorkspaceSelection.Mode.IMPORTED
-                    ? runPersistenceService.start(principal,agentId,safeInput,runId,com.cmagent.core.domain.RunKind.NORMAL,3)
                     : clientProject != null
                     ? runPersistenceService.start(principal,agentId,safeInput,runId,
                             com.cmagent.core.domain.RunKind.NORMAL,ClientProjectBinding.PROTOCOL)
+                    : project != null
+                    ? runPersistenceService.start(principal,agentId,safeInput,runId,
+                            com.cmagent.core.domain.RunKind.NORMAL,LocalProjectBinding.PROTOCOL)
+                    : workspace!=null && workspace.selection().mode()==com.cmagent.core.domain.WorkspaceSelection.Mode.IMPORTED
+                    ? runPersistenceService.start(principal,agentId,safeInput,runId,com.cmagent.core.domain.RunKind.NORMAL,3)
                     : runPersistenceService.start(principal,agentId,safeInput,runId);
             try {
             if (selectedAgent) runRepository.fixConversationExecutionScope(principal.tenantId(), runId, localClient == null
@@ -815,7 +957,7 @@ public class ConversationService {
         // 持久化和审批展示必须保留脱敏结果；本机工具需要完整 URL 等当前参数，只有显式选择设备时才把
         // 本轮原始输入交给模型。历史消息仍来自已脱敏存储，不重新暴露旧会话中的敏感内容。
         String modelInput = modelInputFor(input, safeInput, localClient != null);
-        String runtimeInput = promptComposer.compose(history, modelInput, failedRunIds, stoppedRunIds);
+        String runtimeInput = promptComposer.compose(history, modelInput, failedRunIds, stoppedRunIds, safeReferencedPaths);
         java.util.concurrent.atomic.AtomicReference<ConversationMessage> assistant = new java.util.concurrent.atomic.AtomicReference<>();
         AgentRuntimeResult runtimeResult = executionService.runPreparedAndFinalize(
                 principal, agentId, started.run(), runtimeInput, conversationId, projectAuthorizationMode, null,

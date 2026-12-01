@@ -30,6 +30,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Size;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.dao.DataAccessException;
@@ -113,17 +114,22 @@ public class ConversationController {
         PrincipalRef principal = principal(authentication);
         authorize(principal, "agent:run", "AGENT", agentId.toString());
         if (request != null && request.projectId() != null) {
-            if (request.requestId() == null || request.workspaceSelection() != null) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "创建项目会话需要请求编号，资料范围来自绑定目录");
+            if (request.requestId() == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "创建项目会话需要请求编号");
+            }
+            if (request.workspaceSelection() != null
+                    && request.workspaceSelection().mode() == com.cmagent.core.domain.WorkspaceSelection.Mode.DEFAULT) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "项目会话额外参考资料不支持沿用 Agent 默认配置，请选择指定目录、本机导入或不使用");
             }
             return localProjectController.getObject().createSelectedAgentChat(authentication, servletRequest,
-                    request.projectId(), agentId, request.requestId());
+                    request.projectId(), agentId, request.requestId(), request.workspaceSelection());
         }
         return conversationService.create(principal, agentId, request == null ? null : request.workspaceSelection());
     }
 
     /**
-     * @param workspaceSelection 可选独立会话资料选择，省略沿用旧 Agent 映射
+     * @param workspaceSelection 可选参考资料选择；普通会话省略时沿用 Agent 映射，项目会话仅接受 {@code NONE}/{@code SELECTED}/{@code IMPORTED}
      * @param projectId 可选已登记本机项目，目录由服务端读取
      * @param requestId 创建项目会话的幂等编号
      */
@@ -194,20 +200,44 @@ public class ConversationController {
             @PathVariable("agentId") UUID agentId,
             @PathVariable("conversationId") UUID conversationId,
             @Valid @RequestBody SendMessageRequest request,
-            Authentication authentication
+            Authentication authentication,
+            HttpServletRequest servletRequest
     ) {
         PrincipalRef principal = principal(authentication);
         authorize(principal, "agent:run", "CONVERSATION", conversationId.toString());
+        String errorId = servletRequest == null ? UUID.randomUUID().toString() : RequestCorrelationFilter.errorIdOf(servletRequest);
         if (request.useSelectedAgent()) {
             verifySelectedAgentRequest(principal, agentId, conversationId, request);
+            if (request.referencedPaths().isEmpty()) {
+                return conversationService.sendWithSelectedAgent(principal, agentId, conversationId, request.input(),
+                        request.localClient(), request.projectAuthorizationMode(), ignored -> {}, ignored -> {}, ignored -> {});
+            }
+            List<String> references = conversationService.verifyReferencedPaths(
+                    principal, agentId, conversationId, true, request.localClient(), request.referencedPaths(), errorId);
             return conversationService.sendWithSelectedAgent(principal, agentId, conversationId, request.input(),
-                    request.localClient(), request.projectAuthorizationMode(), ignored -> {}, ignored -> {}, ignored -> {});
+                    request.localClient(), request.projectAuthorizationMode(), references, ignored -> {}, ignored -> {}, ignored -> {});
         }
         if (request.projectId() != null) {
             conversationService.verifyProjectRequest(principal, agentId, conversationId, request.projectId());
         }
+        if (request.referencedPaths().isEmpty()) {
+            return conversationService.send(principal, agentId, conversationId, request.input(),
+                    request.localClient(), request.projectAuthorizationMode());
+        }
+        List<String> references = conversationService.verifyReferencedPaths(
+                principal, agentId, conversationId, false, request.localClient(), request.referencedPaths(), errorId);
         return conversationService.send(principal, agentId, conversationId, request.input(),
-                request.localClient(), request.projectAuthorizationMode());
+                request.localClient(), request.projectAuthorizationMode(), references);
+    }
+
+    /** 保留给同包项目入口与既有单测的四参同步发送方法。 */
+    public ConversationRunResult send(
+            UUID agentId,
+            UUID conversationId,
+            SendMessageRequest request,
+            Authentication authentication
+    ) {
+        return send(agentId, conversationId, request, authentication, null);
     }
 
     /**
@@ -289,8 +319,15 @@ public class ConversationController {
         var principal = principal(authentication);
         controlDiagnostic(servletRequest, principal, null, source.id(), null);
         authorizeProjectSend(principal, source, request);
+        if (request.referencedPaths().isEmpty()) {
+            return conversationService.sendProject(principal, source, request.input(), request.projectAuthorizationMode(),
+                    ignored -> {}, ignored -> {}, ignored -> {});
+        }
+        String errorId = RequestCorrelationFilter.errorIdOf(servletRequest);
+        List<String> references = com.cmagent.server.runtime.ProjectFileReferenceValidator.validate(
+                request.referencedPaths(), true, false, principal, source.id(), errorId);
         return conversationService.sendProject(principal, source, request.input(), request.projectAuthorizationMode(),
-                ignored -> {}, ignored -> {}, ignored -> {});
+                references, ignored -> {}, ignored -> {}, ignored -> {});
     }
 
     SseEmitter stream(Conversation source, SendMessageRequest request, Authentication authentication,
@@ -299,9 +336,11 @@ public class ConversationController {
         authorizeProjectSend(principal, source, request);
         controlDiagnostic(servletRequest, principal, null, source.id(), null);
         String errorId = RequestCorrelationFilter.errorIdOf(servletRequest);
+        List<String> references = com.cmagent.server.runtime.ProjectFileReferenceValidator.validate(
+                request.referencedPaths(), true, false, principal, source.id(), errorId);
         var emitter = new SseEmitter(0L);
         streamExecutor.execute(() -> executeStream(emitter, principal, null, source.id(), request.input(),
-                null, request.projectAuthorizationMode(), errorId, source, false));
+                null, request.projectAuthorizationMode(), references, errorId, source, false));
         return emitter;
     }
 
@@ -397,17 +436,27 @@ public class ConversationController {
         authorize(principal, "agent:run", "CONVERSATION", conversationId.toString());
         String errorId = RequestCorrelationFilter.errorIdOf(servletRequest);
         if (request.projectId() != null) controlDiagnostic(servletRequest, principal, agentId, conversationId, null);
-        // SSE工作线程不会继承原始Servlet连接上下文，本机项目必须在提交响应前检查真实来源。
+        // SSE工作线程不会继承原始Servlet连接上下文，本机项目与文件引用均必须在提交响应前完成检查。
+        List<String> references = List.of();
         if (request.useSelectedAgent()) {
             controlDiagnostic(servletRequest, principal, agentId, conversationId, null);
             verifySelectedAgentRequest(principal, agentId, conversationId, request);
+            if (!request.referencedPaths().isEmpty()) {
+                references = conversationService.verifyReferencedPaths(
+                        principal, agentId, conversationId, true, request.localClient(), request.referencedPaths(), errorId);
+            }
         } else {
             conversationService.verifyProjectRequest(principal, agentId, conversationId, request.projectId());
+            if (!request.referencedPaths().isEmpty()) {
+                references = conversationService.verifyReferencedPaths(
+                        principal, agentId, conversationId, false, request.localClient(), request.referencedPaths(), errorId);
+            }
         }
+        List<String> finalReferences = references;
         SseEmitter emitter = new SseEmitter(0L);
         streamExecutor.execute(() -> executeStream(
                 emitter, principal, agentId, conversationId, request.input(), request.localClient(),
-                request.projectAuthorizationMode(), errorId, null, request.useSelectedAgent()));
+                request.projectAuthorizationMode(), finalReferences, errorId, null, request.useSelectedAgent()));
         return emitter;
     }
 
@@ -431,6 +480,7 @@ public class ConversationController {
             String input,
             com.cmagent.server.runtime.LocalClientRunSelection localClient,
             com.cmagent.core.security.OperationAuthorizationMode projectAuthorizationMode,
+            List<String> referencedPaths,
             String errorId,
             Conversation project,
             boolean selectedAgent
@@ -441,13 +491,24 @@ public class ConversationController {
         java.util.function.Consumer<AgentTextDelta> delta = event -> sendDelta(emitter, replyId, event);
         java.util.function.Consumer<AgentProgressEvent> progress = event -> send(emitter, "progress", event);
         try {
+            boolean hasReferences = referencedPaths != null && !referencedPaths.isEmpty();
             ConversationRunResult result = selectedAgent
-                    ? conversationService.sendWithSelectedAgent(principal, agentId, conversationId, input, localClient, projectAuthorizationMode,
-                            started, delta, progress)
+                    ? (hasReferences
+                        ? conversationService.sendWithSelectedAgent(principal, agentId, conversationId, input, localClient,
+                                projectAuthorizationMode, referencedPaths, started, delta, progress)
+                        : conversationService.sendWithSelectedAgent(principal, agentId, conversationId, input, localClient,
+                                projectAuthorizationMode, started, delta, progress))
                     : project == null
-                    ? conversationService.send(principal, agentId, conversationId, input, localClient,
-                            projectAuthorizationMode, started, delta, progress)
-                    : conversationService.sendProject(principal, project, input, projectAuthorizationMode, started, delta, progress);
+                    ? (hasReferences
+                        ? conversationService.send(principal, agentId, conversationId, input, localClient,
+                                projectAuthorizationMode, referencedPaths, started, delta, progress)
+                        : conversationService.send(principal, agentId, conversationId, input, localClient,
+                                projectAuthorizationMode, started, delta, progress))
+                    : (hasReferences
+                        ? conversationService.sendProject(principal, project, input, projectAuthorizationMode,
+                                referencedPaths, started, delta, progress)
+                        : conversationService.sendProject(principal, project, input, projectAuthorizationMode,
+                                started, delta, progress));
             if (result.run().status() == RunStatus.WAITING_APPROVAL) {
                 var pending = selectedAgent
                         ? approvalService.listPendingForConversationRun(principal, conversationId,
@@ -821,12 +882,19 @@ public class ConversationController {
      * @param projectAuthorizationMode 本轮项目操作模式，缺省时同机项目采用高风险询问
      * @param projectId 可选的同机项目一致性检查，不能改变会话绑定
      * @param useSelectedAgent 显式使用路径 Agent 开始下一轮，原会话归属由服务端独立校验
+     * @param referencedPaths 可选的项目内相对文件路径提示，最多 8 项；仅项目会话（未启用配对设备）允许，服务端不预读内容也不授予额外权限
      */
     public record SendMessageRequest(@NotBlank String input,
                                      com.cmagent.server.runtime.LocalClientRunSelection localClient,
                                      com.cmagent.core.security.OperationAuthorizationMode projectAuthorizationMode,
                                      UUID projectId,
-                                     boolean useSelectedAgent) {
+                                     boolean useSelectedAgent,
+                                     @Size(max = com.cmagent.server.runtime.ProjectFileReferenceValidator.MAX_REFERENCED_PATHS)
+                                     List<String> referencedPaths) {
+        public SendMessageRequest {
+            referencedPaths = referencedPaths == null ? List.of() : List.copyOf(referencedPaths);
+        }
+
         /** 保留旧 input-only 请求，未携带设备选择即没有本机客户端能力。 */
         public SendMessageRequest(String input) { this(input, null, null); }
 
@@ -845,6 +913,13 @@ public class ConversationController {
         public SendMessageRequest(String input, com.cmagent.server.runtime.LocalClientRunSelection localClient,
                 com.cmagent.core.security.OperationAuthorizationMode projectAuthorizationMode, UUID projectId) {
             this(input, localClient, projectAuthorizationMode, projectId, false);
+        }
+
+        /** 保留未携带项目文件相对路径引用的五参调用方式。 */
+        public SendMessageRequest(String input, com.cmagent.server.runtime.LocalClientRunSelection localClient,
+                com.cmagent.core.security.OperationAuthorizationMode projectAuthorizationMode, UUID projectId,
+                boolean useSelectedAgent) {
+            this(input, localClient, projectAuthorizationMode, projectId, useSelectedAgent, List.of());
         }
     }
 

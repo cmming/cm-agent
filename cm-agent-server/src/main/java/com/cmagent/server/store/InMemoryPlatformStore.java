@@ -61,8 +61,11 @@ public class InMemoryPlatformStore implements AuditEventRepository, RunRepositor
         return findByTenantAndId(tenantId, runId).map(run -> conversationScopes.get(run.id()));
     }
     @Override public synchronized RunRecord saveWithWorkspaceProtocol(UUID tenant,RunRecord run,int protocol){
-        if(protocol!=0 && protocol!=3)throw new IllegalArgumentException("工作区运行协议不合法");
-        var saved=save(tenant,run);if(protocol==3)workspaceProtocols.put(run.id(),3);return saved;
+        if(protocol!=0 && protocol!=3
+                && protocol!=com.cmagent.core.domain.LocalProjectBinding.PROTOCOL
+                && protocol!=com.cmagent.core.domain.ClientProjectBinding.PROTOCOL)
+            throw new IllegalArgumentException("工作区运行协议不合法");
+        var saved=save(tenant,run);if(protocol!=0)workspaceProtocols.put(run.id(),protocol);return saved;
     }
     @Override public synchronized int workspaceProtocol(UUID tenant,UUID agent,UUID run){
         findByTenantAndAgentAndId(tenant,agent,run).orElseThrow(()->new java.util.NoSuchElementException("运行不存在"));
@@ -71,10 +74,15 @@ public class InMemoryPlatformStore implements AuditEventRepository, RunRepositor
     @Override public synchronized boolean visibleConversationFromWorkspace(com.cmagent.core.domain.Conversation conversation,String principal){
         if(workspaceConversations==null)throw new UnsupportedOperationException("当前内存仓储未装配导入会话来源见证");
         // 换 Agent 后，受限导入的证明仍依赖该 Run 属于原会话，而不是两个 Agent 相同。
-        return runs.values().stream().filter(r->r.tenantId().equals(conversation.tenantId())
-                        && workspaceProtocol(r.tenantId(),r.agentId(),r.id())==3)
+        return runs.values().stream().filter(r->r.tenantId().equals(conversation.tenantId()))
+                .filter(r->{
+                    int protocol=workspaceProtocol(r.tenantId(),r.agentId(),r.id());
+                    return protocol==3 || protocol==com.cmagent.core.domain.LocalProjectBinding.PROTOCOL
+                            || protocol==com.cmagent.core.domain.ClientProjectBinding.PROTOCOL;
+                })
                 .filter(r->workspaceConversations.findByRun(r.tenantId(),r.id()).map(c->c.id().equals(conversation.id())).orElse(false))
-                .allMatch(r->principal.equals(r.principalId()) && principal.equals(conversation.createdBy()));
+                .allMatch(r->workspaceProtocol(r.tenantId(),r.agentId(),r.id())==3
+                        && principal.equals(r.principalId()) && principal.equals(conversation.createdBy()));
     }
     /** 可信来源元数据，与会话仓储一起在分页截断前执行owner过滤。 */
     private final com.cmagent.core.repository.WorkspaceSelectionRepository workspaceSelections;
@@ -98,7 +106,11 @@ public class InMemoryPlatformStore implements AuditEventRepository, RunRepositor
         if (workspaceSelections == null) throw new UnsupportedOperationException("当前内存仓储未装配导入可见分页");
         RunQueryFilter effective = filter == null ? RunQueryFilter.EMPTY : filter;
         return runs.values().stream().filter(r -> tenantId.equals(r.tenantId()) && agentId.equals(r.agentId()) && r.kind() == com.cmagent.core.domain.RunKind.NORMAL)
-                .filter(r -> workspaceProtocol(r.tenantId(), r.agentId(), r.id()) != 3 || principalId.equals(r.principalId()))
+                .filter(r -> {
+                    int protocol = workspaceProtocol(r.tenantId(), r.agentId(), r.id());
+                    // 与 JDBC 保持一致：项目运行（4/5）绝不进入普通可见运行列表。
+                    return protocol == 0 || (protocol == 3 && principalId.equals(r.principalId()));
+                })
                 .filter(r -> {
                     var conversation = workspaceConversations.findByRun(tenantId, r.id()).orElse(null);
                     return workspaceSelections.visibleRun(r, conversation, principalId)

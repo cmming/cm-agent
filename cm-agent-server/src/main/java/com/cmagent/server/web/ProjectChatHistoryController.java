@@ -55,7 +55,9 @@ public final class ProjectChatHistoryController {
         var source = source(kind, projectId, conversationId, authentication, request);
         return source.agentId() == null
                 ? conversations.send(source, body, authentication, request)
-                : conversations.send(source.agentId(), conversationId, bound(kind, body, projectId), authentication);
+                : body.referencedPaths().isEmpty()
+                    ? conversations.send(source.agentId(), conversationId, bound(kind, body, projectId), authentication)
+                    : conversations.send(source.agentId(), conversationId, bound(kind, body, projectId), authentication, request);
     }
 
     @PostMapping(value = "/messages/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -72,7 +74,7 @@ public final class ProjectChatHistoryController {
         // 旧会话服务仅将 projectId 解释为同机来源；设备来源已在入口按持久化绑定核验。
         UUID localProjectId = "projects".equals(kind) ? projectId : null;
         return new ConversationController.SendMessageRequest(body.input(), body.localClient(),
-                body.projectAuthorizationMode(), localProjectId);
+                body.projectAuthorizationMode(), localProjectId, false, body.referencedPaths());
     }
 
     @GetMapping("/active-run")

@@ -26,7 +26,7 @@ import java.util.UUID;
  * @param skillDependencies 按技能标识分组的固定依赖解析
  * @param cancellation 本运行独享的停止信号，由可信服务端创建，不接受客户端覆盖
  * @param workspaceContext 可选的可信只读参考快照；旧调用默认不携带，不授予文件或工具权限
- * @param projectContext 可选的可信项目Run及受保护工具标识；与旧参考快照互斥
+ * @param projectContext 可选的可信项目Run及受保护工具标识；带固定 Agent 的项目运行允许叠加显式只读参考快照，无 Agent 原生运行仍禁止携带参考快照
  * @param localClientAuthorization 可选的本轮设备授权；旧调用默认没有本机客户端能力
  * @param projectModelDisclosure 本机项目模型发送边界，仅由运行宿主注入到当前项目 Run
  * @param executionProfile 运行宿主固定的模型及推理参数；旧 Agent 调用自动派生
@@ -176,7 +176,9 @@ public record AgentRunRequest(
         }
         if (projectContext != null) {
             ProjectBinding fixed = projectContext.sourceBinding();
-            if (workspaceContext != null || !tenantId.equals(fixed.tenantId()) || !runId.equals(fixed.runId())
+            // 带固定 Agent 的项目运行允许叠加显式绑定的只读参考快照（不授予额外工具权限，仍由 workspaceContext 自身校验租户/主体/Agent/Run 一致性）；
+            // 无 Agent 原生项目运行因前文已校验 workspaceContext != null 时必须 agent != null，自然继续保持互斥。
+            if (!tenantId.equals(fixed.tenantId()) || !runId.equals(fixed.runId())
                     || !Objects.equals(agent == null ? null : agent.id(), fixed.agentId()) || !Objects.equals(conversationId, fixed.conversationId())
                     || !principal.principalId().equals(fixed.ownerId())
                     || !tools.stream().map(ToolDefinition::id).collect(java.util.stream.Collectors.toSet())

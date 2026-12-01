@@ -32,12 +32,16 @@ public class InMemoryConversationStore implements ConversationRepository, Conver
         findByTenantAndAgentAndId(tenantId, agentId, conversationId).orElseThrow(() -> new NoSuchElementException("会话不存在"));
         Integer protocol = workspaceProtocols.get(conversationId);
         if (protocol == null) throw new IllegalStateException("会话来源见证缺失");
-        if (protocol != 0 && protocol != 3) throw new IllegalStateException("会话来源见证不合法");
+        if (protocol != 0 && protocol != 3
+                && protocol != com.cmagent.core.domain.LocalProjectBinding.PROTOCOL
+                && protocol != com.cmagent.core.domain.ClientProjectBinding.PROTOCOL) {
+            throw new IllegalStateException("会话来源见证不合法");
+        }
         return protocol;
     }
-    /** 宿主已持空会话控制锁并完成版本校验，只改来源头，不碰消息、标题或更新时间。 */
+    /** 宿主已持空会话控制锁并完成版本校验，只改普通会话来源头（0/3），不改项目会话协议，也不碰消息、标题或更新时间。 */
     @Override public synchronized void updateWorkspaceProtocol(UUID tenantId, UUID agentId, UUID conversationId, int protocol) {
-        requireProtocol(protocol);
+        if (protocol != 0 && protocol != 3) throw new IllegalArgumentException("普通会话工作区协议不合法");
         workspaceProtocol(tenantId, agentId, conversationId);
         workspaceProtocols.put(conversationId, protocol);
     }
@@ -117,7 +121,11 @@ public class InMemoryConversationStore implements ConversationRepository, Conver
             visibleHeads = conversations.values().stream()
                     .filter(c -> !deletedConversations.contains(c.id()) && tenantId.equals(c.tenantId())
                             && c.agentId() != null && (agentId == null || agentId.equals(c.agentId())))
-                    .filter(c -> workspaceProtocol(tenantId, c.agentId(), c.id()) == 0 || principalId.equals(c.createdBy())).toList();
+                    .filter(c -> {
+                        int protocol = workspaceProtocol(tenantId, c.agentId(), c.id());
+                        // 与 JDBC 保持一致：项目来源（4/5）绝不进入普通可见列表。
+                        return protocol == 0 || (protocol == 3 && principalId.equals(c.createdBy()));
+                    }).toList();
         }
         var sourceRuns = workspaceRuns.get();
         return visibleHeads.stream()
@@ -322,7 +330,11 @@ public class InMemoryConversationStore implements ConversationRepository, Conver
     }
 
     private static void requireProtocol(int protocol) {
-        if (protocol != 0 && protocol != 3) throw new IllegalArgumentException("会话工作区协议不合法");
+        if (protocol != 0 && protocol != 3
+                && protocol != com.cmagent.core.domain.LocalProjectBinding.PROTOCOL
+                && protocol != com.cmagent.core.domain.ClientProjectBinding.PROTOCOL) {
+            throw new IllegalArgumentException("会话工作区协议不合法");
+        }
     }
 
     private static boolean isBefore(Conversation item, ConversationPageRequest request) {

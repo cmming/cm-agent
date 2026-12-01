@@ -30,6 +30,10 @@ public final class WorkspaceSelectionService {
     boolean hasLocalProjectSource(RunRecord run) {
         return runs != null && runs.hasLocalProjectSource(run.tenantId(), run.agentId(), run.id());
     }
+    /** 设备项目持久来源不随头字段降级而消失；仅内部执行分流使用，不授予文件或历史访问权。 */
+    boolean hasClientProjectSource(RunRecord run) {
+        return runs != null && runs.hasClientProjectSource(run.tenantId(), run.agentId(), run.id());
+    }
     /** @return 长期固定元数据，不补写或按当前映射推断 */
     WorkspaceBinding frozen(RunRecord run){return rows.run(run.tenantId(),run.agentId(),run.id()).orElse(null);}
     /** 管理员配置的唯一目录来源。 */ private final WorkspaceContextProperties policy;
@@ -77,6 +81,29 @@ public final class WorkspaceSelectionService {
                 "mode="+binding.selection().mode()+" workspaceId="+binding.selection().workspaceId());
         return binding;
     }
+
+    /**
+     * 为新创建的固定 Agent 项目会话校验并生成项目外额外参考资料绑定。
+     *
+     * <p>项目会话默认不继承 Agent 的旧 {@code DEFAULT} 工作区映射，因此仅接受 {@code SELECTED}、
+     * {@code IMPORTED} 或 {@code NONE}；传入 {@code DEFAULT} 时明确拒绝。</p>
+     *
+     * @param principal 已认证可信主体
+     * @param agentId 新项目会话归属的 Agent 标识
+     * @param id 新项目会话标识
+     * @param selection 显式选择的项目外参考资料模式
+     * @return 校验通过且已完成严格审计的持久化绑定对象；当选择为空或 {@code NONE} 时返回 {@code null}
+     */
+    public WorkspaceBinding newProjectConversation(PrincipalRef principal, UUID agentId, UUID id, WorkspaceSelection selection) {
+        if (selection == null || selection.mode() == WorkspaceSelection.Mode.NONE) {
+            return null;
+        }
+        if (selection.mode() == WorkspaceSelection.Mode.DEFAULT) {
+            throw failure(principal, id, ApiErrorCode.WORKSPACE_SELECTION_INVALID,
+                    "项目会话额外参考资料不支持沿用 Agent 默认配置，请选择指定目录、本机导入或不使用", null);
+        }
+        return newConversation(principal, agentId, id, selection);
+    }
     /** 仅在会话创建成功后保存已验证绑定；调用方在 JDBC 短事务内执行。 */
     public void saveNewConversation(WorkspaceBinding binding) {
         if (!rows.saveConversation(binding,0)) throw new IllegalStateException("新会话工作区绑定冲突");
@@ -96,7 +123,16 @@ public final class WorkspaceSelectionService {
      * @return 保存后的安全视图
      */
     public View update(PrincipalRef principal, Conversation conversation, WorkspaceSelection selection, long expectedVersion) {
+        if (conversation.agentId() == null) {
+            throw failure(principal, conversation.id(), ApiErrorCode.WORKSPACE_SELECTION_INVALID,
+                    "当前原生项目会话未绑定固定 Agent，请新建项目会话后再选择额外参考资料", null);
+        }
         var locked = conversations.lock(principal.tenantId(),conversation.agentId(),conversation.id()).orElseThrow();
+        boolean projectConversation = isProjectConversation(principal.tenantId(), locked.agentId(), locked.id());
+        if (projectConversation && selection.mode() == WorkspaceSelection.Mode.DEFAULT) {
+            throw failure(principal, locked.id(), ApiErrorCode.WORKSPACE_SELECTION_INVALID,
+                    "项目会话额外参考资料不支持沿用 Agent 默认配置，请选择指定目录、本机导入或不使用", null);
+        }
         if (!locked.createdBy().equals(principal.principalId()))
             throw failure(principal,conversation.id(),ApiErrorCode.FORBIDDEN,"仅会话创建者可以选择目录",null);
         if (!empty(locked)) throw failure(principal,conversation.id(),ApiErrorCode.WORKSPACE_SELECTION_CONFLICT,
@@ -109,7 +145,8 @@ public final class WorkspaceSelectionService {
                 "mode="+binding.selection().mode()+" workspaceId="+binding.selection().workspaceId());
         if (!rows.saveConversation(binding,expectedVersion))
             throw failure(principal,locked.id(),ApiErrorCode.WORKSPACE_SELECTION_CONFLICT,"工作区选择已变化，请刷新后重试",null);
-        if(conversations.supportsWorkspaceProtocol())conversations.updateWorkspaceProtocol(binding.tenantId(),binding.agentId(),binding.resourceId(),
+        // 项目会话的 workspace_protocol 必须恒定保留项目见证（4 或 5），绝不能被覆盖为 0 或 3。
+        if(!projectConversation && conversations.supportsWorkspaceProtocol())conversations.updateWorkspaceProtocol(binding.tenantId(),binding.agentId(),binding.resourceId(),
                 binding.selection().mode()==WorkspaceSelection.Mode.IMPORTED?3:0);
         return view(binding,true);
     }
@@ -117,13 +154,75 @@ public final class WorkspaceSelectionService {
     /**
      * @return 当前绑定，失效仅显示不可用，不自动换目录；原会话读取权限由入口保持 */
     public View describe(PrincipalRef principal, Conversation conversation) {
+        if (conversation.agentId() == null) {
+            return new View(new WorkspaceSelection(WorkspaceSelection.Mode.NONE, null),
+                    "不使用额外参考资料", "", 0, false, true);
+        }
+        boolean projectConversation = isProjectConversation(principal.tenantId(), conversation.agentId(), conversation.id());
         var binding = rows.conversation(principal.tenantId(),conversation.agentId(),conversation.id()).orElse(null);
-        if(conversations.supportsWorkspaceProtocol() && conversations.workspaceProtocol(principal.tenantId(),conversation.agentId(),conversation.id())==3
+        if(!projectConversation && conversations.supportsWorkspaceProtocol() && conversations.workspaceProtocol(principal.tenantId(),conversation.agentId(),conversation.id())==3
                 && (binding==null || binding.selection().mode()!=WorkspaceSelection.Mode.IMPORTED))
             throw failure(principal,conversation.id(),ApiErrorCode.WORKSPACE_CONTEXT_SNAPSHOT_UNAVAILABLE,"原会话导入选择元数据缺失，请新建会话",null);
         boolean editable = conversation.createdBy().equals(principal.principalId()) && empty(conversation);
-        return binding == null ? new View(WorkspaceSelection.defaults(),"沿用 Agent 配置","",0,editable,true)
-                : view(binding,editable);
+        if (binding == null) {
+            return projectConversation
+                    ? new View(new WorkspaceSelection(WorkspaceSelection.Mode.NONE, null),
+                            "不使用额外参考资料", "", 0, editable, true)
+                    : new View(WorkspaceSelection.defaults(),"沿用 Agent 配置","",0,editable,true);
+        }
+        return view(binding,editable);
+    }
+
+    /**
+     * 为项目会话解析本轮可选的项目外额外参考资料绑定。
+     *
+     * <p>未显式绑定或显式为 {@code NONE} 时返回 {@code null}，绝不隐式继承 Agent 默认工作区映射；
+     * 显式 {@code SELECTED} 与 {@code IMPORTED} 按本轮实际执行 {@code agentId} 重新核验授权与固定摘要，
+     * 防止跨 Agent 切换时把原 Agent 目录或他人导入批次带入新运行。</p>
+     *
+     * @param principal 当前认证主体
+     * @param conversation 已校验归属的项目会话
+     * @param agentId 本轮实际执行的 Agent 标识，原生无 Agent 运行为空
+     * @param runId 本轮运行标识
+     * @return 本轮需要冻结保存的额外参考绑定；无额外参考资料时返回 {@code null}
+     */
+    public WorkspaceBinding forProjectConversation(PrincipalRef principal, Conversation conversation, UUID agentId, UUID runId) {
+        if (conversation.agentId() == null || agentId == null) {
+            return null;
+        }
+        var old = rows.conversation(principal.tenantId(), conversation.agentId(), conversation.id()).orElse(null);
+        if (old == null || old.selection().mode() == WorkspaceSelection.Mode.NONE) {
+            return null;
+        }
+        if (old.selection().mode() == WorkspaceSelection.Mode.DEFAULT) {
+            throw failure(principal, runId, ApiErrorCode.WORKSPACE_CONTEXT_SNAPSHOT_UNAVAILABLE,
+                    "项目会话额外参考资料配置异常，请新建项目会话", runId.toString());
+        }
+        if (old.selection().mode() == WorkspaceSelection.Mode.SELECTED) {
+            requireCurrent(principal, old, runId.toString());
+        }
+        if (old.selection().mode() == WorkspaceSelection.Mode.IMPORTED && !old.principalId().equals(principal.principalId())) {
+            throw failure(principal, runId, ApiErrorCode.FORBIDDEN,
+                    "仅原导入主体可使用本会话的本机导入快照", runId.toString());
+        }
+        var result = make(principal, agentId, runId, old.selection(), null, 1, true);
+        if (old.selection().mode() == WorkspaceSelection.Mode.IMPORTED && !old.mappingDigest().equals(result.mappingDigest())) {
+            throw failure(principal, runId, ApiErrorCode.WORKSPACE_CONTEXT_REVOKED,
+                    "原导入资料身份已变化，请新建会话", runId.toString());
+        }
+        return result;
+    }
+
+    private boolean isProjectConversation(UUID tenantId, UUID agentId, UUID conversationId) {
+        if (conversations.hasLocalProjectSource(tenantId, agentId, conversationId)
+                || conversations.hasClientProjectSource(tenantId, agentId, conversationId)) {
+            return true;
+        }
+        if (!conversations.supportsWorkspaceProtocol()) {
+            return false;
+        }
+        int protocol = conversations.workspaceProtocol(tenantId, agentId, conversationId);
+        return protocol == LocalProjectBinding.PROTOCOL || protocol == ClientProjectBinding.PROTOCOL;
     }
 
     /**
