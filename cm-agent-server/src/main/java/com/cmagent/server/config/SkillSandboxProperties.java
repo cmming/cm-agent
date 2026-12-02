@@ -42,10 +42,11 @@ public class SkillSandboxProperties {
     private String runtime = "";
     /** 整次容器启动、输入与执行的时间预算，应小于 AgentScope 工具超时。 */
     private volatile Duration timeout = Duration.ofSeconds(15);
+    // 字节预算使用整数字面量而非 32 * 1024，确保配置元数据处理器能提取准确默认值 32768 而非 0。
     /** 单次 stdout 与 stderr 合计原始字节上限。 */
-    private volatile int maxOutputBytes = 32 * 1024;
+    private volatile int maxOutputBytes = 32_768;
     /** 模型提供给脚本的 stdin 字节上限。 */
-    private volatile int maxInputBytes = 32 * 1024;
+    private volatile int maxInputBytes = 32_768;
     /** 单实例最多同时持有的执行容器数量。 */
     private int maxConcurrent = 2;
 

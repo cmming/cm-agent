@@ -1,0 +1,86 @@
+{
+  "properties": [
+    {
+      "name": "cm-agent.security.jwt-secret",
+      "type": "java.lang.String",
+      "description": "JWT HMAC 签名与验签密钥原文；须至少 32 字节并由外部受控配置或密钥管理系统注入，未配置时拒绝启动。",
+      "sourceType": "com.cmagent.server.security.JwtSecurityConfiguration",
+      "defaultValue": ""
+    },
+    {
+      "name": "cm-agent.security.public-api-docs-enabled",
+      "type": "java.lang.Boolean",
+      "description": "是否公开访问 OpenAPI 与 Swagger UI 端点（/swagger-ui/**、/v3/api-docs/**）；生产 profile 强制收敛关闭。",
+      "sourceType": "com.cmagent.server.security.SecurityConfig",
+      "defaultValue": true
+    },
+    {
+      "name": "cm-agent.security.allow-dev-jwt-fallback",
+      "type": "java.lang.Boolean",
+      "description": "历史开发期 JWT 回退兼容开关；现已不再允许跳过 jwt-secret 配置，且生产 profile 启用时直接拒绝启动。",
+      "sourceType": "com.cmagent.server.security.ProfileSafetyValidator",
+      "defaultValue": false
+    }
+  ],
+  "hints": [
+    {
+      "name": "cm-agent.agentscope.execution-mode",
+      "values": [
+        {
+          "value": "react",
+          "description": "标准 ReActAgent 执行模式。"
+        },
+        {
+          "value": "harness",
+          "description": "受控 HarnessAgent 隔离执行模式。"
+        }
+      ]
+    },
+    {
+      "name": "cm-agent.skills.sandbox.backend",
+      "values": [
+        {
+          "value": "docker",
+          "description": "基于受控 Docker 容器的技能脚本沙箱后端。"
+        }
+      ]
+    },
+    {
+      "name": "cm-agent.skills.sandbox.artifacts.storage",
+      "values": [
+        {
+          "value": "filesystem",
+          "description": "宿主机私有持久卷加密文件系统后端。"
+        }
+      ]
+    },
+    {
+      "name": "cm-agent.skills.sandbox.connection.mode",
+      "values": [
+        {
+          "value": "",
+          "description": "留空以保持历史本机或 DOCKER_* 环境变量兼容。"
+        },
+        {
+          "value": "LOCAL",
+          "description": "显式连接本机 Docker 守护进程，不继承全局远程配置。"
+        },
+        {
+          "value": "SSH",
+          "description": "经受控 SSH 通道连接白名单远程 Docker 主机。"
+        },
+        {
+          "value": "TLS",
+          "description": "经双向 TLS 证书连接白名单远程 Docker 主机。"
+        }
+      ]
+    }
+  ],
+  "ignored": {
+    "properties": [
+      {
+        "name": "cm-agent.skills.configured-allowed-resource-types"
+      }
+    ]
+  }
+}

@@ -5,11 +5,13 @@ import org.springframework.core.env.Environment;
 
 import java.util.Arrays;
 
-@ConfigurationProperties(prefix = "cm-agent.persistence")
 /** 服务端持久化模式和数据库连接相关配置属性。 */
+@ConfigurationProperties(prefix = "cm-agent.persistence")
 public class CmAgentPersistenceProperties {
 
+    /** 持久化模式：memory 为内存存储，jdbc 为关系型数据库与 Flyway 持久化；生产 profile 强制要求 jdbc。 */
     private Mode mode = Mode.MEMORY;
+    /** JDBC 数据源连接配置。 */
     private Jdbc jdbc = new Jdbc();
 
     /**
@@ -104,9 +106,13 @@ public class CmAgentPersistenceProperties {
      * 创建 {@code Jdbc} 实例并保存其运行所需依赖。
      */
     public static class Jdbc {
+        /** JDBC 数据库连接 URL；jdbc 模式下必填，不得回显到响应或日志。 */
         private String url;
+        /** JDBC 数据库登录用户名。 */
         private String username;
+        /** JDBC 数据库登录密码，仅用于连接配置，不得写入日志。 */
         private String password;
+        /** JDBC 驱动类名，留空时由 Spring Boot 自动推断。 */
         private String driverClassName;
 
         /**

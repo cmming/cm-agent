@@ -2,12 +2,14 @@ package com.cmagent.starter;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
-@ConfigurationProperties(prefix = "cm-agent")
 /** Starter 可绑定的基础配置项。 */
+@ConfigurationProperties(prefix = "cm-agent")
 public class CmAgentProperties {
 
+    /** 是否启用本地模拟运行时（FakeAgentRuntime）；生产环境必须禁用并装配真实运行时。 */
     private boolean fakeRuntimeEnabled = true;
 
+    /** 未显式指定租户时使用的默认租户编码。 */
     private String defaultTenantCode = "default";
 
     /**

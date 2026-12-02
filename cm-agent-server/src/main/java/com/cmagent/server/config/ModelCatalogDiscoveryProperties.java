@@ -18,10 +18,15 @@ public class ModelCatalogDiscoveryProperties {
     private static final int ABSOLUTE_MAX_MODELS = 500;
     private static final int ABSOLUTE_MAX_RESPONSE_BYTES = 262_144;
 
+    /** 是否允许模型目录发现使用明文 HTTP；默认仅允许 HTTPS，生产 profile 强制禁止。 */
     private volatile boolean allowHttp;
+    /** 允许携带模型凭据访问模型目录的精确供应商主机白名单。 */
     private volatile Set<String> allowedHosts = Set.of("api.openai.com", "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com");
+    /** 模型目录接口响应体允许读取的最大字节数，默认 128 KiB。 */
     private volatile int maxResponseBytes = 131_072;
+    /** 单次模型目录发现请求的总超时时间，默认 5 秒。 */
     private volatile Duration timeout = Duration.ofSeconds(5);
+    /** 单次解析并返回的最大模型候选数量，默认 200。 */
     private volatile int maxModels = 200;
 
     /**

@@ -15,23 +15,33 @@ import java.util.List;
 @ConfigurationProperties(prefix = "cm-agent.skills")
 public class SkillProperties {
 
+    // 字节预算默认值使用整数字面量而非乘法表达式，确保 spring-boot-configuration-processor
+    // 静态解析 AST 时能提取真实默认值，而不是回退为 0。
+    /** 是否允许新增、更新、启用和绑定技能。 */
     private volatile boolean enabled;
+    /** ZIP 内允许导入的文本资源扩展名白名单；沙箱启用时运行时自动补充允许 .py。 */
     private volatile List<String> allowedResourceTypes = List.of(
             ".md", ".txt", ".json", ".yaml", ".yml", ".csv");
     /** ZIP 上传默认 4 MiB，部署配置最多允许 16 MiB；解压后的总大小另行限制。 */
-    private volatile int maxZipBytes = 4 * 1024 * 1024;
-    private volatile int maxExpandedBytes = 4 * 1024 * 1024;
+    private volatile int maxZipBytes = 4_194_304;
+    /** ZIP 解压后全部文本文件的总字节上限，默认 4 MiB。 */
+    private volatile int maxExpandedBytes = 4_194_304;
     /** ZIP 默认最多 256 个文件，部署配置最多允许 512 个文件。 */
     private volatile int maxFiles = 256;
-    private volatile int maxInstructionBytes = 32 * 1024;
+    /** 单个技能 SKILL.md 指令正文的 UTF-8 字节上限，默认 32 KiB。 */
+    private volatile int maxInstructionBytes = 32_768;
     /** 单资源默认 256 KiB，部署配置最多允许 1 MiB，不代表单 Run 的累计预算。 */
-    private volatile int maxResourceBytes = 256 * 1024;
+    private volatile int maxResourceBytes = 262_144;
+    /** 技能包内单个资源相对路径的最大字符长度，默认 240。 */
     private volatile int maxPathLength = 240;
+    /** 单个 Agent 最多可绑定的技能数量上限，默认 20。 */
     private volatile int maxBoundSkills = 20;
-    private volatile int maxRunBytes = 8 * 1024 * 1024;
+    /** 单次 Run 固定技能快照准备的文本总字节上限，默认 8 MiB。 */
+    private volatile int maxRunBytes = 8_388_608;
+    /** 单次 Run 累计加载技能正文或准备沙箱资源的尝试次数上限，默认 32。 */
     private volatile int maxLoadAttempts = 32;
     /** 单 Run 累计读取及沙箱准备预算默认与硬上限均为 16 MiB，重复准备仍累计扣减。 */
-    private volatile int maxLoadedBytes = 16 * 1024 * 1024;
+    private volatile int maxLoadedBytes = 16_777_216;
     /** 独立的执行策略；默认关闭，不由技能包修改。嵌套注解让元数据处理器展开独立类，不改变JVM配置绑定。 */
     @NestedConfigurationProperty
     private final SkillSandboxProperties sandbox = new SkillSandboxProperties();

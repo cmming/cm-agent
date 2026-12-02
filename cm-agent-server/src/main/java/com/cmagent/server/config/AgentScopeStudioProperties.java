@@ -14,9 +14,13 @@ import java.net.URI;
 @ConfigurationProperties(prefix = "cm-agent.agentscope.studio")
 public class AgentScopeStudioProperties {
 
+    /** 是否启用 AgentScope Studio 调试消息转发；生产 profile 强制禁止。 */
     private boolean enabled;
+    /** Studio HTTP 与 WebSocket 服务地址。 */
     private String url = "http://localhost:8000";
+    /** Studio 中归集当前服务实例的项目名。 */
     private String project = "cm-agent";
+    /** Studio 中标识当前服务实例的 Run 名称。 */
     private String runName = "cm-agent";
 
     /**

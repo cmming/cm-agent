@@ -7,11 +7,15 @@ import java.time.Duration;
 @ConfigurationProperties(prefix = "cm-agent.agentscope")
 public class AgentScopeRuntimeProperties {
 
+    /** 是否启用 AgentScope 真实运行时；与 cm-agent.fake-runtime-enabled 互斥。 */
     private boolean enabled;
     /** 启动时选择全数据集策略；默认 react，切换必须先通过持久化排空门禁。 */
     private String executionMode = "react";
+    /** 单次大模型调用超时时间，默认 60 秒。 */
     private volatile Duration modelTimeout = Duration.ofSeconds(60);
+    /** 单次受治理工具调用超时时间，默认 30 秒。 */
     private volatile Duration toolTimeout = Duration.ofSeconds(30);
+    /** 模型调用阶段最大尝试次数，范围 1 到 5，默认 2。 */
     private volatile int modelMaxAttempts = 2;
     /** 默认关闭以保持升级兼容；开启后会话 HIGH 使用 ASK，无会话 HIGH 使用 DENY。 */
     private volatile boolean permissionEnabled;

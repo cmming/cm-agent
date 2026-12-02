@@ -1,14 +1,15 @@
 package com.cmagent.server.security;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
 import java.util.Arrays;
 
+/** 本地/测试 bootstrap admin 配置；生产 profile 必须显式禁止该能力。 */
 @Component
 @ConfigurationProperties(prefix = "cm-agent.security")
-/** 本地/测试 bootstrap admin 配置；生产 profile 必须显式禁止该能力。 */
 public class BootstrapAdminProperties {
     private static final String DEFAULT_USERNAME = "admin";
     private static final String DEFAULT_DISPLAY_NAME = "系统管理员";
@@ -17,17 +18,27 @@ public class BootstrapAdminProperties {
             java.util.Set.of("settings:read", "settings:write");
 
     private final Environment environment;
+    /** 是否启用本地/测试 bootstrap 初始管理员；生产 profile 必须保持关闭。 */
     private boolean bootstrapAdminEnabled;
+    /** bootstrap 初始管理员登录用户名，默认 admin。 */
     private String bootstrapAdminUsername = DEFAULT_USERNAME;
+    /** bootstrap 初始管理员登录密码，仅用于本地/测试认证，生产严禁配置。 */
     private String bootstrapAdminPassword = "";
+    /** bootstrap 初始管理员在控制台与审计记录中的中文展示名称。 */
     private String bootstrapAdminDisplayName = DEFAULT_DISPLAY_NAME;
     /** 默认空列表，不扩大既有测试或基础管理员权限；仅在显式配置且处于 local/test 时附加。 */
     private java.util.List<String> bootstrapAdminSettingsPermissions = java.util.List.of();
+
     /**
      * 创建 {@code BootstrapAdminProperties} 实例并保存其运行所需依赖。
      *
+     * <p>显式标注 {@link Autowired} 是为了向 Spring Boot 3 配置元数据处理器表明该单参构造器用于
+     * Spring 依赖注入而非隐式 {@code @ConstructorBinding}，否则处理器会只生成错误的
+     * {@code cm-agent.security.environment} 而遗漏全部 {@code bootstrap-admin-*} 配置项。</p>
+     *
      * @param environment Spring 环境及当前激活 profile。
      */
+    @Autowired
     public BootstrapAdminProperties(Environment environment) {
         this.environment = environment;
     }

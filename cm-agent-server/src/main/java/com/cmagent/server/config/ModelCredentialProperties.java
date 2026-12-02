@@ -10,6 +10,7 @@ import java.util.Base64;
 @ConfigurationProperties(prefix = "cm-agent.model-credentials")
 public class ModelCredentialProperties {
 
+    /** Base64 编码的 256 位 AES 主密钥，仅用于加密落库模型 API Key 与检查点，不得输出到日志。 */
     private String encryptionKey;
 
     /**

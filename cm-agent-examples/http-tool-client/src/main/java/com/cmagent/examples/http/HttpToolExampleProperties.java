@@ -7,13 +7,21 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  */
 @ConfigurationProperties(prefix = "example.http-tool")
 public class HttpToolExampleProperties {
+    /** 是否在启动后运行示例客户端。 */
     private boolean enabled;
+    /** CM Agent Server 基础地址。 */
     private String baseUrl = "http://localhost:8080";
+    /** 调用 Server 使用的 JWT。 */
     private String jwt = "";
+    /** 待创建的示例工具名称。 */
     private String toolName = "developer-http-example";
+    /** 示例工具请求的目标 URL 模板。 */
     private String targetUrl = "";
+    /** 目标服务要求的 Secret 请求头名称。 */
     private String secretHeaderName = "";
+    /** Server 端解析的 Secret 引用。 */
     private String secretRef = "";
+    /** 示例调试消息。 */
     private String message = "你好，CM Agent";
 
     /**

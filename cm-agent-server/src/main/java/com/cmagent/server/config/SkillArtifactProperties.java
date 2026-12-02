@@ -1,4 +1,7 @@
 package com.cmagent.server.config;
+
+import java.time.Duration;
+
 /** 文件预算与部署存储策略，不能由技能包或模型覆盖。 */
 public class SkillArtifactProperties {
     /** 是否收集文件，默认关闭。 */
@@ -25,12 +28,14 @@ public class SkillArtifactProperties {
     private int maxFilesPerRun = 64;
     /** 租户存储文件数上限。 */
     private int maxFilesPerTenant = 4096;
+    // 使用简单类型名 Duration.ofXxx(...) 而非全限定名，确保 spring-boot-configuration-processor
+    // 按 Spring Duration 格式提取带单位的默认值（如 7d、5m、5s）而非无单位数字。
     /** 发布后的有效期。 */
-    private volatile java.time.Duration retention = java.time.Duration.ofDays(7);
+    private volatile Duration retention = Duration.ofDays(7);
     /** 补偿与过期清理间隔。 */
-    private java.time.Duration cleanupInterval = java.time.Duration.ofMinutes(5);
+    private Duration cleanupInterval = Duration.ofMinutes(5);
     /** 收集阶段额外预算。 */
-    private volatile java.time.Duration collectionTimeout = java.time.Duration.ofSeconds(5);
+    private volatile Duration collectionTimeout = Duration.ofSeconds(5);
     /** @return 是否收集文件，默认关闭 */
     public boolean isEnabled(){return enabled;}
     /** @param value 是否收集文件，默认关闭 */

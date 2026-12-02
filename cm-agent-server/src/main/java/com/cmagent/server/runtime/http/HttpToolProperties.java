@@ -16,13 +16,21 @@ public class HttpToolProperties {
     private static final int ABSOLUTE_MAX_RESPONSE_BYTES = 262_144;
     private static final int ABSOLUTE_MAX_REDIRECTS = 3;
 
+    /** 是否启用动态 HTTP 工具出站执行。 */
     private volatile boolean enabled;
+    /** 是否允许明文 HTTP 协议；生产 profile 强制禁止。 */
     private volatile boolean allowHttp;
+    /** 允许动态 HTTP 工具访问的精确目标主机白名单。 */
     private volatile Set<String> allowedHosts = Set.of();
+    /** 请求头引用的 Secret 键值映射（键格式为 tenantId|secretRef），不得输出到日志或响应。 */
     private Map<String, String> secrets = Map.of();
+    /** 单个 HTTP 工具允许配置的最小超时下限，默认 100 毫秒。 */
     private volatile Duration minTimeout = Duration.ofMillis(100);
+    /** 单个 HTTP 工具允许配置的最大总超时上限，默认 30 秒。 */
     private volatile Duration maxTimeout = Duration.ofSeconds(30);
+    /** 单次 HTTP 工具响应允许读取的最大字节数，默认 256 KiB。 */
     private volatile int maxResponseBytes = 262_144;
+    /** 允许的同源 HTTP 重定向最大跳数，默认 3。 */
     private volatile int maxRedirects = 3;
 
     /**

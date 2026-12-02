@@ -6,12 +6,16 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import java.util.LinkedHashSet;
 import java.util.List;
 
-@ConfigurationProperties(prefix = "cm-agent.mcp")
 /** MCP 端点配置属性，并在启动阶段校验路径和会话参数。 */
+@ConfigurationProperties(prefix = "cm-agent.mcp")
 public class McpServerProperties implements InitializingBean {
+    /** 是否启用无状态 MCP Streamable HTTP 服务端端点。 */
     private boolean enabled;
+    /** MCP Streamable HTTP 端点的单一绝对路径，默认 /mcp。 */
     private String endpoint = "/mcp";
+    /** 允许访问 MCP 端点的请求 Origin 白名单；启用 MCP 时不能为空。 */
     private volatile List<String> allowedOrigins = List.of();
+    /** 允许访问 MCP 端点的 HTTP Host 白名单；启用 MCP 时不能为空。 */
     private volatile List<String> allowedHosts = List.of();
 
     /**
