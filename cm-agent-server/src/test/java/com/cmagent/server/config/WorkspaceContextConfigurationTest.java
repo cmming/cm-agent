@@ -19,7 +19,17 @@ class WorkspaceContextConfigurationTest {
     }
     @Test void 支持能力仍不能通过超出硬预算的配置() {
         var runtime = mock(AgentRuntime.class); when(runtime.supportsWorkspaceContext()).thenReturn(true);
-        runner(runtime).withPropertyValues("cm-agent.workspace-context.max-total-bytes=65537")
+        runner(runtime).withPropertyValues(
+                        "cm-agent.workspace-context.max-files=16",
+                        "cm-agent.workspace-context.max-file-bytes=262144",
+                        "cm-agent.workspace-context.max-total-bytes=524288",
+                        "cm-agent.workspace-context.read-timeout=10s",
+                        "cm-agent.workspace-context.imports.max-bytes-per-owner=16777216",
+                        "cm-agent.workspace-context.imports.max-bytes-per-tenant=268435456")
+                .run(context -> assertThat(context).hasNotFailed());
+        runner(runtime).withPropertyValues("cm-agent.workspace-context.max-total-bytes=524289")
+                .run(context -> assertThat(context).hasFailed());
+        runner(runtime).withPropertyValues("cm-agent.workspace-context.read-timeout=10001ms")
                 .run(context -> assertThat(context).hasFailed());
     }
     @Test void 配置拒绝跨目录路径别名和重复身份映射() {

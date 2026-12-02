@@ -70,8 +70,8 @@ public final class WorkspaceImportService {
     private final Validator validator;
     /** 每实例最多四个导入操作，读取线程另有相同真实上限。 */
     private final Semaphore operations = new Semaphore(4);
-    /** 单次HTTP读取总等待预算。 */
-    private static final Duration BODY_TIMEOUT = Duration.ofSeconds(5);
+    /** 单次HTTP读取总等待预算；单文件硬上限已放宽至256KiB，留足弱网传输余量并仍受4槽位有界池保护。 */
+    private static final Duration BODY_TIMEOUT = Duration.ofSeconds(15);
     /** 固定结构化诊断，不记录DTO、文件名或正文。 */
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(WorkspaceImportService.class);
 
@@ -322,12 +322,12 @@ public final class WorkspaceImportService {
      *
      * @param confirmed 用户明确确认上传，默认false不能创建
      * @param files 用户选定的有界文件清单 */
-    public record Create(@NotBlank @Size(max=120) String displayName,@NotNull UUID requestId,@AssertTrue boolean confirmed,@NotEmpty @Size(max=8) List<@NotNull @Valid FileRequest> files){}
+    public record Create(@NotBlank @Size(max=120) String displayName,@NotNull UUID requestId,@AssertTrue boolean confirmed,@NotEmpty @Size(max=WorkspaceImportLimits.MAX_FILES) List<@NotNull @Valid FileRequest> files){}
     /**
      * @param relativePath 去除单根后的相对文件路径
      * @param sizeBytes 声明长度，实际仍须重读复核
      * @param sha256 声明摘要，实际仍须重算 */
-    public record FileRequest(@NotBlank @Size(max=160) String relativePath,@Min(1) @Max(32768) int sizeBytes,@NotBlank @Pattern(regexp="[0-9a-f]{64}") String sha256){}
+    public record FileRequest(@NotBlank @Size(max=160) String relativePath,@Min(1) @Max(WorkspaceImportLimits.MAX_FILE_BYTES) int sizeBytes,@NotBlank @Pattern(regexp="[0-9a-f]{64}") String sha256){}
     /**
      * @param expectedVersion 最后一次GET所见的CAS版本 */
     public record Version(@Min(1) long expectedVersion){}

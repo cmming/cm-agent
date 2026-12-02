@@ -18,7 +18,7 @@ public record WorkspaceImportFile(UUID id, String relativePath, int sizeBytes, S
 
     public WorkspaceImportFile {
         Objects.requireNonNull(id);
-        if (!safePath(relativePath) || sizeBytes < 1 || sizeBytes > 32768
+        if (!safePath(relativePath) || sizeBytes < 1 || sizeBytes > WorkspaceImportLimits.MAX_FILE_BYTES
                 || sha256 == null || !sha256.matches("[0-9a-f]{64}"))
             throw new IllegalArgumentException("导入文件路径、长度或摘要不合法");
     }

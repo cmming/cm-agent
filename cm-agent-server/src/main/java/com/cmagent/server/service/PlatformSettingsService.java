@@ -5,6 +5,7 @@ import com.cmagent.api.PrincipalRef;
 import com.cmagent.core.domain.ExecutionModeDrainSnapshot;
 import com.cmagent.core.domain.PlatformSettingOverride;
 import com.cmagent.core.domain.PlatformSettingsState;
+import com.cmagent.core.domain.WorkspaceImportLimits;
 import com.cmagent.core.repository.PlatformSettingRepository;
 import com.cmagent.core.repository.PlatformSettingsVersionConflictException;
 import com.cmagent.core.repository.RuntimeExecutionModeRepository;
@@ -720,11 +721,11 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
                 d -> skillProperties.getSandbox().getArtifacts().setCollectionTimeout(d)
         ));
 
-        // 5. 工作区与本机导入
+        // 5. 工作区与本机导入（所有硬上限直接引用 WorkspaceImportLimits 常量，与领域层及数据库约束保持单一真相）
         register(HotSettingDescriptor.integer(
                 "cm-agent.workspace-context.max-files", "workspace", "单次 Run 最大参考文件数",
                 "同时约束服务器登记参考资料与本机导入资料的单次注入文件数量。",
-                "个", 1, 8, "硬限制：1 – 8 个",
+                "个", 1, WorkspaceImportLimits.MAX_FILES, "硬限制：1 – 16 个",
                 () -> true, "",
                 workspaceContextProperties::getMaxFiles,
                 workspaceContextProperties::setMaxFiles
@@ -732,15 +733,15 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
         register(HotSettingDescriptor.integer(
                 "cm-agent.workspace-context.max-file-bytes", "workspace", "单个参考文件字节上限",
                 "只读 UTF-8 参考文本单文件最大字节数。",
-                "字节", 1, 32_768, "硬上限：1 – 32,768 字节（32 KiB），须 ≤ 累计上限",
+                "字节", 1, WorkspaceImportLimits.MAX_FILE_BYTES, "硬上限：1 – 262,144 字节（256 KiB），须 ≤ 累计上限",
                 () -> true, "",
                 workspaceContextProperties::getMaxFileBytes,
                 workspaceContextProperties::setMaxFileBytes
         ));
         register(HotSettingDescriptor.integer(
                 "cm-agent.workspace-context.max-total-bytes", "workspace", "单次 Run 参考资料累计字节上限",
-                "防止注入过多参考文本挤占模型上下文窗口。",
-                "字节", 1, 65_536, "硬上限：1 – 65,536 字节（64 KiB），须 ≥ 单文件上限",
+                "防止注入过多参考文本挤占模型上下文窗口；请结合所配模型的上下文长度合理设定。",
+                "字节", 1, WorkspaceImportLimits.MAX_TOTAL_BYTES, "硬上限：1 – 524,288 字节（512 KiB），须 ≥ 单文件上限",
                 () -> true, "",
                 workspaceContextProperties::getMaxTotalBytes,
                 workspaceContextProperties::setMaxTotalBytes
@@ -748,7 +749,7 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
         register(HotSettingDescriptor.durationMillis(
                 "cm-agent.workspace-context.read-timeout", "workspace", "参考文件读取协作超时",
                 "本地只读参考文件读取与 Windows ACL 核验的协作超时预算。",
-                10L, 5_000L, "硬限制：10 – 5,000 毫秒",
+                10L, WorkspaceContextProperties.MAX_READ_TIMEOUT.toMillis(), "硬限制：10 – 10,000 毫秒（10 秒）",
                 () -> true, "",
                 workspaceContextProperties::getReadTimeout,
                 workspaceContextProperties::setReadTimeout
@@ -765,7 +766,7 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
         register(HotSettingDescriptor.integer(
                 "cm-agent.workspace-context.imports.max-imports-per-owner", "workspace", "单主体导入批次配额",
                 "单主体跨 Agent 未完成物理清理的导入批次数上限。",
-                "批", 1, 256, "正整数：1 – 256，须 ≤ 租户批次配额",
+                "批", 1, WorkspaceImportLimits.MAX_OWNER_IMPORTS, "硬限制：1 – 128，须 ≤ 租户批次配额",
                 () -> true, "",
                 () -> workspaceContextProperties.getImports().getMaxImportsPerOwner(),
                 v -> workspaceContextProperties.getImports().setMaxImportsPerOwner(v)
@@ -773,7 +774,7 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
         register(HotSettingDescriptor.integer(
                 "cm-agent.workspace-context.imports.max-imports-per-tenant", "workspace", "单租户导入批次配额",
                 "单租户未完成物理清理的导入批次总数上限。",
-                "批", 1, 1024, "正整数：1 – 1,024，须 ≥ 主体批次配额",
+                "批", 1, WorkspaceImportLimits.MAX_TENANT_IMPORTS, "硬限制：1 – 1,024，须 ≥ 主体批次配额",
                 () -> true, "",
                 () -> workspaceContextProperties.getImports().getMaxImportsPerTenant(),
                 v -> workspaceContextProperties.getImports().setMaxImportsPerTenant(v)
@@ -781,7 +782,7 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
         register(HotSettingDescriptor.longValue(
                 "cm-agent.workspace-context.imports.max-bytes-per-owner", "workspace", "单主体导入明文字节配额",
                 "单主体未物理清理的导入明文字节总上限。",
-                "字节", 1L, 16L * 1024L * 1024L, "硬上限：≤ 16 MiB，须 ≤ 租户字节配额",
+                "字节", 1L, WorkspaceImportLimits.MAX_OWNER_BYTES, "硬上限：≤ 16 MiB，须 ≥ 单次 Run 累计上限且 ≤ 租户字节配额",
                 () -> true, "",
                 () -> workspaceContextProperties.getImports().getMaxBytesPerOwner(),
                 v -> workspaceContextProperties.getImports().setMaxBytesPerOwner(v)
@@ -789,7 +790,7 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
         register(HotSettingDescriptor.longValue(
                 "cm-agent.workspace-context.imports.max-bytes-per-tenant", "workspace", "单租户导入明文字节配额",
                 "单租户未物理清理的导入明文字节总上限。",
-                "字节", 1L, 128L * 1024L * 1024L, "硬上限：≤ 128 MiB，须 ≥ 主体字节配额",
+                "字节", 1L, WorkspaceImportLimits.MAX_TENANT_BYTES, "硬上限：≤ 256 MiB，须 ≥ 主体字节配额",
                 () -> true, "",
                 () -> workspaceContextProperties.getImports().getMaxBytesPerTenant(),
                 v -> workspaceContextProperties.getImports().setMaxBytesPerTenant(v)
@@ -797,7 +798,7 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
         register(HotSettingDescriptor.durationMinutes(
                 "cm-agent.workspace-context.imports.draft-ttl", "workspace", "本机导入草稿有效期",
                 "DRAFT 批次完成上传的最长窗口，不随分片上传续期。",
-                1L, 60L, "硬限制：1 – 60 分钟（1 小时）",
+                1L, WorkspaceImportLimits.MAX_DRAFT_TTL.toMinutes(), "硬限制：1 – 60 分钟（1 小时）",
                 () -> true, "",
                 () -> workspaceContextProperties.getImports().getDraftTtl(),
                 d -> workspaceContextProperties.getImports().setDraftTtl(d)
@@ -805,7 +806,7 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
         register(HotSettingDescriptor.durationDays(
                 "cm-agent.workspace-context.imports.ready-ttl", "workspace", "本机导入就绪资料有效期",
                 "导入完成进入 READY 状态后的固定保留天数。",
-                1L, 30L, "硬限制：1 – 30 天",
+                1L, WorkspaceImportLimits.MAX_READY_TTL.toDays(), "硬限制：1 – 90 天",
                 () -> true, "",
                 () -> workspaceContextProperties.getImports().getReadyTtl(),
                 d -> workspaceContextProperties.getImports().setReadyTtl(d)
@@ -1365,6 +1366,7 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
         if (httpMin > httpMax) {
             throw invalid("HTTP 工具最小超时不能大于最大超时");
         }
+        int wsFiles = asInt(candidate.get("cm-agent.workspace-context.max-files"));
         int wsFileBytes = asInt(candidate.get("cm-agent.workspace-context.max-file-bytes"));
         int wsTotalBytes = asInt(candidate.get("cm-agent.workspace-context.max-total-bytes"));
         if (wsFileBytes > wsTotalBytes) {
@@ -1377,8 +1379,29 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
         }
         long impOwnerBytes = asLong(candidate.get("cm-agent.workspace-context.imports.max-bytes-per-owner"));
         long impTenantBytes = asLong(candidate.get("cm-agent.workspace-context.imports.max-bytes-per-tenant"));
+        if (impOwnerBytes < wsTotalBytes) {
+            throw invalid("单主体导入字节配额不能小于单次 Run 参考资料累计字节上限");
+        }
         if (impOwnerBytes > impTenantBytes) {
             throw invalid("单主体导入字节配额不能大于单租户导入字节配额");
+        }
+        long impDraftMinutes = asLong(candidate.get("cm-agent.workspace-context.imports.draft-ttl"));
+        long impReadyDays = asLong(candidate.get("cm-agent.workspace-context.imports.ready-ttl"));
+        // 统一以领域不变量兜底校验，确保热更新写入的配置组合绝不会在运行期构造 WorkspaceImportLimits 时失败。
+        try {
+            new WorkspaceImportLimits(
+                    wsFiles,
+                    wsFileBytes,
+                    wsTotalBytes,
+                    impOwnerCount,
+                    impTenantCount,
+                    impOwnerBytes,
+                    impTenantBytes,
+                    Duration.ofMinutes(impDraftMinutes),
+                    Duration.ofDays(impReadyDays)
+            );
+        } catch (IllegalArgumentException violation) {
+            throw invalid("工作区与本机导入配置组合违反领域硬上限约束");
         }
         if (Boolean.TRUE.equals(candidate.get("cm-agent.workspace-context.imports.enabled"))
                 && (!workspaceContextProperties.isEnabled() || workspaceImportStorageProvider.getIfAvailable() == null)) {

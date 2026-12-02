@@ -1,8 +1,10 @@
 package com.cmagent.server.config;
 
 import com.cmagent.core.domain.WorkspaceContextResource;
+import com.cmagent.core.domain.WorkspaceImportLimits;
 import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.NestedConfigurationProperty;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
@@ -10,6 +12,9 @@ import java.util.UUID;
 /** 管理员部署的只读资料映射；默认关闭，不接受 HTTP 或模型覆盖。 */
 @ConfigurationProperties("cm-agent.workspace-context")
 public class WorkspaceContextProperties {
+    /** 本地参考文件读取与 Windows ACL 核验协作超时的硬上限（10 秒）。 */
+    public static final Duration MAX_READ_TIMEOUT = Duration.ofSeconds(10);
+
     /** 是否显式启用参考资料，关闭时旧运行不增加输入或状态。 */
     private boolean enabled;
     /** 部署者私有资料根，禁止位于应用仓库、用户主目录或其祖先中。 */
@@ -18,15 +23,16 @@ public class WorkspaceContextProperties {
     private List<Binding> bindings = List.of();
     /** 可供用户选择的登记目录；仅部署者设置，列表不扫描磁盘。 */
     private List<Entry> catalog = List.of();
-    /** 单运行资料数量，默认4，硬上限8。 */
+    /** 单运行资料数量，默认4，硬上限16。 */
     private volatile int maxFiles = 4;
-    /** 单文件 UTF-8 字节，默认16KiB，硬上限32KiB。 */
+    /** 单文件 UTF-8 字节，默认16KiB，硬上限256KiB。 */
     private volatile int maxFileBytes = 16384;
-    /** 单运行累计字节，默认32KiB，硬上限64KiB。 */
+    /** 单运行累计字节，默认32KiB，硬上限512KiB。 */
     private volatile int maxTotalBytes = 32768;
-    /** 本地文件读取预算，默认2秒，禁止网络文件系统，硬上限5秒。 */
+    /** 本地文件读取预算，默认2秒，禁止网络文件系统，硬上限10秒。 */
     private volatile Duration readTimeout = Duration.ofSeconds(2);
-    /** 本机资料导入的独立开关、持久卷与配额；不复用服务器登记根。 */
+    /** 本机资料导入的独立开关、持久卷与配额；不复用服务器登记根。嵌套注解用于让元数据处理器展开独立顶层类，不改变运行时绑定。 */
+    @NestedConfigurationProperty
     private final WorkspaceImportProperties imports = new WorkspaceImportProperties();
 
     /** @return 嵌套部署策略；不能由 HTTP 或模型修改 */
@@ -52,8 +58,10 @@ public class WorkspaceContextProperties {
     /** 配置不合法时拒绝启动；错误不包含根路径或资料正文。 */
     public void validate() {
         imports.validate(this);
-        if (maxFiles < 1 || maxFiles > 8 || maxFileBytes < 1 || maxFileBytes > 32768 || maxTotalBytes < maxFileBytes
-                || maxTotalBytes > 65536 || readTimeout == null || readTimeout.toMillis() < 10 || readTimeout.toMillis() > 5000
+        if (maxFiles < 1 || maxFiles > WorkspaceImportLimits.MAX_FILES
+                || maxFileBytes < 1 || maxFileBytes > WorkspaceImportLimits.MAX_FILE_BYTES
+                || maxTotalBytes < maxFileBytes || maxTotalBytes > WorkspaceImportLimits.MAX_TOTAL_BYTES
+                || readTimeout == null || readTimeout.toMillis() < 10 || readTimeout.compareTo(MAX_READ_TIMEOUT) > 0
                 || enabled && (rootDirectory == null || rootDirectory.isBlank())) throw new IllegalStateException("只读工作区预算或私有根未正确配置");
         var identities = new java.util.HashSet<String>();
         for (var binding : bindings) {

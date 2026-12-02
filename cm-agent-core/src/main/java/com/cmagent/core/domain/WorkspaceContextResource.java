@@ -16,7 +16,7 @@ public record WorkspaceContextResource(String path, String content, int sizeByte
     public WorkspaceContextResource {
         if (!safePath(path) || content == null || !StandardCharsets.UTF_8.newEncoder().canEncode(content)
                 || content.chars().anyMatch(ch -> Character.isISOControl(ch) && ch != '\n' && ch != '\r' && ch != '\t')
-                || sizeBytes < 1 || sizeBytes > 32768
+                || sizeBytes < 1 || sizeBytes > WorkspaceImportLimits.MAX_FILE_BYTES
                 || sizeBytes != content.getBytes(StandardCharsets.UTF_8).length || !digest(content).equals(sha256)) {
             throw new IllegalArgumentException("工作区参考资料格式或摘要不合法");
         }

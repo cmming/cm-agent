@@ -1,5 +1,6 @@
 package com.cmagent.server.runtime;
 
+import com.cmagent.core.domain.WorkspaceImportLimits;
 import jakarta.annotation.PreDestroy;
 import org.springframework.stereotype.Component;
 import java.io.*;
@@ -28,7 +29,8 @@ public final class WorkspaceImportBodyReader {
      * @throws RejectedExecutionException 实际读取槽已满，不另建线程或排队
      */
     public byte[] read(InputFactory inputFactory, int maxBytes, Duration timeout) throws IOException, TimeoutException {
-        if (maxBytes < 1 || maxBytes > 32769) throw new IllegalArgumentException("导入正文读取边界不合法");
+        // 允许上界为单文件硬上限 + 1 字节，供调用方区分“正好超限”并拒绝而非静默截断。
+        if (maxBytes < 1 || maxBytes > WorkspaceImportLimits.MAX_FILE_BYTES + 1) throw new IllegalArgumentException("导入正文读取边界不合法");
         var future = executor.submit(() -> {
             try (var input = inputFactory.open()) {
                 byte[] bytes = input.readNBytes(maxBytes);

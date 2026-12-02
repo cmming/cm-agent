@@ -215,3 +215,18 @@ test('P2-1：pickFiles 取消不回退 input，切换会话后迟到选择结果
     await pending;
     assert.equal(stale.model.value().candidates.length, 0);
 });
+
+test('后端放宽硬上限至 16 文件 / 256KiB 单文件 / 512KiB 总字节时，前端不误裁剪旧硬界', async () => {
+    const expandedCaps = {...capabilities, maxFiles: 16, maxFileBytes: 262144, maxTotalBytes: 524288};
+    const big = file('prd.md', 'a'.repeat(200000));
+    const extras = Array.from({length: 15}, (_, idx) => file(`part-${idx}.md`, 'b'.repeat(20000)));
+    const t = setup({caps: expandedCaps, handle: async () => folder([big, ...extras])});
+    await settled();
+    await t.model.pick();
+    assert.equal(t.model.value().candidates.length, 16);
+    assert.equal(t.model.value().excluded.length, 0);
+    for (const item of t.model.value().candidates) t.model.select(item.path, true);
+    assert.equal(t.model.budget().count, 16);
+    assert.equal(t.model.budget().bytes, 500000);
+    assert.equal(t.model.value().canConfirm, true);
+});

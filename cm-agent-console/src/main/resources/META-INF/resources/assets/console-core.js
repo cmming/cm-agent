@@ -1040,7 +1040,8 @@
         const limits = () => {
             const value = cap();
             const bounded = (key, hard) => Number.isSafeInteger(value?.[key]) && value[key] > 0 ? Math.min(value[key], hard) : 0;
-            return {files: bounded("maxFiles", 8), fileBytes: bounded("maxFileBytes", 32768), total: bounded("maxTotalBytes", 65536),
+            // 客户端裁剪上界须与后端 WorkspaceImportLimits 硬上限保持一致，避免管理员放宽预算后仍被浏览器误截断。
+            return {files: bounded("maxFiles", 16), fileBytes: bounded("maxFileBytes", 262144), total: bounded("maxTotalBytes", 524288),
                 entries: bounded("maxCandidates", 1000), depth: bounded("maxDepth", 16), milliseconds: bounded("enumerationTimeoutMillis", 5000)};
         };
         const enabled = () => cap()?.enabled === true && cap()?.runtimeAvailable === true && Object.values(limits()).every(value => value > 0);

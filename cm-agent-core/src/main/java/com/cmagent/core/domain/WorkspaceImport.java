@@ -43,7 +43,8 @@ public record WorkspaceImport(UUID id, WorkspaceImportScope scope, String displa
         if (displayName == null || displayName.isBlank() || displayName.length() > 120 || !StandardCharsets.UTF_8.newEncoder().canEncode(displayName)
                 || displayName.contains("/") || displayName.contains("\\") || displayName.contains(":")
                 || displayName.codePoints().anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.FORMAT)
-                || files.isEmpty() || files.size() > 8 || files.stream().mapToLong(WorkspaceImportFile::sizeBytes).sum() > 65536
+                || files.isEmpty() || files.size() > WorkspaceImportLimits.MAX_FILES
+                || files.stream().mapToLong(WorkspaceImportFile::sizeBytes).sum() > WorkspaceImportLimits.MAX_TOTAL_BYTES
                 || files.stream().map(WorkspaceImportFile::id).distinct().count() != files.size()
                 || files.stream().map(WorkspaceImportFile::pathIdentity).distinct().count() != files.size()
                 || !files.stream().map(WorkspaceImportFile::id).toList().containsAll(uploaded)

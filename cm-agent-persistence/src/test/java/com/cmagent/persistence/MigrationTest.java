@@ -156,8 +156,10 @@ class MigrationTest {
         assertThat(projectChatStage).isEqualTo(3);
         int p1Stage = CmAgentFlyway.configure(dataSource).target("35").load().migrate().migrationsExecuted;
         assertThat(p1Stage).isEqualTo(1);
-        int settingsStage = CmAgentFlyway.configure(dataSource).load().migrate().migrationsExecuted;
+        int settingsStage = CmAgentFlyway.configure(dataSource).target("36").load().migrate().migrationsExecuted;
         assertThat(settingsStage).isEqualTo(1);
+        int workspaceImportLimitStage = CmAgentFlyway.configure(dataSource).load().migrate().migrationsExecuted;
+        assertThat(workspaceImportLimitStage).isEqualTo(1);
 
         // 升级前的 Agent 运行保留历史身份，项目来源只用于升级后显式创建的会话与 Run。
         assertThat(jdbc.sql("SELECT agent_id, source_kind, project_id FROM runs WHERE id=:id")
@@ -171,7 +173,7 @@ class MigrationTest {
         assertThat(passwordStage).isEqualTo(1);
         assertThat(JdbcClient.create(dataSource).sql("SELECT ssh_auth_type FROM skill_sandbox_endpoints WHERE id='90000000-0000-0000-0000-000000000020'")
                 .query(String.class).single()).isEqualTo("KEY");
-        assertSchemaContract(firstStage + secondStage + passwordStage + descriptionStage + checkpointStage + importStage + requestStage + witnessStage + projectStage + localClientStage + clientProjectStage + projectChatStage + p1Stage + settingsStage,
+        assertSchemaContract(firstStage + secondStage + passwordStage + descriptionStage + checkpointStage + importStage + requestStage + witnessStage + projectStage + localClientStage + clientProjectStage + projectChatStage + p1Stage + settingsStage + workspaceImportLimitStage,
                 jdbcUrl, username, password);
         assertThat(JdbcClient.create(dataSource).sql("""
                         SELECT skills_json FROM run_skill_snapshots
@@ -183,6 +185,59 @@ class MigrationTest {
         verifySkillReleaseMigration(JdbcClient.create(dataSource));
         verifyExecutionModeContract(dataSource, jdbc);
         verifyWorkspaceSelectionContract(dataSource, jdbc);
+        verifyExpandedWorkspaceImportLimitConstraints(jdbc);
+    }
+
+    /** 双库验证 V37 将本机导入硬上限放宽至 16 文件（ordinal 0..15）、单文件 256 KiB、单批 512 KiB，超界仍由 CHECK 拒绝。 */
+    private static void verifyExpandedWorkspaceImportLimitConstraints(JdbcClient jdbc) {
+        String tenantId = "90000000-0000-0000-0000-000000000001";
+        String agentId = "90000000-0000-0000-0000-000000000003";
+        String importId = UUID.randomUUID().toString();
+        Timestamp now = Timestamp.from(java.time.Instant.now());
+        Timestamp expiresAt = Timestamp.from(java.time.Instant.now().plusSeconds(3600));
+
+        // 512 KiB 累计字节与 ordinal=15、256 KiB 单文件应被 V37 CHECK 约束放行。
+        jdbc.sql("""
+                INSERT INTO workspace_imports (id, tenant_id, principal_id, agent_id, display_name, manifest_digest,
+                    state, version, total_bytes, created_at, expires_at, reclaimed)
+                VALUES (:id, :tenantId, 'tester', :agentId, '大文档批次', :digest, 'DRAFT', 1, 524288, :now, :expiresAt, false)
+                """).param("id", importId).param("tenantId", tenantId).param("agentId", agentId)
+                .param("digest", "b".repeat(64)).param("now", now).param("expiresAt", expiresAt).update();
+        jdbc.sql("""
+                INSERT INTO workspace_import_files (tenant_id, import_id, file_id, ordinal, relative_path, size_bytes, sha256, uploaded)
+                VALUES (:tenantId, :importId, :fileId, 15, 'large.md', 262144, :sha256, false)
+                """).param("tenantId", tenantId).param("importId", importId).param("fileId", UUID.randomUUID().toString())
+                .param("sha256", "c".repeat(64)).update();
+
+        // 超过新硬上限 1 字节或第 17 个文件（ordinal=16）必须触发 V37 命名 CHECK 约束失败；
+        // PostgreSQL 返回 23514（DataIntegrityViolationException），MySQL 8.4 返回 HY000/3819（UncategorizedSQLException），均属 DataAccessException。
+        assertThatThrownBy(() -> jdbc.sql("""
+                INSERT INTO workspace_imports (id, tenant_id, principal_id, agent_id, display_name, manifest_digest,
+                    state, version, total_bytes, created_at, expires_at, reclaimed)
+                VALUES (:id, :tenantId, 'tester', :agentId, '超限批次', :digest, 'DRAFT', 1, 524289, :now, :expiresAt, false)
+                """).param("id", UUID.randomUUID().toString()).param("tenantId", tenantId).param("agentId", agentId)
+                .param("digest", "d".repeat(64)).param("now", now).param("expiresAt", expiresAt).update())
+                .isInstanceOf(org.springframework.dao.DataAccessException.class)
+                .hasMessageContaining("chk_workspace_imports_version_total_bytes");
+        assertThatThrownBy(() -> jdbc.sql("""
+                INSERT INTO workspace_import_files (tenant_id, import_id, file_id, ordinal, relative_path, size_bytes, sha256, uploaded)
+                VALUES (:tenantId, :importId, :fileId, 16, 'too-many.md', 1, :sha256, false)
+                """).param("tenantId", tenantId).param("importId", importId).param("fileId", UUID.randomUUID().toString())
+                .param("sha256", "e".repeat(64)).update())
+                .isInstanceOf(org.springframework.dao.DataAccessException.class)
+                .hasMessageContaining("chk_workspace_import_files_ordinal_size_bytes");
+        assertThatThrownBy(() -> jdbc.sql("""
+                INSERT INTO workspace_import_files (tenant_id, import_id, file_id, ordinal, relative_path, size_bytes, sha256, uploaded)
+                VALUES (:tenantId, :importId, :fileId, 1, 'too-big.md', 262145, :sha256, false)
+                """).param("tenantId", tenantId).param("importId", importId).param("fileId", UUID.randomUUID().toString())
+                .param("sha256", "f".repeat(64)).update())
+                .isInstanceOf(org.springframework.dao.DataAccessException.class)
+                .hasMessageContaining("chk_workspace_import_files_ordinal_size_bytes");
+
+        jdbc.sql("DELETE FROM workspace_import_files WHERE tenant_id = :tenantId AND import_id = :importId")
+                .param("tenantId", tenantId).param("importId", importId).update();
+        jdbc.sql("DELETE FROM workspace_imports WHERE tenant_id = :tenantId AND id = :importId")
+                .param("tenantId", tenantId).param("importId", importId).update();
     }
 
     /** 双库验证选择重建、跨租户/Agent 隔离、CAS 冲突以及运行选择不可覆盖。 */
@@ -462,7 +517,7 @@ class MigrationTest {
     }
 
     private static void assertSchemaContract(int migrationsExecuted, String jdbcUrl, String username, String password) {
-        assertThat(migrationsExecuted).isEqualTo(36);
+        assertThat(migrationsExecuted).isEqualTo(37);
 
         try (Connection connection = DriverManager.getConnection(jdbcUrl, username, password)) {
             assertThat(tableNames(connection)).containsAll(REQUIRED_TABLES);
@@ -489,6 +544,12 @@ class MigrationTest {
                     .contains("五", "已配对设备项目");
             assertThat(columnComments(connection, "conversations").get("workspace_protocol"))
                     .contains("五", "已配对设备项目");
+            assertThat(columnComments(connection, "workspace_imports").get("total_bytes"))
+                    .contains("512KiB");
+            assertThat(columnComments(connection, "workspace_import_files").get("ordinal"))
+                    .contains("0至15");
+            assertThat(columnComments(connection, "workspace_import_files").get("size_bytes"))
+                    .contains("256KiB");
             assertThat(indexNames(connection, "tool_definitions")).contains("idx_tool_definitions_tenant");
             assertThat(indexNames(connection, "tool_definitions")).contains("ux_tool_definitions_tenant_name");
             assertThat(indexNames(connection, "tool_definitions")).contains("idx_tool_definitions_tenant_deleted");

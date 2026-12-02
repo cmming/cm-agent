@@ -22,7 +22,8 @@ public record WorkspaceContextSnapshot(UUID tenantId, UUID agentId, UUID runId, 
         Objects.requireNonNull(tenantId); Objects.requireNonNull(agentId); Objects.requireNonNull(runId); Objects.requireNonNull(createdAt);
         resources = List.copyOf(resources);
         if (principalId == null || principalId.isBlank() || mappingDigest == null || !mappingDigest.matches("[a-f0-9]{64}")
-                || resources.isEmpty() || resources.size() > 8 || resources.stream().mapToInt(WorkspaceContextResource::sizeBytes).sum() > 65536
+                || resources.isEmpty() || resources.size() > WorkspaceImportLimits.MAX_FILES
+                || resources.stream().mapToInt(WorkspaceContextResource::sizeBytes).sum() > WorkspaceImportLimits.MAX_TOTAL_BYTES
                 || resources.stream().map(WorkspaceContextResource::path).distinct().count() != resources.size()
                 || !version(resources).equals(sha256)) throw new IllegalArgumentException("工作区快照身份、预算或摘要不合法");
     }

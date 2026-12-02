@@ -21,7 +21,7 @@ public final class WorkspaceImportProperties {
     private volatile long maxBytesPerTenant = 2097152;
     /** 草稿最长一小时，不随上传续期。 */
     private volatile Duration draftTtl = Duration.ofHours(1);
-    /** 完成后固定期限，最长三十天。 */
+    /** 完成后固定期限，默认三十天，硬上限九十天。 */
     private volatile Duration readyTtl = Duration.ofDays(30);
     /** 故障补偿和到期清理周期。 */
     private Duration cleanupInterval = Duration.ofMinutes(5);

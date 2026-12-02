@@ -150,10 +150,58 @@ class PlatformSettingsServiceTest {
                 .isInstanceOf(PlatformSettingsException.class)
                 .hasMessageContaining("参考资料单文件字节上限不能大于单次 Run 累计字节上限");
 
+        // 单主体字节配额 < 单次 Run 累计上限 拒绝（防止保存后构造 WorkspaceImportLimits 崩溃）
+        assertThatThrownBy(() -> f.service.updateSettings(WRITER, new UpdateCommand(
+                0L, "单主体配额小于单轮总字节",
+                Map.of(
+                        "cm-agent.workspace-context.max-file-bytes", 262_144,
+                        "cm-agent.workspace-context.max-total-bytes", 524_288,
+                        "cm-agent.workspace-context.imports.max-bytes-per-owner", 262_144
+                ),
+                Set.of())))
+                .isInstanceOf(PlatformSettingsException.class)
+                .hasMessageContaining("单主体导入字节配额不能小于单次 Run 参考资料累计字节上限");
+
+        // 超过新硬上限（例如单主体批次数 129、单文件 256KiB+1、就绪期 91 天）必须拒绝
+        assertThatThrownBy(() -> f.service.updateSettings(WRITER, new UpdateCommand(
+                0L, "超过主体批次硬上限",
+                Map.of("cm-agent.workspace-context.imports.max-imports-per-owner", 129),
+                Set.of())))
+                .isInstanceOf(PlatformSettingsException.class)
+                .extracting(ex -> ((PlatformSettingsException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.SYSTEM_SETTINGS_INVALID);
+
+        // 在新硬上限满载边界热更新工作区与本机导入配置，必须通过领域校验且可构造 WorkspaceImportLimits
+        PlatformSettingsView expanded = f.service.updateSettings(WRITER, new UpdateCommand(
+                0L, "放宽工作区与本机导入至新硬上限",
+                Map.of(
+                        "cm-agent.workspace-context.max-files", 16,
+                        "cm-agent.workspace-context.max-file-bytes", 262_144,
+                        "cm-agent.workspace-context.max-total-bytes", 524_288,
+                        "cm-agent.workspace-context.read-timeout", 10_000,
+                        "cm-agent.workspace-context.imports.max-imports-per-owner", 128,
+                        "cm-agent.workspace-context.imports.max-imports-per-tenant", 1_024,
+                        "cm-agent.workspace-context.imports.max-bytes-per-owner", 16L * 1024 * 1024,
+                        "cm-agent.workspace-context.imports.max-bytes-per-tenant", 256L * 1024 * 1024,
+                        "cm-agent.workspace-context.imports.ready-ttl", 90
+                ),
+                Set.of()));
+        assertThat(expanded.version()).isEqualTo(1L);
+        f.workspaceProperties.validate();
+        var activeLimits = f.workspaceProperties.getImports().limits(f.workspaceProperties);
+        assertThat(activeLimits.maxFiles()).isEqualTo(16);
+        assertThat(activeLimits.maxFileBytes()).isEqualTo(262_144);
+        assertThat(activeLimits.maxTotalBytes()).isEqualTo(524_288);
+        assertThat(activeLimits.ownerImports()).isEqualTo(128);
+        assertThat(activeLimits.tenantImports()).isEqualTo(1_024);
+        assertThat(activeLimits.ownerBytes()).isEqualTo(16L * 1024 * 1024);
+        assertThat(activeLimits.tenantBytes()).isEqualTo(256L * 1024 * 1024);
+        assertThat(activeLimits.readyTtl()).isEqualTo(Duration.ofDays(90));
+
         // MCP 已启用时禁止清空 allowed-origins
         f.mcpProperties.setEnabled(true);
         assertThatThrownBy(() -> f.service.updateSettings(WRITER, new UpdateCommand(
-                0L, "尝试清空 MCP Origin",
+                1L, "尝试清空 MCP Origin",
                 Map.of("cm-agent.mcp.allowed-origins", List.of()),
                 Set.of())))
                 .isInstanceOf(PlatformSettingsException.class)

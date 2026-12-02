@@ -11,8 +11,15 @@ class WorkspaceImportBodyReaderTest {
     @Test void 正文有界且流由读取任务关闭() throws Exception {
         var reader=new WorkspaceImportBodyReader();boolean[] closed={false};
         var input=new ByteArrayInputStream(new byte[100]){@Override public void close(){closed[0]=true;}};
-        try {assertThat(reader.read(()->input,3,Duration.ofSeconds(1))).hasSize(3);assertThat(input.available()).isEqualTo(97);assertThat(closed[0]).isTrue();}
-        finally {reader.close();}
+        try {
+            assertThat(reader.read(()->input,3,Duration.ofSeconds(1))).hasSize(3);
+            assertThat(input.available()).isEqualTo(97);
+            assertThat(closed[0]).isTrue();
+            assertThat(reader.read(() -> new ByteArrayInputStream(new byte[262_145]), 262_145, Duration.ofSeconds(1)))
+                    .hasSize(262_145);
+            assertThatThrownBy(() -> reader.read(() -> new ByteArrayInputStream(new byte[1]), 262_146, Duration.ofSeconds(1)))
+                    .isInstanceOf(IllegalArgumentException.class);
+        } finally {reader.close();}
     }
     @Test void 超时但底层忽略中断时仍保留真实并发占用不无限建线程() throws Exception {
         var reader=new WorkspaceImportBodyReader();var unblock=new CountDownLatch(1);var entered=new CountDownLatch(4);

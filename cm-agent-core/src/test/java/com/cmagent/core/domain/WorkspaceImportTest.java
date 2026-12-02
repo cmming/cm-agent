@@ -43,7 +43,41 @@ class WorkspaceImportTest {
         assertThatThrownBy(() -> draft.files().clear()).isInstanceOf(UnsupportedOperationException.class);
         assertThat(WorkspaceImport.digest(id, new WorkspaceImportScope(scope.tenantId(), "other", scope.agentId()), draft.files()))
                 .isNotEqualTo(draft.manifestDigest());
-        assertThatThrownBy(() -> new WorkspaceImportLimits(9,16384,32768,8,64,262144,2097152,Duration.ofHours(1),Duration.ofDays(30)))
+        // 验证放宽后的完整硬上限集合合法，且任一项超出 1 即被领域不变量拒绝。
+        var maxLimits = new WorkspaceImportLimits(16, 262_144, 524_288, 128, 1_024,
+                16L * 1024 * 1024, 256L * 1024 * 1024, Duration.ofHours(1), Duration.ofDays(90));
+        assertThat(maxLimits.maxFiles()).isEqualTo(16);
+        assertThat(maxLimits.maxFileBytes()).isEqualTo(262_144);
+        assertThat(maxLimits.maxTotalBytes()).isEqualTo(524_288);
+        assertThatThrownBy(() -> new WorkspaceImportLimits(17, 16384, 32768, 8, 64, 262144, 2097152, Duration.ofHours(1), Duration.ofDays(30)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new WorkspaceImportLimits(4, 262_145, 524_288, 8, 64, 524_288, 2097152, Duration.ofHours(1), Duration.ofDays(30)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new WorkspaceImportLimits(4, 262_144, 524_289, 8, 64, 1_048_576, 2097152, Duration.ofHours(1), Duration.ofDays(30)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new WorkspaceImportLimits(4, 16384, 32768, 129, 1_024, 262144, 2097152, Duration.ofHours(1), Duration.ofDays(30)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new WorkspaceImportLimits(4, 16384, 32768, 128, 1_025, 262144, 2097152, Duration.ofHours(1), Duration.ofDays(30)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new WorkspaceImportLimits(4, 16384, 32768, 8, 64, 16L * 1024 * 1024 + 1, 256L * 1024 * 1024, Duration.ofHours(1), Duration.ofDays(30)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new WorkspaceImportLimits(4, 16384, 32768, 8, 64, 16L * 1024 * 1024, 256L * 1024 * 1024 + 1, Duration.ofHours(1), Duration.ofDays(30)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new WorkspaceImportLimits(4, 16384, 32768, 8, 64, 262144, 2097152, Duration.ofHours(1), Duration.ofDays(91)))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        // 验证领域记录接受 256 KiB 单文件与 16 文件/512 KiB 批次，超界直接拒绝。
+        String maxText = "a".repeat(262_144);
+        var maxResource = new WorkspaceContextResource("max.txt", maxText, 262_144, WorkspaceContextResource.digest(maxText));
+        assertThat(maxResource.sizeBytes()).isEqualTo(262_144);
+        assertThatThrownBy(() -> new WorkspaceContextResource("over.txt", maxText + "a", 262_145, WorkspaceContextResource.digest(maxText + "a")))
+                .isInstanceOf(IllegalArgumentException.class);
+        var sixteenFiles = java.util.stream.IntStream.range(0, 16)
+                .mapToObj(i -> new WorkspaceImportFile(UUID.randomUUID(), "f-" + i + ".txt", 32_768, "a".repeat(64)))
+                .toList();
+        assertThat(WorkspaceImport.draft(UUID.randomUUID(), scope, "十六文件满载", sixteenFiles, now, now.plusSeconds(60)).totalBytes())
+                .isEqualTo(524_288L);
+        assertThatThrownBy(() -> new WorkspaceImportFile(UUID.randomUUID(), "over.txt", 262_145, "a".repeat(64)))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 }
