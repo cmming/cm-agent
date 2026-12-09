@@ -2,6 +2,7 @@ package com.cmagent.server.security;
 
 import com.cmagent.api.ApiErrorCode;
 import com.cmagent.api.ApiErrorResponse;
+import com.cmagent.server.desktop.DesktopSingleUseLoginService;
 import com.cmagent.server.web.RequestCorrelationFilter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
@@ -89,6 +90,9 @@ public class SecurityConfig {
                             "/api/local-client/bootstrap/**",
                             "/actuator/health"
                     ).permitAll();
+                    if (isDesktopSingleUseLoginAllowed()) {
+                        authorize.requestMatchers("/api/auth/desktop-login").permitAll();
+                    }
                     if (isPublicApiDocsAllowed()) {
                         authorize.requestMatchers("/swagger-ui/**", "/v3/api-docs/**").permitAll();
                     }
@@ -161,5 +165,28 @@ public class SecurityConfig {
             }
         }
         return true;
+    }
+
+    /**
+     * 仅在桌面启动器显式开启单机免密开关且处于非生产 local/test profile 时放行一次性登录端点。
+     */
+    private boolean isDesktopSingleUseLoginAllowed() {
+        Boolean enabled = environment.getProperty(
+                DesktopSingleUseLoginService.ENABLED_PROPERTY, Boolean.class, Boolean.FALSE);
+        if (!Boolean.TRUE.equals(enabled)) {
+            return false;
+        }
+        boolean hasAllowed = false;
+        for (String profile : environment.getActiveProfiles()) {
+            if ("production".equalsIgnoreCase(profile)
+                    || "prod".equalsIgnoreCase(profile)
+                    || "supabase".equalsIgnoreCase(profile)) {
+                return false;
+            }
+            if ("local".equalsIgnoreCase(profile) || "test".equalsIgnoreCase(profile)) {
+                hasAllowed = true;
+            }
+        }
+        return hasAllowed;
     }
 }

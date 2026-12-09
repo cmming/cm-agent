@@ -366,18 +366,58 @@ HTTP正文总等待5秒、4个无队列读取槽；真实底层流若不响应�
 
 启用前应按[设备项目交付账本](superpowers/progress/2026-11-09-client-project-workspace-delivery-ledger.md)复核 Rocky 双库迁移与注释、远程 HTTPS、真实 Windows 目录/文件竞争与进程树停止、设备撤销、真实 Provider、浏览器及客户端崩溃/重启等门禁。历史记录不能替代对当前版本与目标环境的验证；提交与部署状态分别以 Git 和目标环境为准。
 
-## Windows x64 桌面试装
+## Windows x64 桌面版与试装
 
-试装包自带 Java 21，以当前 Windows 用户身份运行。启动器监听 `127.0.0.1:18180` 并打开 V2 聊天页，关闭启动器窗口会停止本机服务。
+桌面包自带 Java 21，以当前 Windows 用户身份运行。启动器默认监听 `127.0.0.1:18180` 并打开 V2 聊天页，关闭启动器窗口会依次停止本机服务与内嵌数据库。
+
+18180 被其他程序占用时，启动器会自动改用系统分配的回环临时端口（最多尝试 3 个），本机项目来源白名单随实际端口生成。浏览器 localStorage 按端口隔离，换端口后控制台的本地偏好需要重新设置，因此仍优先使用固定端口。通过 `CM_AGENT_PILOT_PORT` 显式指定的端口不会回退，端口被占用时启动失败，窗口显示错误码 `PILOT_PORT_UNAVAILABLE` 和诊断编号。
+
+启动器按安装包是否内置 PostgreSQL 16 运行时自动选择模式（也可用 `CM_AGENT_PILOT_MODE=standalone|external` 显式覆盖）：
+
+### 离线单机模式（免数据库配置，内嵌 PostgreSQL 16）
+
+安装包内置了 `app\postgres`（或配置了 `CM_AGENT_PILOT_POSTGRES_DIR`）且未显式指定 `external` 时，启动器自动进入离线单机模式，默认数据目录为独立的 `%LOCALAPPDATA%\CM Agent Desktop Data`（可通过 `CM_AGENT_PILOT_HOME` 覆盖），避免被同机历史试装目录中的 `pilot.properties` 干扰：
+
+1. **内嵌数据库：** 自动查找打包进应用镜像的 `app\postgres`（或环境变量 `CM_AGENT_PILOT_POSTGRES_DIR`）中的 PostgreSQL 16 运行时，首次运行自动执行 `initdb`（UTF-8、`--locale=C`、`scram-sha-256`）并在空闲回环端口启动数据库，自动建库 `cm_agent` 并运行全部 29 个 PostgreSQL Flyway 迁移。
+2. **自动密钥管理：** 首次启动自动使用加密安全随机数生成内嵌数据库密码、JWT 签名密钥、256 位 AES 模型凭据主密钥与初始管理员密码，写入当前登录用户的 Windows 凭据管理器（前缀 `CM-Agent/Desktop/`）；数据目录中的 `desktop-meta.properties` 仅保存节点标识和凭据引用，不存明文秘密。后续启动时凭据缺失会拒绝启动（错误码 `PILOT_CREDENTIAL_UNAVAILABLE`），不会覆盖既有主密钥。
+3. **一键免密打开与手工登录：** 启动器窗口点击「打开聊天」时会签发仅限本机回环、60 秒有效的一次性登录票据，浏览器直接写入 HttpOnly 会话 Cookie 并进入 V2 聊天页。需要在无痕窗口或其他标签页手工登录时，可点击窗口上的「复制管理员密码」复制 `admin` 账号密码。
+4. **高级覆盖：** 如需在离线单机版登记受信任的本机命令工具链，可在数据目录新增可选的 `desktop-override.properties`；其中的配置优先级低于固定安全项与凭据库秘密，不能覆盖监听地址、数据库凭据或密钥。
+
+### 独立窗口桌面版（Electron 外壳 + 内嵌 PostgreSQL 16）
+
+除了原 `jpackage` + 外部浏览器试装方式外，仓库提供基于 Electron 的独立桌面外壳（[cm-agent-desktop](../cm-agent-desktop)），双击 `CM Agent.exe` 后直接在原生独立窗口中展示启动进度页并无缝进入 V3 控制台，提供中文菜单栏、系统托盘、单实例激活，关闭窗口时通过私有标准输入管道优雅停止 Spring 与内嵌 PostgreSQL 16（主进程异常退出时也会自动触发 EOF 停机，防止残留孤儿进程）。
+
+构建步骤（Windows x64 + JDK 21 + Node.js）：
+
+```powershell
+Push-Location .\cm-agent-desktop
+$env:ELECTRON_MIRROR = 'https://npmmirror.com/mirrors/electron/'
+npm install
+Pop-Location
+
+$env:JAVA_HOME = 'C:\path\to\jdk-21'; $env:Path = "$env:JAVA_HOME\bin;$env:Path"
+mvn -q -pl cm-agent-server -am -DskipTests install
+mvn -q -pl cm-agent-server -DskipTests package spring-boot:repackage
+
+.\scripts\package-windows-desktop.ps1 `
+  -JavaHome $env:JAVA_HOME `
+  -ServerJar '.\cm-agent-server\target\cm-agent-server-0.1.0-SNAPSHOT.jar' `
+  -OutputDirectory '.\output\cm-agent-desktop-0.1.0' `
+  -PostgresZip '.\output\downloads\postgresql-16.16-3-windows-x64-binaries.zip'
+```
+
+### 外部 JDBC 试装模式
+
+安装包未内置 PostgreSQL 16，或显式设置 `CM_AGENT_PILOT_MODE=external` 时，沿用既有外部数据库试装流程与 `%LOCALAPPDATA%\CM Agent Pilot Data` 目录：
 
 1. 试装管理员在当前用户的 `%LOCALAPPDATA%\CM Agent Pilot Data` 下准备 `pilot.properties`，参考[试装配置模板](../scripts/windows-pilot.properties.example)。数据源使用已配置的 JDBC。凭据文件和运行状态目录应仅允许当前用户及 Windows 系统账户访问。
 2. 安装 MSI，从开始菜单打开 **CM Agent Pilot**，并使用该试装服务的账号登录。有独立测试需要时，可通过 `CM_AGENT_PILOT_HOME` 和 `CM_AGENT_PILOT_PORT` 指定单独的本机目录和端口。
 3. 管理员预先配置模型和项目 Agent，并通过 `POST /api/projects/tools/agents/{agentId}` 为该 Agent 准备固定项目工具授权。聊天页选择项目模式与 Agent，再点击「选择文件夹」。新会话的项目绑定从创建起固定。
 4. 聊天页默认「高风险时询问」。三档均只使用已获准项目及工具链，命令参数采用部署配置的固定组合。文件修改、命令执行和发给在线模型的项目片段按当前 Run 的授权决定执行或显示审批。
 
-启动失败时按窗口显示的诊断编号查询数据目录下的 `launcher.log`。数据库不可用时由试装管理员检查现有数据源和账号。免数据库配置的安装在桌面持久化改造后另行验收。
+启动失败时按窗口显示的诊断编号查询数据目录下的 `launcher.log`；离线单机模式内嵌数据库日志位于数据目录的 `postgres.log`。常见稳定错误码包括：`PILOT_POSTGRES_MISSING`（未找到内嵌 PostgreSQL 16）、`PILOT_POSTGRES_VERSION_UNSUPPORTED`（非 16 主版本）、`PILOT_POSTGRES_DATA_CORRUPT`（`pgdata` 损坏或非空无版本标记）、`PILOT_POSTGRES_INIT_FAILED` / `PILOT_POSTGRES_START_FAILED`、`PILOT_POSTGRES_ALREADY_RUNNING`、`PILOT_CREDENTIAL_UNAVAILABLE` 和 `PILOT_PORT_UNAVAILABLE`。
 
-构建需要 Windows x64、JDK 21 和 WiX v3。使用 Maven 生成 Spring Boot 可执行 Server JAR，再执行[打包脚本](../scripts/package-windows-pilot.ps1)。脚本输出 MSI、SHA-256 校验文件和包含运行时的应用镜像。它在暂存副本中移除内嵌的 `application*` 配置，运行时只加载外部试装配置。
+构建需要 Windows x64、JDK 21（构建 MSI 另需 WiX v3；免安装绿色文件夹使用 `-Type AppImage`）。使用 Maven 生成 Spring Boot 可执行 Server JAR，再执行[打包脚本](../scripts/package-windows-pilot.ps1)。打包离线单机版时，通过 `-PostgresZip <官方 PostgreSQL 16 Windows x64 zip>` 或 `-PostgresDirectory <已解压的 PG 16 目录>` 将裁剪后的 `bin`/`lib`/`share` 随包打入 `app\postgres`。脚本在暂存副本中移除内嵌的 `application*` 配置，确保构建机开发配置不会进入安装包。
 
 ## 本机运行管理脚本
 

@@ -1,11 +1,13 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string] $JavaHome,
     [Parameter(Mandatory)] [string] $ServerJar,
     [Parameter(Mandatory)] [string] $OutputDirectory,
     [ValidateSet('AppImage', 'Msi')] [string] $Type = 'Msi',
     [ValidatePattern('^\d+\.\d+\.\d+$')] [string] $Version = '0.1.0',
-    [string] $WixDirectory
+    [string] $WixDirectory,
+    [string] $PostgresDirectory,
+    [string] $PostgresZip
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,6 +24,10 @@ if ($release -notmatch '(?m)^JAVA_VERSION="21(?:\.|")' -or $release -notmatch '(
 $jpackage = Join-Path $javaDirectory 'bin/jpackage.exe'
 if (!(Test-Path -LiteralPath $jpackage -PathType Leaf)) {
     throw '指定的 JDK 缺少 jpackage.exe。'
+}
+
+if ($PostgresDirectory -and $PostgresZip) {
+    throw '请只指定 -PostgresDirectory 或 -PostgresZip 之一，不能同时提供。'
 }
 
 $output = [IO.Directory]::CreateDirectory([IO.Path]::GetFullPath($OutputDirectory)).FullName
@@ -76,6 +82,70 @@ function Set-PilotServerJar([string] $Path) {
     }
 }
 
+function Resolve-PostgresRoot([string] $CandidateDirectory) {
+    $resolved = (Resolve-Path -LiteralPath $CandidateDirectory).Path
+    $roots = @($resolved, (Join-Path $resolved 'pgsql'))
+    foreach ($root in $roots) {
+        if ((Test-Path -LiteralPath (Join-Path $root 'bin/initdb.exe') -PathType Leaf) -and
+                (Test-Path -LiteralPath (Join-Path $root 'bin/pg_ctl.exe') -PathType Leaf) -and
+                (Test-Path -LiteralPath (Join-Path $root 'bin/postgres.exe') -PathType Leaf)) {
+            return $root
+        }
+    }
+    throw '指定的 PostgreSQL 目录缺少 bin/initdb.exe、bin/pg_ctl.exe 或 bin/postgres.exe。'
+}
+
+function Expand-PostgresZipSafely([string] $ZipPath, [string] $DestinationRoot) {
+    $resolvedZip = (Resolve-Path -LiteralPath $ZipPath).Path
+    $destFull = [IO.Path]::GetFullPath($DestinationRoot)
+    if (!$destFull.EndsWith([IO.Path]::DirectorySeparatorChar)) {
+        $destFull += [IO.Path]::DirectorySeparatorChar
+    }
+    $archive = [IO.Compression.ZipFile]::OpenRead($resolvedZip)
+    try {
+        foreach ($entry in $archive.Entries) {
+            $normalizedRelative = $entry.FullName -replace '/', '\'
+            $targetPath = [IO.Path]::GetFullPath((Join-Path $DestinationRoot $normalizedRelative))
+            if (!$targetPath.StartsWith($destFull, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "PostgreSQL 压缩包包含非法路径：$($entry.FullName)"
+            }
+            if ($entry.FullName.EndsWith('/')) {
+                [IO.Directory]::CreateDirectory($targetPath) | Out-Null
+            } else {
+                $parent = Split-Path -Parent $targetPath
+                if ($parent) {
+                    [IO.Directory]::CreateDirectory($parent) | Out-Null
+                }
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $targetPath, $true)
+            }
+        }
+    } finally {
+        $archive.Dispose()
+    }
+}
+
+function Copy-EmbeddedPostgresRuntime([string] $SourceRoot, [string] $TargetDirectory) {
+    $postgresExe = Join-Path $SourceRoot 'bin/postgres.exe'
+    $versionOutput = (& $postgresExe --version 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $versionOutput -notmatch '(?i)PostgreSQL\)\s+16(?:\.\d+|\b)') {
+        throw "内嵌数据库必须为 PostgreSQL 16，当前检测到：$versionOutput"
+    }
+    [IO.Directory]::CreateDirectory($TargetDirectory) | Out-Null
+    # 仅保留运行和迁移必需的 bin/lib/share，剔除 pgAdmin、StackBuilder、doc、include 与调试符号以减小安装包体积。
+    foreach ($subdir in @('bin', 'lib', 'share')) {
+        $src = Join-Path $SourceRoot $subdir
+        if (!(Test-Path -LiteralPath $src -PathType Container)) {
+            throw "PostgreSQL 16 运行时缺少必需目录：$subdir"
+        }
+        Copy-Item -LiteralPath $src -Destination (Join-Path $TargetDirectory $subdir) -Recurse -Force
+    }
+    foreach ($required in @('bin/initdb.exe', 'bin/pg_ctl.exe', 'bin/postgres.exe')) {
+        if (!(Test-Path -LiteralPath (Join-Path $TargetDirectory $required) -PathType Leaf)) {
+            throw "精简后的 PostgreSQL 运行时缺少必需文件：$required"
+        }
+    }
+}
+
 function Invoke-Jpackage([string[]] $Arguments) {
     & $jpackage @Arguments
     if ($LASTEXITCODE -ne 0) {
@@ -103,6 +173,16 @@ try {
     $stagedJar = Join-Path $payloadStage.FullName 'cm-agent-server.jar'
     Copy-Item -LiteralPath $sourceJar -Destination $stagedJar
     Set-PilotServerJar -Path $stagedJar
+    if ($PostgresZip -or $PostgresDirectory) {
+        $postgresSource = $PostgresDirectory
+        if ($PostgresZip) {
+            $extractDir = New-Item -ItemType Directory -Path (Join-Path $build.FullName 'postgres-extract')
+            Expand-PostgresZipSafely -ZipPath $PostgresZip -DestinationRoot $extractDir.FullName
+            $postgresSource = $extractDir.FullName
+        }
+        $postgresRoot = Resolve-PostgresRoot -CandidateDirectory $postgresSource
+        Copy-EmbeddedPostgresRuntime -SourceRoot $postgresRoot -TargetDirectory (Join-Path $payloadStage.FullName 'postgres')
+    }
     Invoke-Jpackage -Arguments @('--type', 'app-image', '--name', $appName, '--app-version', $Version,
         '--input', $payloadStage.FullName, '--dest', $image.FullName, '--main-jar', 'cm-agent-server.jar',
         '--main-class', 'org.springframework.boot.loader.launch.JarLauncher',

@@ -146,6 +146,48 @@ public class AuthController {
         return new LoginResponse(TENANT_ID.toString(), configuredUsername, displayName, permissions, token);
     }
 
+    /**
+     * 供同包 {@link DesktopLoginController} 复用：在桌面一次性票据校验通过后签发与普通登录完全一致的
+     * HttpOnly 会话 Cookie，并写入安全审计，避免两处权限计算漂移。
+     *
+     * @param httpRequest  当前 HTTP 请求
+     * @param httpResponse 当前 HTTP 响应
+     */
+    void issueDesktopBootstrapCookie(HttpServletRequest httpRequest, HttpServletResponse httpResponse) {
+        if (!bootstrapAdminProperties.isBootstrapAdminEnabled()) {
+            auditDesktopLogin("FAILED", "bootstrap admin 未启用");
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "bootstrap admin 未启用");
+        }
+        String configuredUsername = bootstrapAdminProperties.getBootstrapAdminUsername();
+        String displayName = bootstrapAdminProperties.getBootstrapAdminDisplayName();
+        List<String> permissions = projectLoginPermissions();
+        String token = jwtService.createToken(TENANT_ID, configuredUsername, displayName, permissions);
+        httpResponse.addHeader(
+                HttpHeaders.SET_COOKIE,
+                ConsoleSessionCookie.active(token, httpRequest.isSecure()).toString()
+        );
+        auditDesktopLogin("SUCCEEDED", "桌面一次性票据登录成功");
+        log.info("桌面一次性登录成功。principalId={}, tenantId={}", configuredUsername, TENANT_ID);
+    }
+
+    /**
+     * 记录桌面一次性登录的成功或拒绝审计，不记录任何票据原文。
+     *
+     * @param status  审计结果状态（SUCCEEDED / FAILED）
+     * @param message 已脱敏的中文原因
+     */
+    void auditDesktopLogin(String status, String message) {
+        auditAppender.append(
+                TENANT_ID,
+                bootstrapAdminProperties.getBootstrapAdminUsername(),
+                "DESKTOP_LOGIN",
+                "AUTH",
+                "desktop-single-use-ticket",
+                status,
+                message
+        );
+    }
+
     /** 只在完整本机部署或显式配置系统配置权限时追加白名单权限；默认均保持原固定登录权限集合。 */
     private List<String> projectLoginPermissions() {
         bootstrapAdminProperties.validateSettingsPermissions();

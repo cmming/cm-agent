@@ -1,0 +1,13 @@
+{
+  "name": "cm-agent-desktop",
+  "version": "0.1.0",
+  "description": "CM Agent 离线单机桌面应用外壳（Electron + 内嵌 PostgreSQL 16 + Java 21）",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "35.1.5"
+  }
+}
