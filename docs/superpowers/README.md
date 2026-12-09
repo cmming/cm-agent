@@ -6,6 +6,7 @@
 
 ## 2026-11-13 之后的工作包
 
+- [2026-12-09 非 MySQL 环境 `/api/tools/local-examples` 405 修复](progress/2026-12-09-local-examples-non-mysql-405-fix-ledger.md)：恢复 `LocalToolExampleController` 常驻装配并经 `ObjectProvider<MysqlLocalExampleService>` 降级，避免桌面版（`local` + 内嵌 PostgreSQL）、`test`、`memory` 与生产类 profile 下 `GET /api/tools/local-examples` 落入 `ToolController` `PUT/DELETE /api/tools/{id}` 触发 HTTP 405，同时保持认证与权限审计前置以及非允许环境零执行器、零安装服务边界。
 - [2026-12-01 V3 下线独立项目管理页（方案 A 全量能力归位）](progress/2026-12-01-v3-retire-projects-page-ledger.md)：删除 `/console/v3/projects.html` 并将 6 项原独有能力归位至 V3 聊天侧栏设置弹窗与多来源项目登记、右侧工作台脱敏正文搜索、`project-operations.js`（工作台运行记录 Tab + `runs.html` 详情联动 `RunController` 项目上下文）及 `tools.html` 固定 `project_*` 工具目录登记；旧书签兼容 302 跳转至 `/console/v3/chat.html`（严格校验 UUID），保持 V1/V2 兼容与零数据库迁移。
 - [2026-12-01 V3 聊天页「文件与资料」第三期改造（项目引用到对话 + 项目外额外参考资料）](progress/2026-12-01-v3-chat-files-panel-phase3-ledger.md)：零数据库迁移落地项目文件 `@path` 受控引用（`ProjectFileReferenceValidator` + `<referenced-project-files>` 非权威只读定位块 + `#v3ReferencedFilesBar`）与固定 Agent 项目会话的项目外额外参考资料（默认 `NONE`、支持 `SELECTED`/`IMPORTED` 与 `projectContext` 运行期并存、保留协议 `4`/`5` 与 `D2` 首发锁定、工作台双槽位同时呈现与双分组菜单）。
 - [2026-11-30 V3 普通会话参考资料只读列表与预览（第二期）](progress/2026-11-30-v3-chat-files-panel-phase2-ledger.md)：后端新增 `WorkspacePreviewService` 与会话/草稿 6 个只读预览接口（复用安全读取、导入 `READ` 租约、`SensitiveDataRedactor` 脱敏与 `Cache-Control: no-store`），前端复用 `project-file-preview.js` 实现普通会话双栏浏览与页内搜索。

@@ -854,6 +854,48 @@ class ToolControllerTest {
         return jwtService.createToken(tenantId, principalId, "测试主体", permissions);
     }
 
+    @Test
+    void 非mysql环境访问内置示例目录返回空数组而非落入工具路径触发405() throws Exception {
+        String adminToken = token(TENANT_A, "admin", List.of("tool:read", "tool:grant"));
+        String readOnlyToken = token(TENANT_A, "viewer", List.of("tool:read"));
+        String noPermToken = token(TENANT_A, "guest", List.of());
+
+        mockMvc.perform(get("/api/tools/local-examples"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("UNAUTHORIZED"));
+
+        mockMvc.perform(get("/api/tools/local-examples")
+                        .header("Authorization", bearer(noPermToken)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+        verify(auditAppender).accessDenied(any(), org.mockito.ArgumentMatchers.eq("TOOL"),
+                org.mockito.ArgumentMatchers.eq("local-examples"),
+                org.mockito.ArgumentMatchers.eq("tool:read"), anyString());
+
+        // 完整 MVC 上下文中同时存在 ToolController(PUT/DELETE /{id}) 与 LocalToolExampleController，
+        // 回归验证非 mysql 环境不会因缺失端点而返回 405 Method Not Allowed。
+        mockMvc.perform(get("/api/tools/local-examples")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$").isArray())
+                .andExpect(jsonPath("$.length()").value(0));
+
+        mockMvc.perform(post("/api/tools/local-examples/echo")
+                        .header("Authorization", bearer(readOnlyToken)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+        verify(auditAppender).accessDenied(any(), org.mockito.ArgumentMatchers.eq("TOOL"),
+                org.mockito.ArgumentMatchers.eq("echo"),
+                org.mockito.ArgumentMatchers.eq("tool:grant"), anyString());
+
+        mockMvc.perform(post("/api/tools/local-examples/echo")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("RUNTIME_ERROR"))
+                .andExpect(jsonPath("$.message").value("请求资源不存在"))
+                .andExpect(jsonPath("$.errorId").isNotEmpty());
+    }
+
     /**
      * 验证或支持 {@code bearer} 所描述的测试场景。
      *

@@ -1,5 +1,10 @@
 # 发布说明
 
+## 未发布：修复非 MySQL 环境下工具治理页 `/api/tools/local-examples` 405 报错
+
+- 恢复 `LocalToolExampleController` 常驻装配并通过 `ObjectProvider<MysqlLocalExampleService>` 延迟判定服务可用性，修复桌面客户端（`local` + 内嵌 PostgreSQL 16）、`test`、`memory` 及生产类 profile 打开工具治理页时因端点缺失落入 `ToolController` `PUT/DELETE /api/tools/{id}` 而返回 `405 Method Not Allowed` 的问题。
+- 认证、权限校验（`tool:read`、`tool:grant`）与拒绝审计维持前置；非 `mysql + jdbc` 或生产类 profile 继续不装配 `MysqlLocalExampleService` 与内置执行器，查询返回 `200 []`、安装返回统一脱敏 `404`。详细变更与验证记录见[实施账本](superpowers/progress/2026-12-09-local-examples-non-mysql-405-fix-ledger.md)。
+
 ## 未发布：V3 系统配置页面（白名单热生效 + 只读诊断）
 
 - 新增默认 V3 控制台「系统配置」页面（`/console/v3/settings.html` 及短路径 `/console/v3/settings`）与后端接口 `GET/PUT /api/system-settings`；V1/V2 不新增入口。

@@ -11,6 +11,7 @@ import com.cmagent.server.service.MysqlLocalExampleService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.MediaType;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.test.web.servlet.MockMvc;
@@ -44,7 +45,9 @@ class LocalToolExampleControllerTest {
         permissions = mock(PermissionEvaluator.class);
         auditAppender = mock(AuditAppender.class);
         service = mock(MysqlLocalExampleService.class);
-        mvc = MockMvcBuilders.standaloneSetup(new LocalToolExampleController(permissions, auditAppender, service)).build();
+        mvc = MockMvcBuilders.standaloneSetup(
+                new LocalToolExampleController(permissions, auditAppender, provider(service))
+        ).build();
     }
 
     @Test
@@ -83,6 +86,34 @@ class LocalToolExampleControllerTest {
                         .contentType(MediaType.APPLICATION_JSON))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.installed").value(true));
+    }
+
+    @Test
+    void 服务未启用时仍校验权限并返回空目录或404() throws Exception {
+        MockMvc unavailableMvc = MockMvcBuilders.standaloneSetup(
+                new LocalToolExampleController(permissions, auditAppender, provider(null))
+        ).build();
+
+        when(permissions.check(any(PrincipalRef.class), eq("tool:read"))).thenReturn(AuthorizationDecision.deny("缺少读取权限"));
+        unavailableMvc.perform(get("/api/tools/local-examples").principal(authentication()))
+                .andExpect(status().isForbidden());
+        verify(auditAppender).accessDenied(any(PrincipalRef.class), eq("TOOL"), eq("local-examples"),
+                eq("tool:read"), anyString());
+
+        allow();
+        unavailableMvc.perform(get("/api/tools/local-examples").principal(authentication("tool:read")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$").isArray())
+                .andExpect(jsonPath("$.length()").value(0));
+        unavailableMvc.perform(post("/api/tools/local-examples/echo").principal(authentication("tool:grant")))
+                .andExpect(status().isNotFound());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ObjectProvider<MysqlLocalExampleService> provider(MysqlLocalExampleService instance) {
+        ObjectProvider<MysqlLocalExampleService> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(instance);
+        return provider;
     }
 
     /**

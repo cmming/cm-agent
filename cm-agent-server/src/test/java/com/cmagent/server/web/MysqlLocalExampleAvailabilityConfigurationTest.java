@@ -28,6 +28,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -37,17 +38,46 @@ class MysqlLocalExampleAvailabilityConfigurationTest {
             .withUserConfiguration(LocalExampleTestConfiguration.class);
 
     @Test
-    /**
-     * 验证方法名称所描述的业务行为。
-     */
-    void mysqlMemory正常启动且不装配安装服务或端点() {
+    void mysqlMemory正常启动不装配安装服务且目录返回空列表安装返回404() {
         contextRunner
                 .withPropertyValues("cm-agent.persistence.mode=memory")
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context).doesNotHaveBean(MysqlLocalExampleService.class);
-                    assertThat(context).doesNotHaveBean(LocalToolExampleController.class);
+                    assertThat(context).hasSingleBean(LocalToolExampleController.class);
+
+                    MockMvc mvc = MockMvcBuilders.standaloneSetup(context.getBean(LocalToolExampleController.class)).build();
+                    mvc.perform(get("/api/tools/local-examples").principal(authentication("tool:read")))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$").isArray())
+                            .andExpect(jsonPath("$.length()").value(0));
+                    mvc.perform(post("/api/tools/local-examples/echo").principal(authentication("tool:grant")))
+                            .andExpect(status().isNotFound());
                 });
+    }
+
+    @Test
+    void 非mysql或生产profile不装配安装服务且目录返回空列表安装返回404() {
+        for (String[] profiles : new String[][]{{"local"}, {"mysql", "prod"}, {"mysql", "production"}, {"mysql", "supabase"}}) {
+            new ApplicationContextRunner()
+                    .withInitializer(context -> context.getEnvironment().setActiveProfiles(profiles))
+                    .withUserConfiguration(LocalExampleTestConfiguration.class)
+                    .withPropertyValues("cm-agent.persistence.mode=jdbc")
+                    .withBean(TransactionOperations.class, () -> mock(TransactionOperations.class))
+                    .run(context -> {
+                        assertThat(context).hasNotFailed();
+                        assertThat(context).doesNotHaveBean(MysqlLocalExampleService.class);
+                        assertThat(context).hasSingleBean(LocalToolExampleController.class);
+
+                        MockMvc mvc = MockMvcBuilders.standaloneSetup(context.getBean(LocalToolExampleController.class)).build();
+                        mvc.perform(get("/api/tools/local-examples").principal(authentication("tool:read")))
+                                .andExpect(status().isOk())
+                                .andExpect(jsonPath("$").isArray())
+                                .andExpect(jsonPath("$.length()").value(0));
+                        mvc.perform(post("/api/tools/local-examples/echo").principal(authentication("tool:grant")))
+                                .andExpect(status().isNotFound());
+                    });
+        }
     }
 
     @Test
