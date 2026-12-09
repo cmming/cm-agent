@@ -97,6 +97,56 @@ class LocalProjectControllerTest {
         verify(service, never()).prepareAgentTools(any(), any());
     }
 
+    @Test void Agent项目工具档位查询与同步遵循JWT主体和本机边界并拒绝非法档位() throws Exception {
+        UUID agent = UUID.randomUUID();
+        var initial = new LocalProjectService.AgentProjectToolsView(agent, "NONE", false, true, List.of());
+        var updated = new LocalProjectService.AgentProjectToolsView(
+                agent, "READ_ONLY", true, true, List.of("project_list_files", "project_read_file", "project_search_files"));
+        when(service.agentProjectTools(any(), eq(agent))).thenReturn(initial);
+        when(service.updateAgentProjectTools(any(), eq(agent), eq(LocalProjectToolCatalog.ProjectToolProfile.READ_ONLY)))
+                .thenReturn(updated);
+
+        mvc.perform(get("/api/projects/tools/agents/{id}", agent).with(auth()))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.profile").value("NONE"))
+                .andExpect(jsonPath("$.readable").value(false))
+                .andExpect(jsonPath("$.manageable").value(true));
+        verify(service).agentProjectTools(
+                argThat(p -> tenant.equals(p.tenantId()) && "Owner".equals(p.principalId())), eq(agent));
+
+        mvc.perform(put("/api/projects/tools/agents/{id}", agent).with(auth())
+                        .contentType("application/json")
+                        .content("{\"profile\":\"READ_ONLY\"}"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.profile").value("READ_ONLY"))
+                .andExpect(jsonPath("$.readable").value(true))
+                .andExpect(jsonPath("$.grantedTools.length()").value(3));
+
+        // 缺少或传入非法档位必须在请求校验层拒绝，不调用服务层。
+        mvc.perform(put("/api/projects/tools/agents/{id}", agent).with(auth())
+                        .contentType("application/json")
+                        .content("{}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(put("/api/projects/tools/agents/{id}", agent).with(auth())
+                        .contentType("application/json")
+                        .content("{\"profile\":\"UNKNOWN_TIER\"}"))
+                .andExpect(status().isBadRequest());
+
+        reset(service);
+        when(boundary.permits(any())).thenReturn(false);
+        mvc.perform(get("/api/projects/tools/agents/{id}", agent).with(auth()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorId").value("safe-error-id"));
+        mvc.perform(put("/api/projects/tools/agents/{id}", agent).with(auth())
+                        .contentType("application/json")
+                        .content("{\"profile\":\"FULL\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorId").value("safe-error-id"));
+        verifyNoInteractions(service);
+    }
+
     private org.springframework.test.web.servlet.request.RequestPostProcessor auth() {
         return authentication(new UsernamePasswordAuthenticationToken(new JwtService.JwtSession(tenant, "Owner", "测试", List.of("project:read")), null, List.of()));
     }

@@ -101,6 +101,41 @@
     const conversationLoadRevision = core.createLoadRevisionGate();
     const agentDetailRevision = core.createLoadRevisionGate();
     const agentSkillRevision = core.createLoadRevisionGate();
+    const agentProjectToolsRevision = core.createLoadRevisionGate();
+    const chatProjectToolsRevision = core.createLoadRevisionGate();
+    const PROJECT_TOOL_PROFILES = Object.freeze([
+        {
+            key: "NONE",
+            label: "关闭",
+            badge: "已关闭",
+            description: "禁止访问任何本机项目文件或命令，仅使用该 Agent 自身业务工具。"
+        },
+        {
+            key: "READ_ONLY",
+            label: "仅只读",
+            badge: "仅只读",
+            description: "可列出项目目录、读取脱敏文件内容、搜索代码（3 项只读工具）。"
+        },
+        {
+            key: "READ_WRITE",
+            label: "读写（受控）",
+            badge: "读写（受控）",
+            description: "包含只读与受控文件修改/撤销（6 项工具，写操作仍走高风险审批）。"
+        },
+        {
+            key: "FULL",
+            label: "完整研发",
+            badge: "完整研发",
+            description: "包含读写与预置固定工具链命令执行（全部 11 项受管项目工具）。"
+        }
+    ]);
+    const PROJECT_TOOL_PROFILE_LABELS = Object.freeze({
+        NONE: "已关闭",
+        READ_ONLY: "仅只读",
+        READ_WRITE: "读写（受控）",
+        FULL: "完整研发",
+        CUSTOM: "自定义"
+    });
     const runDetailRevision = core.createLoadRevisionGate();
     const modelConfigLoadRevision = core.createLoadRevisionGate();
     const modelConfigDetailRevision = core.createLoadRevisionGate();
@@ -816,6 +851,9 @@
             state.selectedAgent = agent;
             renderAgentDetail(agent);
             void loadAgentSkillBindings(agent.id, agentSkillRevision.issue(), session);
+            if (typeof loadAgentProjectTools === "function") {
+                void loadAgentProjectTools(agent.id, agentProjectToolsRevision.issue(), session);
+            }
             return true;
         } catch (error) {
             if (!sessionEpoch.isCurrent(session)
@@ -870,6 +908,9 @@
             ["工具数量", Array.isArray(agent.toolIds) ? agent.toolIds.length : 0],
             ["System Prompt", agent.systemPrompt]
         ]);
+        const projectToolsSection = element("section", {className: "detail-section agent-project-tools-section"});
+        projectToolsSection.id = "agentProjectToolsSection";
+        projectToolsSection.hidden = true;
         const toolsSection = element("section", {className: "detail-section"});
         toolsSection.append(element("h3", {text: "已关联工具"}));
         const toolIds = Array.isArray(agent.toolIds) ? agent.toolIds : [];
@@ -908,13 +949,115 @@
             if (isMultiPage && currentPage === "agentsPage") {
                 // 动作进入标题区域，同时保持视觉顺序与键盘顺序一致；旧版仍沿用原有位置。
                 heading.append(actions);
-                container.replaceChildren(heading, dl, toolsSection, skillsSection);
+                container.replaceChildren(heading, dl, projectToolsSection, toolsSection, skillsSection);
             } else {
-                container.replaceChildren(heading, dl, toolsSection, skillsSection, actions);
+                container.replaceChildren(heading, dl, projectToolsSection, toolsSection, skillsSection, actions);
             }
             return;
         }
-        container.replaceChildren(heading, dl, toolsSection, skillsSection);
+        container.replaceChildren(heading, dl, projectToolsSection, toolsSection, skillsSection);
+    }
+
+    async function loadAgentProjectTools(agentId, revision, session) {
+        const section = $("agentProjectToolsSection");
+        if (!section) return;
+        section.hidden = true;
+        try {
+            const view = await api.request(`/api/projects/tools/agents/${encodeURIComponent(agentId)}`, {
+                headers: {"X-CM-Agent-Local-Project": "1"}
+            });
+            if (!sessionEpoch.isCurrent(session)
+                    || !agentProjectToolsRevision.isCurrent(revision)
+                    || state.selectedAgentId !== agentId) return;
+            renderAgentProjectTools(agentId, view);
+        } catch (error) {
+            if (!sessionEpoch.isCurrent(session)
+                    || !agentProjectToolsRevision.isCurrent(revision)
+                    || state.selectedAgentId !== agentId) return;
+            // 未启用本机项目能力或当前主体无项目查看权限时静默隐藏，不影响普通租户体验。
+            section.hidden = true;
+        }
+    }
+
+    function renderAgentProjectTools(agentId, view, statusMessage = "", statusTone = "neutral") {
+        const section = $("agentProjectToolsSection");
+        if (!section) return;
+        section.hidden = false;
+        const header = element("div", {className: "agent-project-tools-header"});
+        header.append(element("h3", {text: "项目工作区能力"}));
+        const profileLabel = PROJECT_TOOL_PROFILE_LABELS[view?.profile] || "自定义";
+        const countSuffix = Array.isArray(view?.grantedTools) && view.grantedTools.length
+                ? ` · ${view.grantedTools.length} 项` : "";
+        const badge = element("span", {
+            className: "agent-project-tools-badge",
+            text: `${profileLabel}${countSuffix}`
+        });
+        badge.dataset.active = view?.readable ? "true" : "false";
+        header.append(badge);
+
+        const help = element("p", {
+            className: "field-help",
+            text: view?.manageable
+                    ? "点击下方档位即可自动登记并同步该 Agent 的本机项目固定工具授权，不影响普通 HTTP/MCP 业务工具。"
+                    : "仅展示当前 Agent 的本机项目访问能力；调整档位需要项目管理与工具授权权限。"
+        });
+
+        const grid = element("div", {className: "agent-project-profile-grid"});
+        grid.setAttribute("role", "group");
+        grid.setAttribute("aria-label", "选择本机项目工作区能力档位");
+        const statusEl = element("p", {className: "form-status"});
+        statusEl.id = "agentProjectToolsStatus";
+        statusEl.setAttribute("role", "status");
+        statusEl.setAttribute("aria-live", "polite");
+        if (statusMessage) setStatus(statusEl, statusMessage, statusTone);
+
+        PROJECT_TOOL_PROFILES.forEach((item) => {
+            const btn = element("button", {className: "agent-project-profile-card", type: "button"});
+            btn.dataset.profile = item.key;
+            const isActive = view?.profile === item.key;
+            btn.classList.toggle("active", isActive);
+            btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+            btn.disabled = !view?.manageable;
+            btn.append(element("strong", {text: item.label}), element("span", {text: item.description}));
+            if (view?.manageable) {
+                btn.addEventListener("click", () => {
+                    if (view?.profile === item.key) return;
+                    void updateAgentProjectToolsProfile(agentId, item.key, grid, statusEl);
+                });
+            }
+            grid.append(btn);
+        });
+
+        section.replaceChildren(header, help, grid, statusEl);
+    }
+
+    async function updateAgentProjectToolsProfile(agentId, profile, grid, statusEl) {
+        const session = sessionEpoch.capture();
+        const buttons = Array.from(grid.querySelectorAll("button"));
+        buttons.forEach((btn) => { btn.disabled = true; });
+        const label = PROJECT_TOOL_PROFILE_LABELS[profile] || profile;
+        setStatus(statusEl, `正在切换项目能力为「${label}」…`, "neutral");
+        try {
+            const updated = await api.request(`/api/projects/tools/agents/${encodeURIComponent(agentId)}`, {
+                method: "PUT",
+                headers: {"X-CM-Agent-Local-Project": "1"},
+                body: JSON.stringify({profile})
+            });
+            if (!sessionEpoch.isCurrent(session) || state.selectedAgentId !== agentId) return;
+            await loadTools(undefined, session).catch(() => {});
+            const refreshedAgent = await api.request(`/api/agents/${encodeURIComponent(agentId)}`).catch(() => null);
+            if (!sessionEpoch.isCurrent(session) || state.selectedAgentId !== agentId) return;
+            if (refreshedAgent) {
+                state.selectedAgent = refreshedAgent;
+                renderAgentDetail(refreshedAgent);
+                void loadAgentSkillBindings(refreshedAgent.id, agentSkillRevision.issue(), session);
+            }
+            renderAgentProjectTools(agentId, updated, `项目能力已更新为「${label}」。`, "success");
+        } catch (error) {
+            if (!sessionEpoch.isCurrent(session) || state.selectedAgentId !== agentId) return;
+            buttons.forEach((btn) => { btn.disabled = false; });
+            setStatus(statusEl, error.message || "更新项目能力失败。", "error");
+        }
     }
 
     async function loadAgentSkillBindings(agentId, revision, session) {
@@ -2324,6 +2467,9 @@
                     ...available.map(agent => option(agent.id, agent.name || agent.id)));
                 select.value = state.selectedAgentId;
                 select.disabled = !available.length;
+                if (state.chatProject?.source === "local" && select.value && typeof refreshChatProjectAgentTools === "function") {
+                    void refreshChatProjectAgentTools(select.value);
+                }
                 return;
             }
             if (!state.agents.length) {
@@ -3910,6 +4056,111 @@
         renderReferencedProjectPaths();
         renderWorkspaceChoice();
         if (typeof syncChatProjectOperations === "function") syncChatProjectOperations();
+        if (typeof refreshChatProjectAgentTools === "function") void refreshChatProjectAgentTools();
+    }
+
+    function hideChatProjectAgentToolsBar() {
+        const bar = $("v3ProjectAgentToolsBar");
+        if (!bar) return;
+        bar.hidden = true;
+        delete bar.dataset.state;
+        state.chatProjectAgentTools = null;
+    }
+
+    async function refreshChatProjectAgentTools(agentIdOverride) {
+        const bar = $("v3ProjectAgentToolsBar");
+        if (!bar || !unifiedChat()) return;
+        const project = state.chatProject;
+        const agentId = agentIdOverride ?? ($("chatAgentSelect")?.value || state.selectedAgentId || "");
+        if (!project || project.source !== "local" || !agentId) {
+            chatProjectToolsRevision.invalidate();
+            hideChatProjectAgentToolsBar();
+            return;
+        }
+        const session = sessionEpoch.capture();
+        const revision = chatProjectToolsRevision.issue();
+        try {
+            const view = await api.request(`/api/projects/tools/agents/${encodeURIComponent(agentId)}`, {
+                headers: {"X-CM-Agent-Local-Project": "1"}
+            });
+            if (!sessionEpoch.isCurrent(session)
+                    || !chatProjectToolsRevision.isCurrent(revision)
+                    || state.chatProject !== project
+                    || ($("chatAgentSelect")?.value || state.selectedAgentId || "") !== agentId) {
+                return;
+            }
+            state.chatProjectAgentTools = view;
+            renderChatProjectAgentToolsBar(view);
+        } catch (error) {
+            if (!sessionEpoch.isCurrent(session) || !chatProjectToolsRevision.isCurrent(revision)) return;
+            hideChatProjectAgentToolsBar();
+        }
+    }
+
+    function renderChatProjectAgentToolsBar(view, busy = false, errorMessage = "") {
+        const bar = $("v3ProjectAgentToolsBar");
+        const text = $("v3ProjectAgentToolsText");
+        const readBtn = $("v3ProjectAgentGrantReadBtn");
+        const fullBtn = $("v3ProjectAgentGrantFullBtn");
+        const manageLink = $("v3ProjectAgentManageLink");
+        if (!bar || !text) return;
+
+        bar.hidden = false;
+        if (errorMessage) {
+            bar.dataset.state = "error";
+            text.textContent = errorMessage;
+        } else if (!view?.readable) {
+            bar.dataset.state = "missing";
+            text.textContent = view?.manageable
+                    ? "当前 Agent 尚未开启项目文件访问，对话中无法读取本项目文件。"
+                    : "当前 Agent 尚未开通项目文件访问权限，请联系管理员在 Agent 管理页开启。";
+        } else {
+            bar.dataset.state = "ready";
+            const label = PROJECT_TOOL_PROFILE_LABELS[view.profile] || "自定义";
+            const count = Array.isArray(view.grantedTools) ? view.grantedTools.length : 0;
+            text.textContent = `当前 Agent 项目能力：${label}（${count} 项受管项目工具已就绪）`;
+        }
+
+        const canManage = Boolean(view?.manageable);
+        if (readBtn) {
+            readBtn.hidden = !canManage || Boolean(view?.readable);
+            readBtn.disabled = busy;
+        }
+        if (fullBtn) {
+            fullBtn.hidden = !canManage || view?.profile === "FULL";
+            fullBtn.textContent = view?.readable ? "升级为完整研发" : "开启读写与命令";
+            fullBtn.disabled = busy;
+        }
+        if (manageLink) {
+            manageLink.hidden = !canManage || !view?.readable;
+        }
+    }
+
+    async function applyChatProjectAgentToolsProfile(profile) {
+        const agentId = $("chatAgentSelect")?.value || state.selectedAgentId || "";
+        const project = state.chatProject;
+        if (!agentId || !project || project.source !== "local") return;
+        const session = sessionEpoch.capture();
+        const revision = chatProjectToolsRevision.issue();
+        const label = PROJECT_TOOL_PROFILE_LABELS[profile] || profile;
+        renderChatProjectAgentToolsBar(state.chatProjectAgentTools, true);
+        if ($("v3ProjectAgentToolsText")) {
+            $("v3ProjectAgentToolsText").textContent = `正在为当前 Agent 开启「${label}」项目能力…`;
+        }
+        try {
+            const updated = await api.request(`/api/projects/tools/agents/${encodeURIComponent(agentId)}`, {
+                method: "PUT",
+                headers: {"X-CM-Agent-Local-Project": "1"},
+                body: JSON.stringify({profile})
+            });
+            if (!sessionEpoch.isCurrent(session) || !chatProjectToolsRevision.isCurrent(revision)) return;
+            state.chatProjectAgentTools = updated;
+            renderChatProjectAgentToolsBar(updated, false);
+            setStatus($("chatFormStatus"), `已为当前 Agent 开启「${label}」项目能力，可直接发送消息读取本项目文件。`, "success");
+        } catch (error) {
+            if (!sessionEpoch.isCurrent(session) || !chatProjectToolsRevision.isCurrent(revision)) return;
+            renderChatProjectAgentToolsBar(state.chatProjectAgentTools, false, error.message || "开启项目能力失败，请重试。");
+        }
     }
 
     async function openUnifiedDraft(project) {
@@ -3945,6 +4196,7 @@
             ? preferred : "";
         updateAgentOptions();
         state.unifiedNavigation?.setCurrent(id, project, state.selectedAgentId);
+        if (typeof refreshChatProjectAgentTools === "function") void refreshChatProjectAgentTools(state.selectedAgentId);
         window.CmAgentV3?.closeNavigation?.();
         await loadChatMessages(state.selectedAgentId, id);
     }
@@ -6766,6 +7018,7 @@
                 // Agent 选择只作用于下一轮，活动 Run、审批和消息仍用当前会话键。
                 state.unifiedNavigation?.rememberAgent(agentId);
                 updateChatSendAvailability();
+                void refreshChatProjectAgentTools(agentId);
                 if (chatUsesWorkspace() && !state.selectedConversationId && agentId) {
                     const prev = workspaceChoice.value();
                     const prevMode = prev?.view?.selection?.mode || "";
@@ -6798,6 +7051,8 @@
         });
         bindWorkspaceChoice();
         bind("installProjectToolsBtn", "click", () => { void installProjectToolCatalog(); });
+        bind("v3ProjectAgentGrantReadBtn", "click", () => { void applyChatProjectAgentToolsProfile("READ_ONLY"); });
+        bind("v3ProjectAgentGrantFullBtn", "click", () => { void applyChatProjectAgentToolsProfile("FULL"); });
         bind("v3ReferencedFilesClear", "click", clearReferencedProjectPaths);
         bind("v3UnifiedProjectFiles", "click", (event) => {
             if (consoleVersion !== "v3" || !state.chatProject) return;

@@ -163,6 +163,44 @@ public final class LocalProjectController {
     }
 
     /**
+     * 查询指定 Agent 当前已授权的本机项目工具能力档位。
+     *
+     * @param authentication 经认证的当前主体
+     * @param request        用于校验本机来源边界的请求
+     * @param agentId        当前租户内的目标 Agent 标识
+     * @return Agent 项目工具能力档位与读写状态视图
+     */
+    @GetMapping("/tools/agents/{agentId}")
+    public ResponseEntity<LocalProjectService.AgentProjectToolsView> agentProjectTools(
+            Authentication authentication, HttpServletRequest request,
+            @PathVariable("agentId") UUID agentId) {
+        var principal = principal(authentication);
+        guard(principal, request, agentId);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(services.getObject().agentProjectTools(principal, agentId));
+    }
+
+    /**
+     * 按能力档位同步指定 Agent 的固定本机项目工具授权（仅操作受管本机项目工具，不触碰其他业务工具）。
+     *
+     * @param authentication 经认证的管理主体
+     * @param request        用于校验本机来源边界的请求
+     * @param agentId        当前租户内的目标 Agent 标识
+     * @param body           目标能力档位请求体
+     * @return 同步生效后的最新能力档位视图
+     */
+    @PutMapping("/tools/agents/{agentId}")
+    public ResponseEntity<LocalProjectService.AgentProjectToolsView> updateAgentProjectTools(
+            Authentication authentication, HttpServletRequest request,
+            @PathVariable("agentId") UUID agentId,
+            @Valid @RequestBody UpdateAgentProjectTools body) {
+        var principal = principal(authentication);
+        guard(principal, request, agentId);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(services.getObject().updateAgentProjectTools(principal, agentId, body.profile()));
+    }
+
+    /**
      * 管理入口显式为当前租户 Agent 准备固定项目工具；服务端还核验项目管理及全局工具授权权限。
      * @param authentication 经认证的管理主体
      * @param request 用于校验真实本机来源的请求
@@ -280,6 +318,8 @@ public final class LocalProjectController {
     public record Archive(@Min(1) long expectedVersion) {}
     /** @param agentId 当前租户内的固定 Agent @param requestId 一次新建意图的幂等编号，缺省使用旧管理行为 */
     public record NewConversation(@NotNull UUID agentId, UUID requestId) {}
+    /** @param profile 目标本机项目能力档位（NONE/READ_ONLY/READ_WRITE/FULL） */
+    public record UpdateAgentProjectTools(@NotNull LocalProjectToolCatalog.ProjectToolProfile profile) {}
     /** @param expectedVersion 页面读取的审批版本 @param decisions 全部明细的逐项明确决定，不能用一项覆盖整批 */
     public record ApprovalDecision(@Min(0) long expectedVersion,@NotEmpty @Size(max=100) List<@Valid ApprovalItem> decisions) {
         public ApprovalDecision{decisions=decisions==null?null:List.copyOf(decisions);}

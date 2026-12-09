@@ -327,6 +327,139 @@ public final class LocalProjectService {
         catch (RuntimeException failure) { throw access.infrastructure(principal, agentId, "PROJECT_AGENT_TOOLS_PREPARE", failure); }
     }
 
+    /**
+     * 查询指定 Agent 当前已授权的本机项目工具能力档位。
+     *
+     * <p>只需 {@code project:read} 与 {@code agent:read} 权限，便于聊天页在普通成员切换 Agent 时
+     * 提前展示是否具备项目文件访问能力，而不会向模型静默发送无工具请求。同时返回当前主体是否拥有
+     * 修改权限（{@code project:manage} 且 {@code tool:grant}），供页面决定展示“一键开启”还是“联系管理员”。</p>
+     *
+     * @param principal 当前已认证主体
+     * @param agentId   当前租户内的目标 Agent 标识
+     * @return Agent 当前的项目工具档位与读写状态视图
+     */
+    public AgentProjectToolsView agentProjectTools(PrincipalRef principal, UUID agentId) {
+        access.authorize(principal, "project:read", agentId);
+        access.authorize(principal, "agent:read", agentId);
+        try {
+            requireAgent(principal, agentId, agentId);
+            return buildAgentProjectToolsView(principal, agentId);
+        } catch (LocalProjectAccessException failure) { throw failure; }
+        catch (RuntimeException failure) { throw access.infrastructure(principal, agentId, "PROJECT_AGENT_TOOLS_READ", failure); }
+    }
+
+    /**
+     * 按能力档位同步指定 Agent 的固定本机项目工具授权（只增删本机项目受管工具，不触碰其他业务工具）。
+     *
+     * <p>当目标档位非 {@link LocalProjectToolCatalog.ProjectToolProfile#NONE} 时会自动幂等登记固定目录，
+     * 终端用户无需再先到工具管理页手工点击“登记固定项目工具目录”。所有授权与撤销在同一短事务中落库并记录审计。</p>
+     *
+     * @param principal 当前具备项目管理与工具授权权限的认证主体
+     * @param agentId   当前租户内的目标 Agent 标识
+     * @param profile   目标项目能力档位，不能为 {@code null}
+     * @return 同步生效后的最新项目工具档位视图
+     */
+    public AgentProjectToolsView updateAgentProjectTools(PrincipalRef principal,
+                                                         UUID agentId,
+                                                         LocalProjectToolCatalog.ProjectToolProfile profile) {
+        Objects.requireNonNull(profile, "项目能力档位不能为空");
+        access.authorize(principal, "project:manage", agentId);
+        access.authorize(principal, "tool:grant", agentId);
+        try {
+            requireAgent(principal, agentId, agentId);
+            // 目标档位需要项目工具时自动幂等登记目录，省去手工前置步骤。
+            List<ToolDefinition> installed = profile == LocalProjectToolCatalog.ProjectToolProfile.NONE
+                    ? List.of()
+                    : toolCatalog.install(principal);
+            Map<LocalProjectToolCatalog.Kind, ToolDefinition> definitionsByKind = new LinkedHashMap<>();
+            for (ToolDefinition tool : installed) {
+                LocalProjectToolCatalog.kind(principal.tenantId(), tool.id())
+                        .ifPresent(kind -> definitionsByKind.put(kind, tool));
+            }
+            return transactions.execute(status -> {
+                Set<LocalProjectToolCatalog.Kind> desired = profile.kinds();
+                List<ToolGrant> currentGrants = toolGrants.listByTenantAndAgent(principal.tenantId(), agentId);
+                Map<UUID, ToolGrant> grantByToolId = new LinkedHashMap<>();
+                for (ToolGrant grant : currentGrants) {
+                    grantByToolId.put(grant.toolId(), grant);
+                }
+                for (LocalProjectToolCatalog.Kind kind : LocalProjectToolCatalog.Kind.values()) {
+                    UUID toolId = LocalProjectToolCatalog.id(principal.tenantId(), kind);
+                    ToolGrant existing = grantByToolId.get(toolId);
+                    if (desired.contains(kind)) {
+                        if (existing != null && existing.granted()) {
+                            // 补齐可能缺失的 Agent toolIds 冗余关联，保持仓储视图一致。
+                            agents.addToolToAgent(principal.tenantId(), agentId, toolId);
+                            continue;
+                        }
+                        if (existing != null) {
+                            toolGrants.delete(principal.tenantId(), agentId, toolId);
+                        }
+                        toolGrants.save(new ToolGrant(principal.tenantId(), toolId, agentId, null, true));
+                        agents.addToolToAgent(principal.tenantId(), agentId, toolId);
+                        ToolDefinition def = definitionsByKind.get(kind);
+                        audit.appendControlled(principal.tenantId(), principal.principalId(),
+                                "PROJECT_AGENT_TOOL_GRANT", "TOOL", toolId.toString(), "SUCCEEDED",
+                                "profile=" + profile.name() + " agent=" + agentId
+                                        + " tool=" + (def != null ? def.name() : kind.toolName()));
+                    } else if (existing != null) {
+                        toolGrants.delete(principal.tenantId(), agentId, toolId);
+                        agents.removeToolFromAgent(principal.tenantId(), agentId, toolId);
+                        audit.appendControlled(principal.tenantId(), principal.principalId(),
+                                "PROJECT_AGENT_TOOL_REVOKE", "TOOL", toolId.toString(), "SUCCEEDED",
+                                "profile=" + profile.name() + " agent=" + agentId + " tool=" + kind.toolName());
+                    }
+                }
+                return buildAgentProjectToolsView(principal, agentId);
+            });
+        } catch (LocalProjectAccessException failure) { throw failure; }
+        catch (RuntimeException failure) { throw access.infrastructure(principal, agentId, "PROJECT_AGENT_TOOLS_UPDATE", failure); }
+    }
+
+    private AgentProjectToolsView buildAgentProjectToolsView(PrincipalRef principal, UUID agentId) {
+        List<ToolGrant> grants = toolGrants.listByTenantAndAgent(principal.tenantId(), agentId);
+        Set<LocalProjectToolCatalog.Kind> grantedKinds = toolCatalog.grantedKinds(principal.tenantId(), agentId, grants);
+        boolean readable = grantedKinds.stream().anyMatch(kind ->
+                kind == LocalProjectToolCatalog.Kind.LIST
+                        || kind == LocalProjectToolCatalog.Kind.READ
+                        || kind == LocalProjectToolCatalog.Kind.SEARCH);
+        // 复用统一权限评估器，兼容通配符管理员（例如 "*"）及显式授予权限，避免只做集合字面匹配漏判。
+        boolean manageable = access.allows(principal, "project:manage")
+                && access.allows(principal, "tool:grant");
+        List<String> grantedToolNames = Arrays.stream(LocalProjectToolCatalog.Kind.values())
+                .filter(grantedKinds::contains)
+                .map(LocalProjectToolCatalog.Kind::toolName)
+                .toList();
+        return new AgentProjectToolsView(
+                agentId,
+                LocalProjectToolCatalog.classifyProfile(grantedKinds),
+                readable,
+                manageable,
+                grantedToolNames
+        );
+    }
+
+    /**
+     * Agent 本机项目工具能力视图。
+     *
+     * @param agentId      目标 Agent 标识
+     * @param profile      当前匹配的能力档位（{@code NONE}/{@code READ_ONLY}/{@code READ_WRITE}/{@code FULL}/{@code CUSTOM}）
+     * @param readable     是否已具备至少一项项目文件读取工具
+     * @param manageable   当前登录主体是否具备直接修改该 Agent 项目能力的权限
+     * @param grantedTools 当前已有效授权的固定本机项目工具名称列表
+     */
+    public record AgentProjectToolsView(
+            UUID agentId,
+            String profile,
+            boolean readable,
+            boolean manageable,
+            List<String> grantedTools
+    ) {
+        public AgentProjectToolsView {
+            grantedTools = grantedTools == null ? List.of() : List.copyOf(grantedTools);
+        }
+    }
+
     private AgentDefinition requireAgent(PrincipalRef principal, UUID resourceId, UUID agentId) {
         return agents.findByTenantAndId(principal.tenantId(), agentId)
                 .orElseThrow(() -> access.reject(principal, resourceId, "PROJECT_AGENT_NOT_FOUND", 404, "Agent不存在或不可访问"));

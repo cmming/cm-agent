@@ -31,6 +31,53 @@ public final class LocalProjectToolCatalog {
         public String toolName() { return name; }
     }
 
+    /**
+     * 面向 Agent 管理与聊天就地授权的本机项目能力分级。
+     *
+     * <p>将 11 个底层受管工具收口为 4 个语义清晰的业务档位；同步时只操作本目录的固定工具 ID，
+     * 不影响 Agent 既有的普通 HTTP、MCP 或本地业务工具授权。</p>
+     */
+    public enum ProjectToolProfile {
+        /** 关闭所有本机项目工具，Agent 无法访问项目目录。 */
+        NONE(Set.of()),
+        /** 仅开启只读探索能力：目录列表、有界脱敏读文件与字面搜索。 */
+        READ_ONLY(Set.of(Kind.LIST, Kind.READ, Kind.SEARCH)),
+        /** 开启只读与受控文件变更能力（变更应用与撤销仍走 HIGH 精确审批）。 */
+        READ_WRITE(Set.of(
+                Kind.LIST, Kind.READ, Kind.SEARCH,
+                Kind.PROPOSE_CHANGE, Kind.APPLY_CHANGE, Kind.PROPOSE_UNDO)),
+        /** 开启完整研发能力：只读、受控文件变更以及预置固定工具链命令。 */
+        FULL(Set.of(Kind.values()));
+
+        private final Set<Kind> kinds;
+
+        ProjectToolProfile(Set<Kind> kinds) {
+            this.kinds = Set.copyOf(kinds);
+        }
+
+        /** @return 当前档位应包含的固定本机项目工具集合 */
+        public Set<Kind> kinds() {
+            return kinds;
+        }
+    }
+
+    /**
+     * 根据 Agent 当前有效授权的固定本机项目工具集合反推能力档位。
+     *
+     * @param grantedKinds 当前已有效授权且定义完整的本机项目工具类型集合
+     * @return 标准档位名（{@code NONE}/{@code READ_ONLY}/{@code READ_WRITE}/{@code FULL}），
+     *         若为手工拼装的非常规组合则返回 {@code CUSTOM}
+     */
+    public static String classifyProfile(Set<Kind> grantedKinds) {
+        Set<Kind> normalized = grantedKinds == null ? Set.of() : Set.copyOf(grantedKinds);
+        for (ProjectToolProfile profile : ProjectToolProfile.values()) {
+            if (profile.kinds().equals(normalized)) {
+                return profile.name();
+            }
+        }
+        return "CUSTOM";
+    }
+
     /** 当前租户的工具定义，不能由模型自报。 */ private final ToolDefinitionRepository tools;
     /** 项目管理及既有工具治理登记权限，不能以不存在的权限码阻断正式登录主体。 */ private final LocalProjectAccessService access;
     /** 元数据登记与审计共享短事务。 */ private final TransactionTemplate transaction;
@@ -111,11 +158,31 @@ public final class LocalProjectToolCatalog {
 
     /** 会话创建只验证既有有效授权，不能把客户端选中的 Agent 当作授权工具的依据。 */
     boolean hasReadGrant(UUID tenant, UUID agent, List<ToolGrant> grants) {
-        return grants.stream().filter(grant -> grant.granted() && tenant.equals(grant.tenantId()) && agent.equals(grant.agentId()))
-                .map(ToolGrant::toolId)
-                .filter(toolId -> toolId.equals(id(tenant, Kind.LIST)) || toolId.equals(id(tenant, Kind.READ))
-                        || toolId.equals(id(tenant, Kind.SEARCH)))
-                .anyMatch(toolId -> tools.findByTenantAndId(tenant, toolId).filter(this::valid).isPresent());
+        return grantedKinds(tenant, agent, grants).stream()
+                .anyMatch(kind -> kind == Kind.LIST || kind == Kind.READ || kind == Kind.SEARCH);
+    }
+
+    /**
+     * 解析指定 Agent 当前已获有效授权且定义仍与受管目录一致的本机项目工具类型集合。
+     *
+     * @param tenant 可信租户标识
+     * @param agent  目标 Agent 标识
+     * @param grants 该 Agent 当前持有的全部工具授权记录
+     * @return 有效授权的固定本机项目工具集合（有序不可变）
+     */
+    Set<Kind> grantedKinds(UUID tenant, UUID agent, List<ToolGrant> grants) {
+        var result = new LinkedHashSet<Kind>();
+        for (ToolGrant grant : grants) {
+            if (!grant.granted() || !tenant.equals(grant.tenantId()) || !agent.equals(grant.agentId())) {
+                continue;
+            }
+            kind(tenant, grant.toolId()).ifPresent(matchedKind -> {
+                if (tools.findByTenantAndId(tenant, grant.toolId()).filter(this::valid).isPresent()) {
+                    result.add(matchedKind);
+                }
+            });
+        }
+        return Set.copyOf(result);
     }
 
     private ToolDefinition definition(UUID tenant, Kind kind) {

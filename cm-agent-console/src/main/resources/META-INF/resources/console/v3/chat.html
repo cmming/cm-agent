@@ -184,6 +184,14 @@
                 </dialog>
                 <div class="v3-chat-composer-dock">
                     <form id="chatForm" class="chat-composer">
+                        <div id="v3ProjectAgentToolsBar" class="v3-project-agent-tools-bar" role="status" aria-live="polite" hidden>
+                            <span id="v3ProjectAgentToolsText" class="v3-project-agent-tools-text"></span>
+                            <div id="v3ProjectAgentToolsActions" class="v3-project-agent-tools-actions">
+                                <button id="v3ProjectAgentGrantReadBtn" class="button ghost compact" type="button" hidden>一键开启只读</button>
+                                <button id="v3ProjectAgentGrantFullBtn" class="button primary compact" type="button" hidden>开启读写与命令</button>
+                                <a id="v3ProjectAgentManageLink" class="button ghost compact" href="/console/v3/agents.html" hidden>调整权限</a>
+                            </div>
+                        </div>
                         <div id="v3ExtraReferenceBar" class="v3-extra-reference-bar" aria-label="本会话项目外参考资料" hidden>
                             <span class="v3-extra-reference-label">项目外参考</span>
                             <div id="v3ExtraReferenceChip" class="v3-extra-reference-chip-wrap"></div>

@@ -84,5 +84,21 @@ class LocalProjectToolCatalogTest {
         assertThrows(IllegalStateException.class, () -> catalog.ensureModelDisclosureReference(tenant));
     }
 
+    @Test void 项目工具能力档位准确分类并在自定义子集时返回CUSTOM() {
+        assertEquals("NONE", LocalProjectToolCatalog.classifyProfile(Set.of()));
+        assertEquals("READ_ONLY", LocalProjectToolCatalog.classifyProfile(
+                LocalProjectToolCatalog.ProjectToolProfile.READ_ONLY.kinds()));
+        assertEquals("READ_WRITE", LocalProjectToolCatalog.classifyProfile(
+                LocalProjectToolCatalog.ProjectToolProfile.READ_WRITE.kinds()));
+        assertEquals("FULL", LocalProjectToolCatalog.classifyProfile(
+                LocalProjectToolCatalog.ProjectToolProfile.FULL.kinds()));
+        assertEquals("CUSTOM", LocalProjectToolCatalog.classifyProfile(
+                Set.of(LocalProjectToolCatalog.Kind.READ)));
+        assertEquals(3, LocalProjectToolCatalog.ProjectToolProfile.READ_ONLY.kinds().size());
+        assertEquals(6, LocalProjectToolCatalog.ProjectToolProfile.READ_WRITE.kinds().size());
+        assertEquals(LocalProjectToolCatalog.Kind.values().length,
+                LocalProjectToolCatalog.ProjectToolProfile.FULL.kinds().size());
+    }
+
     private PrincipalRef principal(Set<String> permissions){return new PrincipalRef(tenant,"Owner","测试",permissions);}
 }

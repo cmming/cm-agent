@@ -664,3 +664,86 @@ body[data-console-version="v3"] .v3-client-command-box { display: grid; gap: 10p
     body[data-console-version="v3"] .v3-project-registration { padding: 16px 18px 18px; }
     .v3-project-registration-help { margin-bottom: 15px; }
 }
+
+/* Agent 详情页中的项目工作区能力分级开关 */
+body[data-console-version="v3"] .agent-project-tools-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 6px;
+}
+body[data-console-version="v3"] .agent-project-tools-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    border: 1px solid var(--v3-border);
+    background: var(--v3-surface);
+    color: var(--v3-muted);
+}
+body[data-console-version="v3"] .agent-project-tools-badge[data-active="true"] {
+    border-color: rgba(36, 116, 77, 0.28);
+    background: #f3faf6;
+    color: var(--success);
+}
+body[data-console-version="v3"] .agent-project-profile-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 10px;
+    margin: 12px 0 8px;
+}
+body[data-console-version="v3"] .agent-project-profile-card {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    padding: 12px 13px;
+    border-radius: 10px;
+    border: 1px solid var(--v3-border);
+    background: var(--v3-bg);
+    color: var(--v3-ink);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+body[data-console-version="v3"] .agent-project-profile-card:hover:not(:disabled) {
+    border-color: var(--border-control);
+    background: var(--v3-side);
+}
+body[data-console-version="v3"] .agent-project-profile-card.active {
+    border-color: var(--accent);
+    background: var(--v3-surface);
+    box-shadow: inset 0 0 0 1px var(--accent);
+}
+body[data-console-version="v3"] .agent-project-profile-card:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+body[data-console-version="v3"] .agent-project-profile-card strong {
+    font-size: 13.5px;
+    font-weight: 600;
+}
+body[data-console-version="v3"] .agent-project-profile-card span {
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--v3-muted);
+}
+
+/* 工具治理页右侧统一纵向堆叠，避免次级卡片抢占首行或被左侧长列表推到底部 */
+body[data-console-version="v3"] #toolsPage .management-detail-stack {
+    gap: var(--workbench-gap, 20px);
+}
+body[data-console-version="v3"] #toolsPage #projectToolCatalogSection .panel-heading {
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+}
+body[data-console-version="v3"] #toolsPage #projectToolCatalogSection .field-help {
+    margin-top: 0;
+}
+body[data-console-version="v3"] #toolsPage #grantForm > .button,
+body[data-console-version="v3"] #toolsPage #debugToolForm > .button {
+    margin-top: 16px;
+}

@@ -209,4 +209,91 @@ class LocalProjectServiceTest {
         verify(toolCatalog, never()).install(any());
         verify(toolGrants, never()).save(any());
     }
+
+    @Test void 按档位同步Agent项目工具自动登记目录并精准增删且不影响普通业务工具() {
+        UUID agentId = UUID.randomUUID();
+        UUID customHttpToolId = UUID.randomUUID();
+        var admin = new PrincipalRef(owner.tenantId(), "Admin", "管理员",
+                Set.of("project:read", "project:manage", "agent:read", "tool:grant"));
+        var wildcardAdmin = new PrincipalRef(owner.tenantId(), "Root", "超级管理员", Set.of("*"));
+        var viewer = new PrincipalRef(owner.tenantId(), "Viewer", "普通成员",
+                Set.of("project:read", "agent:read"));
+        var agent = new AgentDefinition(agentId, owner.tenantId(), "研发助手", "", "测试", UUID.randomUUID(),
+                "test-model", 0.2, 4, true, List.of(customHttpToolId), "Admin", "Admin");
+
+        when(agents.findByTenantAndId(owner.tenantId(), agentId)).thenReturn(Optional.of(agent));
+        when(access.allows(any(), anyString())).thenAnswer(call -> {
+            PrincipalRef p = call.getArgument(0);
+            String perm = call.getArgument(1);
+            return p.permissions().contains("*") || p.permissions().contains(perm);
+        });
+        when(transactions.execute(any())).thenAnswer(call -> ((org.springframework.transaction.support.TransactionCallback<?>)
+                call.getArgument(0)).doInTransaction(mock(org.springframework.transaction.TransactionStatus.class)));
+
+        // 用内存 Map 追踪授权变化，验证普通业务工具授权始终不被误删。
+        Map<UUID, ToolGrant> grantStore = new LinkedHashMap<>();
+        grantStore.put(customHttpToolId, new ToolGrant(owner.tenantId(), customHttpToolId, agentId, null, true));
+        when(toolGrants.listByTenantAndAgent(owner.tenantId(), agentId))
+                .thenAnswer(call -> List.copyOf(grantStore.values()));
+        when(toolGrants.save(any())).thenAnswer(call -> {
+            ToolGrant saved = call.getArgument(0);
+            grantStore.put(saved.toolId(), saved);
+            return saved;
+        });
+        doAnswer(call -> {
+            UUID removedId = call.getArgument(2);
+            grantStore.remove(removedId);
+            return null;
+        }).when(toolGrants).delete(eq(owner.tenantId()), eq(agentId), any());
+        when(toolCatalog.install(admin)).thenReturn(Arrays.stream(LocalProjectToolCatalog.Kind.values())
+                .map(kind -> new ToolDefinition(
+                        LocalProjectToolCatalog.id(owner.tenantId(), kind), owner.tenantId(), kind.toolName(),
+                        "desc", ToolType.LOCAL, "{}", ToolRiskLevel.LOW, true,
+                        "local-project:" + kind.name(), "sys", "sys"))
+                .toList());
+        when(toolCatalog.grantedKinds(eq(owner.tenantId()), eq(agentId), anyList())).thenAnswer(call -> {
+            List<ToolGrant> current = call.getArgument(2);
+            Set<LocalProjectToolCatalog.Kind> kinds = new LinkedHashSet<>();
+            for (ToolGrant g : current) {
+                if (g.granted()) {
+                    LocalProjectToolCatalog.kind(owner.tenantId(), g.toolId()).ifPresent(kinds::add);
+                }
+            }
+            return Set.copyOf(kinds);
+        });
+
+        // 1. 初始查询：普通成员看到 manageable=false、readable=false、profile=NONE；通配符管理员看到 manageable=true。
+        var initial = service.agentProjectTools(viewer, agentId);
+        assertEquals("NONE", initial.profile());
+        assertFalse(initial.readable());
+        assertFalse(initial.manageable());
+        assertTrue(service.agentProjectTools(wildcardAdmin, agentId).manageable());
+
+        // 2. 管理员开启 READ_ONLY：精确授予 3 项只读工具，并保留原业务工具。
+        var readOnly = service.updateAgentProjectTools(admin, agentId, LocalProjectToolCatalog.ProjectToolProfile.READ_ONLY);
+        assertEquals("READ_ONLY", readOnly.profile());
+        assertTrue(readOnly.readable());
+        assertTrue(readOnly.manageable());
+        assertEquals(3, readOnly.grantedTools().size());
+        assertTrue(grantStore.containsKey(customHttpToolId));
+
+        // 3. 升级为 FULL：授予全部 11 项受管项目工具。
+        var full = service.updateAgentProjectTools(admin, agentId, LocalProjectToolCatalog.ProjectToolProfile.FULL);
+        assertEquals("FULL", full.profile());
+        assertEquals(LocalProjectToolCatalog.Kind.values().length, full.grantedTools().size());
+
+        // 4. 降回 READ_ONLY：撤销写与命令工具，保留 3 项只读工具与普通业务工具。
+        var downgraded = service.updateAgentProjectTools(admin, agentId, LocalProjectToolCatalog.ProjectToolProfile.READ_ONLY);
+        assertEquals("READ_ONLY", downgraded.profile());
+        assertEquals(3, downgraded.grantedTools().size());
+        assertTrue(grantStore.containsKey(customHttpToolId));
+        verify(agents, never()).removeToolFromAgent(owner.tenantId(), agentId, customHttpToolId);
+
+        // 5. 关闭 NONE：清空全部受管项目工具，普通业务工具仍完好。
+        var closed = service.updateAgentProjectTools(admin, agentId, LocalProjectToolCatalog.ProjectToolProfile.NONE);
+        assertEquals("NONE", closed.profile());
+        assertFalse(closed.readable());
+        assertTrue(closed.grantedTools().isEmpty());
+        assertTrue(grantStore.containsKey(customHttpToolId));
+    }
 }

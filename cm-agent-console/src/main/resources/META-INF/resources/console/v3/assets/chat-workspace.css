@@ -1468,3 +1468,47 @@ body[data-console-version="v3"] .v3-workbench-search input:focus {
     .v3-workbench-tile .v3-workbench-resource-icon { width: 26px; height: 30px; padding: 5px; }
     #v3WorkbenchHome { padding-inline: 0; }
 }
+
+/* 聊天输入框顶部的本机项目 Agent 能力就地检测与一键授权提示条 */
+body[data-console-version="v3"] .v3-project-agent-tools-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--v3-border);
+    background: var(--v3-side);
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--v3-ink);
+}
+body[data-console-version="v3"] .v3-project-agent-tools-bar[hidden] { display: none; }
+body[data-console-version="v3"] .v3-project-agent-tools-bar[data-state="missing"] {
+    border-color: rgba(148, 100, 28, 0.35);
+    background: #fdf8ee;
+    color: #744c12;
+}
+body[data-console-version="v3"] .v3-project-agent-tools-bar[data-state="ready"] {
+    border-color: rgba(36, 116, 77, 0.24);
+    background: #f3faf6;
+    color: #1e5f3f;
+}
+body[data-console-version="v3"] .v3-project-agent-tools-bar[data-state="error"] {
+    border-color: rgba(180, 35, 24, 0.3);
+    background: #fef3f2;
+    color: var(--error);
+}
+body[data-console-version="v3"] .v3-project-agent-tools-text {
+    flex: 1 1 220px;
+    min-width: 0;
+}
+body[data-console-version="v3"] .v3-project-agent-tools-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+}
