@@ -284,6 +284,19 @@
             const svg = document.createElementNS(namespace, "svg");
             svg.setAttribute("viewBox", "0 0 24 24");
             svg.setAttribute("aria-hidden", "true");
+            if (name === "more") {
+                // 使用实心圆形而非零高度 h.01 路径，避免小尺寸下抗锯齿退化或边界高度为 0 导致不可见。
+                for (const cx of ["5", "12", "19"]) {
+                    const dot = document.createElementNS(namespace, "circle");
+                    dot.setAttribute("cx", cx);
+                    dot.setAttribute("cy", "12");
+                    dot.setAttribute("r", "1.85");
+                    dot.setAttribute("fill", "currentColor");
+                    dot.setAttribute("stroke", "none");
+                    svg.append(dot);
+                }
+                return svg;
+            }
             const path = document.createElementNS(namespace, "path");
             path.setAttribute("d", symbols[name]);
             svg.append(path);

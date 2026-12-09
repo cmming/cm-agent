@@ -63,36 +63,21 @@
         <header class="workspace-header v3-topbar"><button id="v3NavToggle" class="v3-icon-button" type="button" aria-label="打开导航" aria-controls="v3Sidebar" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button><p class="workspace-crumb">当前工作区 <span aria-hidden="true">/</span> <b>运行记录</b></p><div class="user-actions"><span id="currentUser" class="sr-only">—</span><button id="logoutBtn" class="button ghost" type="button">退出</button></div></header>
         <p id="globalStatus" class="global-status" aria-live="polite" hidden></p>
         <section id="runsPage" class="page-view runs-page">
-            <div class="page-intro"><div><p class="eyebrow">实时调试</p><h1>运行记录</h1><p>执行 Agent，并查看运行历史、结果与工具调用。</p></div><a class="button primary" href="#runInput">开始运行</a></div>
-            <section class="runs-hero" aria-labelledby="runsHeroTitle">
-                <div>
-                    <p class="eyebrow">实时调试工作台</p>
-                    <h2 id="runsHeroTitle">让每一次运行都清晰可见</h2>
-                    <p>选择 Agent 后输入任务，回答会在右侧逐段呈现，并自动归档到运行历史。</p>
-                </div>
-                <div class="runs-live-indicator"><span class="live-pulse" aria-hidden="true"></span>流式输出已就绪</div>
-            </section>
-            <div class="run-toolbar panel">
-                <div class="run-agent-picker">
-                    <label for="runAgentSelect">选择 Agent</label>
-                    <select id="runAgentSelect"></select>
-                    <p class="run-field-hint">运行记录会按当前 Agent 分组展示。</p>
-                    <label for="runConversationSelect">当前会话</label>
-                    <div class="inline-form">
-                        <select id="runConversationSelect" aria-label="当前会话"></select>
-                        <button id="newConversationBtn" class="button ghost" type="button">新会话</button>
-                    </div>
-                    <p class="run-field-hint">同一会话会自动携带最近的消息历史。</p>
-                </div>
-                <form id="runForm" class="run-composer">
-                    <div class="run-composer-heading"><label for="runInput">调试输入</label><span>支持实时查看回答进度</span></div>
-                    <div class="inline-form run-input-shell"><textarea id="runInput" rows="3" required placeholder="例如：请根据当前可用工具整理一份执行方案。"></textarea><button id="runBtn" class="button primary" type="submit">开始运行</button></div>
-                    <p id="runFormStatus" class="form-status" aria-live="polite"></p>
-                </form>
-            </div>
+            <div class="page-intro"><div><p class="eyebrow">可观测与排障</p><h1>运行记录</h1><p>按 Agent 与状态检索历史运行，查看耗时、Token 用量、工具调用、技能加载与项目操作对账。</p></div><a class="button primary" href="/console/v3/chat.html">前往聊天</a></div>
             <div class="split-grid runs-grid">
-                <article class="panel runs-history-panel"><div class="panel-heading"><div><p class="eyebrow">历史与回看</p><h2>最近运行</h2></div><button id="refreshRunsBtn" class="button ghost" type="button">刷新</button></div><form id="runFilterForm" class="v3-filter-bar" aria-label="运行记录筛选"><div class="v3-filter-field"><label for="runFilterStatus">状态</label><select id="runFilterStatus"><option value="">全部状态</option><option value="SUCCEEDED">成功</option><option value="FAILED">失败</option><option value="DENIED">已拒绝</option><option value="RUNNING">运行中</option><option value="WAITING_APPROVAL">等待审批</option><option value="CANCELLED">已停止</option></select></div><div class="v3-filter-field"><label for="runFilterQuery">关键词 / 运行编号</label><input id="runFilterQuery" type="search" placeholder="搜索输入、错误或运行ID" maxlength="200" autocomplete="off"></div><div class="v3-filter-actions"><button id="runFilterSubmitBtn" class="button primary compact" type="submit">筛选</button><button id="runFilterResetBtn" class="button ghost compact" type="button">重置</button></div></form><p class="runs-panel-note">选择一条记录，查看完整输出、耗时、Token 用量与工具调用。</p><div id="runList" class="resource-list"><p class="empty-state">请选择 Agent。</p></div><div class="load-more"><button id="loadMoreRunsBtn" class="button ghost" type="button" hidden>加载更多</button><span id="runsEndStatus"></span></div></article>
-                <article id="runDetail" class="panel detail-panel runs-output-panel"><div class="runs-detail-empty"><span class="runs-detail-mark" aria-hidden="true">▷</span><h2>等待一次运行</h2><p>提交任务后，这里会实时展示 Agent 的回答；也可以从左侧打开历史记录。</p></div><div id="runToolCalls"></div></article>
+                <article class="panel runs-history-panel">
+                    <div class="panel-heading"><div><p class="eyebrow">历史与回看</p><h2>运行列表</h2></div><button id="refreshRunsBtn" class="button ghost compact" type="button">刷新</button></div>
+                    <form id="runFilterForm" class="v3-filter-bar v3-runs-filter-bar" aria-label="运行记录筛选">
+                        <div class="v3-filter-field"><label for="runAgentSelect">Agent</label><select id="runAgentSelect"></select></div>
+                        <div class="v3-filter-field"><label for="runFilterStatus">状态</label><select id="runFilterStatus"><option value="">全部状态</option><option value="SUCCEEDED">成功</option><option value="FAILED">失败</option><option value="DENIED">已拒绝</option><option value="RUNNING">运行中</option><option value="WAITING_APPROVAL">等待审批</option><option value="CANCELLED">已停止</option></select></div>
+                        <div class="v3-filter-field"><label for="runFilterQuery">关键词 / 运行编号</label><input id="runFilterQuery" type="search" placeholder="搜索输入、错误或运行ID" maxlength="200" autocomplete="off"></div>
+                        <div class="v3-filter-actions"><button id="runFilterSubmitBtn" class="button primary compact" type="submit">筛选</button><button id="runFilterResetBtn" class="button ghost compact" type="button">重置</button></div>
+                    </form>
+                    <p id="runFormStatus" class="form-status" aria-live="polite"></p>
+                    <div id="runList" class="resource-list"><p class="empty-state">请选择 Agent。</p></div>
+                    <div class="load-more"><button id="loadMoreRunsBtn" class="button ghost compact" type="button" hidden>加载更多</button><span id="runsEndStatus"></span></div>
+                </article>
+                <article id="runDetail" class="panel detail-panel runs-output-panel"><div class="runs-detail-empty"><span class="runs-detail-mark" aria-hidden="true">▷</span><h2>选择一条运行记录</h2><p>从左侧筛选并打开任意运行，查看完整输出、耗时、Token 用量、工具调用、技能读取与项目操作对账。</p></div><div id="runToolCalls"></div></article>
             </div>
         </section>
     </main>

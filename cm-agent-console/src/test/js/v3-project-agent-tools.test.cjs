@@ -9,6 +9,7 @@ const resourcesRoot = path.join(__dirname, "../../main/resources/META-INF/resour
 const appSource = fs.readFileSync(path.join(resourcesRoot, "assets/app.js"), "utf8");
 const chatHtml = fs.readFileSync(path.join(resourcesRoot, "console/v3/chat.html"), "utf8");
 const toolsHtml = fs.readFileSync(path.join(resourcesRoot, "console/v3/tools.html"), "utf8");
+const runsHtml = fs.readFileSync(path.join(resourcesRoot, "console/v3/runs.html"), "utf8");
 
 function extractConst(source, name) {
     const match = source.match(new RegExp(
@@ -259,4 +260,85 @@ test("V3 工具治理页右侧由 management-detail-stack 包裹，授权与调�
     assert.ok(debugIndex > grantIndex && debugIndex < catalogIndex, "调用 Tool 必须排在固定项目工具目录之前");
     assert.doesNotMatch(toolsHtml, /在聊天区新建项目会话时也会按需为所选 Agent 补齐缺失授权/);
 });
+
+test("V3 运行记录页已下线旧调试输入区并回归可观测排障双栏工作台", () => {
+    const workspaceCss = fs.readFileSync(path.join(resourcesRoot, "console/v3/assets/workspace.css"), "utf8");
+    assert.doesNotMatch(runsHtml, /id="runsHeroTitle"|id="runForm"|id="runInput"|id="runConversationSelect"|id="newConversationBtn"/);
+    assert.match(runsHtml, /href="\/console\/v3\/chat\.html"[^>]*>前往聊天</);
+    const filterStart = runsHtml.indexOf('id="runFilterForm"');
+    const filterEnd = runsHtml.indexOf("</form>", filterStart);
+    const filterBlock = runsHtml.slice(filterStart, filterEnd);
+    assert.match(filterBlock, /id="runAgentSelect"/);
+    assert.match(filterBlock, /id="runFilterStatus"/);
+    assert.match(filterBlock, /id="runFilterQuery"/);
+    // 防止筛选栏 label 继承全局 18px 上边距，防止单条运行卡片被垂直拉长，并让桌面端双栏铺满剩余视口高度。
+    assert.match(workspaceCss, /\.v3-filter-field label\s*\{[^}]*margin:\s*0;/);
+    assert.match(workspaceCss, /#runsPage \.runs-history-panel \.resource-list\s*\{[^}]*align-content:\s*start;/);
+    assert.match(workspaceCss, /#runsPage\.runs-page\s*\{[^}]*grid-template-rows:\s*auto minmax\(0,\s*1fr\);/);
+    assert.match(workspaceCss, /#runsPage \.runs-grid\s*\{[^}]*height:\s*100%;/);
+    // 修复 compatibility.css 全局 .detail-panel dl { padding: 0 } 误伤运行信息元数据框的问题。
+    assert.match(workspaceCss, /#runsPage \.run-metadata-section dl\s*\{[^}]*padding:\s*4px 16px;/);
+});
+
+test("V3 运行详情头部按是否关联项目提供打开所属项目或前往聊天入口", () => {
+    const runDetail = createFakeElement("article", {id: "runDetail"});
+    runDetail.classList.remove = () => {};
+    let openedSidebar = null;
+    const state = {selectedRunId: "run-1", runProjectOperationsPanel: null};
+    const sandbox = {
+        $: (id) => (id === "runDetail" ? runDetail : null),
+        consoleVersion: "v3",
+        state,
+        core,
+        element: (tag, opts) => createFakeElement(tag, opts),
+        emptyState: (text) => createFakeElement("p", {text}),
+        definitionList: () => createFakeElement("dl"),
+        statusBadge: (status) => createFakeElement("span", {text: status}),
+        renderMarkdown: (el, text) => { el.textContent = text; },
+        renderToolCall: () => createFakeElement("article"),
+        openFromWorkspaceSidebar: async (target) => { openedSidebar = target; },
+        artifactManager: null,
+        window: {},
+        sessionEpoch: core.createSessionEpochGate()
+    };
+    const script = [
+        extractFunction(appSource, "renderRunDetail"),
+        "({renderRunDetail})"
+    ].join("\n");
+    const {renderRunDetail} = vm.runInNewContext(script, sandbox);
+
+    // 1. 普通运行详情显示「前往聊天」链接。
+    renderRunDetail({run: {id: "run-1", status: "SUCCEEDED", input: "hi", output: "ok"}, toolCalls: []});
+    const ordinaryActions = runDetail.children[0].children[1];
+    const chatLink = ordinaryActions.children[1];
+    assert.equal(chatLink.tag, "a");
+    assert.equal(chatLink.href, "/console/v3/chat.html");
+    assert.equal(chatLink.textContent, "前往聊天");
+
+    // 2. 关联项目的运行详情显示「打开所属项目」按钮，点击后调用工作区导航跳回原项目。
+    renderRunDetail({
+        run: {id: "run-2", status: "FAILED", input: "read", output: ""},
+        toolCalls: [],
+        projectContext: {projectId: "proj-1", projectName: "示例项目", source: "local", state: "ACTIVE"}
+    });
+    const projectActions = runDetail.children[0].children[1];
+    const projectBtn = projectActions.children[1];
+    assert.equal(projectBtn.tag, "button");
+    assert.equal(projectBtn.textContent, "打开所属项目");
+    projectBtn.click();
+    assert.deepEqual(JSON.parse(JSON.stringify(openedSidebar)), {
+        project: {id: "proj-1", name: "示例项目", source: "local", state: "ACTIVE"}
+    });
+});
+
+test("侧栏项目操作按钮常驻可见、防止长项目名撑出侧栏且使用实心圆点图标", () => {
+    const workspaceCss = fs.readFileSync(path.join(resourcesRoot, "console/v3/assets/workspace.css"), "utf8");
+    const navJs = fs.readFileSync(path.join(resourcesRoot, "console/v3/assets/chat-navigation.js"), "utf8");
+    assert.match(workspaceCss, /\.v3-sidebar-projects\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/);
+    assert.match(workspaceCss, /\.v3-project-row-actions\s*\{[^}]*pointer-events:\s*auto;/);
+    assert.match(workspaceCss, /\.v3-project-manage-btn svg\s*\{[^}]*fill:\s*currentColor;/);
+    assert.match(navJs, /if \(name === "more"\)[\s\S]*?createElementNS\(namespace,\s*"circle"\)/);
+});
+
+
 

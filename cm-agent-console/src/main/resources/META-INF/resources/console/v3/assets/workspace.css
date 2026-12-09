@@ -339,24 +339,43 @@ body[data-console-version="v3"] .v3-nav-heading {
 body[data-console-version="v3"] #chatSessionPanel .v3-nav-heading h2 { margin: 0; font-weight: 500; }
 body[data-console-version="v3"] .v3-nav-heading .v3-new-project { width: 25px; height: 25px; flex-basis: 25px; padding: 5px; }
 body[data-console-version="v3"] .v3-nav-heading .v3-new-project svg { width: 14px; height: 14px; }
-body[data-console-version="v3"] .v3-sidebar-projects { display: grid; gap: 4px; }
+body[data-console-version="v3"] .v3-sidebar-projects { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; max-width: 100%; }
+body[data-console-version="v3"] .v3-unified-project { min-width: 0; max-width: 100%; }
 body[data-console-version="v3"] .v3-ordinary-section { margin-top: 22px; }
 body[data-console-version="v3"] .v3-ordinary-section .v3-nav-heading { min-height: 20px; }
-body[data-console-version="v3"] .v3-sidebar .v3-project-row-shell { position: relative; display: flex; align-items: center; border-radius: 8px; }
-body[data-console-version="v3"] .v3-sidebar .v3-project-row-shell .v3-project-row { flex: 1; min-width: 0; }
+body[data-console-version="v3"] .v3-sidebar .v3-project-row-shell {
+    position: relative; display: flex; align-items: center; gap: 2px;
+    min-width: 0; max-width: 100%; padding-right: 4px; border-radius: 8px;
+    transition: background-color .15s ease;
+}
+body[data-console-version="v3"] .v3-sidebar .v3-project-row-shell:hover,
+body[data-console-version="v3"] .v3-sidebar .v3-project-row-shell.active {
+    background: var(--v3-hover);
+}
+body[data-console-version="v3"] .v3-sidebar .v3-project-row-shell .v3-project-row { flex: 1; min-width: 0; padding-right: 6px; }
+body[data-console-version="v3"] .v3-sidebar .v3-project-row-shell .v3-project-row:hover { background: transparent; }
 body[data-console-version="v3"] .v3-sidebar .v3-project-row-actions {
-    position: absolute; right: 24px; top: 50%; transform: translateY(-50%);
-    display: flex; align-items: center; padding-left: 6px;
-    background: linear-gradient(90deg, transparent, var(--v3-side) 32%);
-    opacity: 0; pointer-events: none; transition: opacity .15s ease;
+    position: static; transform: none; flex: none;
+    display: flex; align-items: center;
+    opacity: .68; pointer-events: auto; transition: opacity .15s ease, color .15s ease;
 }
 body[data-console-version="v3"] .v3-sidebar .v3-project-row-shell:hover .v3-project-row-actions,
 body[data-console-version="v3"] .v3-sidebar .v3-project-row-shell:focus-within .v3-project-row-actions,
 body[data-console-version="v3"] .v3-sidebar .v3-project-row-shell.active .v3-project-row-actions {
-    opacity: 1; pointer-events: auto;
+    opacity: 1;
 }
-body[data-console-version="v3"] .v3-sidebar .v3-project-row-shell:hover .v3-project-row-actions {
-    background: linear-gradient(90deg, transparent, var(--v3-hover) 32%);
+body[data-console-version="v3"] .v3-sidebar .v3-project-manage-btn {
+    color: var(--v3-muted);
+}
+body[data-console-version="v3"] .v3-sidebar .v3-project-row-shell:hover .v3-project-manage-btn,
+body[data-console-version="v3"] .v3-sidebar .v3-project-manage-btn:hover {
+    color: var(--v3-ink);
+}
+body[data-console-version="v3"] .v3-sidebar .v3-project-manage-btn:hover {
+    background: var(--v3-border);
+}
+body[data-console-version="v3"] .v3-sidebar .v3-project-manage-btn svg {
+    width: 15px; height: 15px; fill: currentColor; stroke: none;
 }
 body[data-console-version="v3"] .v3-sidebar .v3-project-row { gap: 11px; height: 38px; }
 body[data-console-version="v3"] .v3-sidebar .v3-archived-toggle { font-size: 12px; color: var(--v3-muted); }
@@ -364,7 +383,7 @@ body[data-console-version="v3"] .v3-unified-project .v3-project-threads { margin
 body[data-console-version="v3"] .v3-sidebar .v3-project-thread { height: 36px; gap: 8px; padding: 8px 10px 8px 12px; }
 body[data-console-version="v3"] .v3-sidebar .v3-thread-add svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; }
 body[data-console-version="v3"] .v3-sidebar .v3-project-thread[aria-current="true"] { background: var(--v3-hover); color: var(--v3-ink); font-weight: 500; }
-body[data-console-version="v3"] .v3-sidebar .v3-thread-item-shell { position: relative; display: flex; align-items: center; border-radius: 8px; }
+body[data-console-version="v3"] .v3-sidebar .v3-thread-item-shell { position: relative; display: flex; align-items: center; min-width: 0; max-width: 100%; border-radius: 8px; }
 body[data-console-version="v3"] .v3-sidebar .v3-thread-item-shell .v3-project-thread { flex: 1; min-width: 0; }
 body[data-console-version="v3"] .v3-sidebar .v3-thread-item-actions {
     position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
@@ -379,7 +398,7 @@ body[data-console-version="v3"] .v3-sidebar .v3-thread-item-shell.active .v3-thr
 }
 body[data-console-version="v3"] .v3-sidebar .v3-thread-item-shell:hover .v3-thread-age,
 body[data-console-version="v3"] .v3-sidebar .v3-thread-item-shell:focus-within .v3-thread-age { opacity: 0; }
-body[data-console-version="v3"] .v3-sidebar .v3-thread-action { width: 26px; height: 26px; padding: 4px; border-radius: 6px; color: var(--v3-muted); }
+body[data-console-version="v3"] .v3-sidebar .v3-thread-action { flex: 0 0 26px; width: 26px; height: 26px; padding: 4px; border-radius: 6px; color: var(--v3-muted); }
 body[data-console-version="v3"] .v3-sidebar .v3-thread-action svg { width: 14px; height: 14px; }
 body[data-console-version="v3"] .v3-sidebar .v3-thread-action:hover { background: var(--v3-hover); color: var(--v3-ink); }
 body[data-console-version="v3"] .v3-sidebar .v3-thread-action-danger:hover { color: var(--error); }
@@ -394,7 +413,7 @@ body[data-console-version="v3"] .v3-filter-field {
     display: grid; gap: 4px; min-width: 132px; flex: 1 1 140px;
 }
 body[data-console-version="v3"] .v3-filter-field label {
-    font-size: 12px; color: var(--v3-muted); font-weight: 500;
+    margin: 0; font-size: 12px; line-height: 1.35; color: var(--v3-muted); font-weight: 500;
 }
 body[data-console-version="v3"] .v3-filter-field input,
 body[data-console-version="v3"] .v3-filter-field select {
@@ -746,4 +765,172 @@ body[data-console-version="v3"] #toolsPage #projectToolCatalogSection .field-hel
 body[data-console-version="v3"] #toolsPage #grantForm > .button,
 body[data-console-version="v3"] #toolsPage #debugToolForm > .button {
     margin-top: 16px;
+}
+
+/* 运行记录页精简为纯可观测与排障双栏工作台 */
+body[data-console-version="v3"] #runsPage .runs-history-panel {
+    min-height: 0;
+}
+body[data-console-version="v3"] #runsPage .runs-history-panel > .panel-heading {
+    flex-shrink: 0;
+    margin-bottom: 12px;
+}
+body[data-console-version="v3"] #runsPage .v3-runs-filter-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    flex-shrink: 0;
+    margin: 0 0 12px;
+    padding: 12px;
+}
+body[data-console-version="v3"] #runsPage .v3-runs-filter-bar .v3-filter-field {
+    min-width: 0;
+    gap: 4px;
+}
+body[data-console-version="v3"] #runsPage .v3-runs-filter-bar select,
+body[data-console-version="v3"] #runsPage .v3-runs-filter-bar input {
+    background-color: var(--v3-bg);
+}
+body[data-console-version="v3"] #runsPage .v3-runs-filter-bar .v3-filter-actions {
+    margin-top: 2px;
+}
+body[data-console-version="v3"] #runsPage .runs-history-panel .form-status {
+    flex-shrink: 0;
+    margin: 0 0 10px;
+}
+body[data-console-version="v3"] #runsPage .runs-history-panel .resource-list {
+    margin-top: 0;
+    align-content: start;
+    grid-auto-rows: max-content;
+}
+body[data-console-version="v3"] #runsPage .runs-history-panel .load-more {
+    flex-shrink: 0;
+    margin-top: 10px;
+}
+body[data-console-version="v3"] #runsPage .runs-output-panel > .panel-heading {
+    flex-wrap: wrap;
+    align-items: flex-start;
+}
+body[data-console-version="v3"] #runsPage .runs-output-panel > .panel-heading > div:first-child {
+    min-width: 0;
+    flex: 1 1 220px;
+}
+body[data-console-version="v3"] #runsPage .v3-run-detail-actions {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+    gap: 8px;
+}
+/* 运行详情内各区块统一 V3 视觉令牌，修复 compatibility.css 清零 .detail-panel dl 内边距导致的边框贴字 */
+body[data-console-version="v3"] #runsPage .runs-output-panel .detail-section > h3 {
+    margin: 0 0 12px;
+    color: var(--v3-ink);
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: 0;
+}
+body[data-console-version="v3"] #runsPage .run-copy-block {
+    border-color: var(--v3-border);
+    border-radius: 10px;
+    background: var(--v3-side);
+    color: var(--v3-ink);
+    font-size: 13px;
+}
+body[data-console-version="v3"] #runsPage .run-metadata-section dl {
+    grid-template-columns: 128px minmax(0, 1fr);
+    gap: 0;
+    padding: 4px 16px;
+    border: 1px solid var(--v3-border);
+    border-radius: 10px;
+    background: var(--v3-side);
+}
+body[data-console-version="v3"] #runsPage .run-metadata-section dt,
+body[data-console-version="v3"] #runsPage .run-metadata-section dd {
+    padding: 10px 0;
+    border-bottom: 1px solid var(--v3-border);
+    font-size: 13px;
+    line-height: 1.6;
+}
+body[data-console-version="v3"] #runsPage .run-metadata-section dt:last-of-type,
+body[data-console-version="v3"] #runsPage .run-metadata-section dd:last-of-type {
+    border-bottom: 0;
+}
+body[data-console-version="v3"] #runsPage .run-metadata-section dt {
+    padding-right: 16px;
+    color: var(--v3-muted);
+    font-weight: 500;
+}
+body[data-console-version="v3"] #runsPage .run-metadata-section dd {
+    color: var(--v3-ink);
+    font-variant-numeric: tabular-nums;
+}
+@media (max-width: 600px) {
+    body[data-console-version="v3"] #runsPage .run-metadata-section dl {
+        grid-template-columns: minmax(0, 1fr);
+        padding: 6px 14px;
+    }
+    body[data-console-version="v3"] #runsPage .run-metadata-section dt {
+        padding: 8px 0 2px;
+        border-bottom: 0;
+    }
+    body[data-console-version="v3"] #runsPage .run-metadata-section dd {
+        padding: 0 0 8px;
+        margin-bottom: 0;
+    }
+}
+@media (min-width: 901px) {
+    /* V3 运行记录页已移除顶部调试区，桌面端直接铺满顶栏以下剩余视口，消除底部留白与横向撑爆。 */
+    body[data-console-version="v3"] #runsPage.runs-page {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto minmax(0, 1fr);
+        grid-auto-rows: auto;
+        align-content: stretch;
+        overflow: hidden;
+        padding-bottom: 24px;
+    }
+    body[data-console-version="v3"] #runsPage .runs-grid {
+        height: 100%;
+        min-height: 0;
+        align-items: stretch;
+    }
+    body[data-console-version="v3"] #runsPage .runs-grid > * {
+        min-width: 0;
+    }
+    body[data-console-version="v3"] #runsPage .runs-history-panel,
+    body[data-console-version="v3"] #runsPage .runs-output-panel {
+        position: static;
+        height: 100%;
+        max-height: none;
+        min-height: 0;
+    }
+    body[data-console-version="v3"] #runsPage .runs-history-panel {
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+    }
+    body[data-console-version="v3"] #runsPage #runList {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow: auto;
+        padding-right: 2px;
+    }
+    body[data-console-version="v3"] #runsPage .runs-output-panel {
+        overflow: auto;
+        scrollbar-gutter: stable;
+    }
+}
+@media (max-width: 900px) {
+    body[data-console-version="v3"] #runsPage.runs-page {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    body[data-console-version="v3"] #runsPage .runs-grid {
+        height: auto;
+    }
+    body[data-console-version="v3"] #runsPage .runs-history-panel {
+        position: static;
+        height: auto;
+        max-height: none;
+    }
 }

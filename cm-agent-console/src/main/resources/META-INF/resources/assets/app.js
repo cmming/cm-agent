@@ -527,13 +527,14 @@
             ["runBtn", "执行运行"]
         ].forEach(([id, text]) => {
             const button = $(id);
+            if (!button) return;
             submitStateGuard.invalidate(button);
             button.disabled = false;
             button.textContent = text;
         });
-        $("runInput").value = "";
-        $("debugInput").value = "{}";
-        $("debugConfirmedToolName").value = "";
+        if ($("runInput")) $("runInput").value = "";
+        if ($("debugInput")) $("debugInput").value = "{}";
+        if ($("debugConfirmedToolName")) $("debugConfirmedToolName").value = "";
         renderMessage($("runDetail"), "选择一条运行记录查看详情。");
         renderMessage($("debugResult"), "调试结果将显示在这里。");
         ["agentFormStatus", "toolFormStatus", "grantFormStatus", "runFormStatus", "debugFormStatus", "localExampleStatus"]
@@ -786,12 +787,14 @@
                     if ($("runAgentSelect")) $("runAgentSelect").value = linkedAgentId;
                 }
                 if (state.selectedAgentId) {
-                    await Promise.all([
-                        loadRuns({append: false}),
-                        loadConversations(state.selectedAgentId)
-                    ]);
-                    if (sessionEpoch.isCurrent(session) && linkedRunId) {
-                        await loadRunDetail(linkedRunId);
+                    const tasks = [loadRuns({append: false})];
+                    if ($("runConversationSelect")) {
+                        tasks.push(loadConversations(state.selectedAgentId));
+                    }
+                    await Promise.all(tasks);
+                    if (sessionEpoch.isCurrent(session)) {
+                        const targetRunId = linkedRunId || (!$("runForm") ? state.runs[0]?.id : "");
+                        if (targetRunId) await loadRunDetail(targetRunId);
                     }
                 }
                 return "";
@@ -6425,7 +6428,30 @@
         const titleGroup = element("div");
         titleGroup.append(element("p", {className: "eyebrow", text: "运行详情"}));
         titleGroup.append(element("h2", {text: `运行 ${run.id || "—"}`}));
-        heading.append(titleGroup, statusBadge(run.status));
+        const projectCtx = detail?.projectContext;
+        const headerActions = element("div", {className: "v3-run-detail-actions"});
+        headerActions.append(statusBadge(run.status));
+        if (consoleVersion === "v3") {
+            if (projectCtx?.projectId && typeof openFromWorkspaceSidebar === "function") {
+                const projectBtn = element("button", {className: "button ghost compact", type: "button", text: "打开所属项目"});
+                projectBtn.addEventListener("click", () => {
+                    void openFromWorkspaceSidebar({
+                        project: {
+                            id: projectCtx.projectId,
+                            name: projectCtx.projectName || projectCtx.projectId,
+                            source: projectCtx.source || "local",
+                            state: projectCtx.state || "ACTIVE"
+                        }
+                    });
+                });
+                headerActions.append(projectBtn);
+            } else {
+                const chatLink = element("a", {className: "button ghost compact", text: "前往聊天"});
+                chatLink.href = "/console/v3/chat.html";
+                headerActions.append(chatLink);
+            }
+        }
+        heading.append(titleGroup, headerActions);
         const inputSection = element("section", {className: "detail-section run-input-section"});
         inputSection.append(element("h3", {text: "本次输入"}), element("p", {className: "run-copy-block", text: run.input || "无输入"}));
         const outputSection = element("section", {className: "detail-section stream-output-section"});
@@ -6433,7 +6459,6 @@
         const output = element("div", {className: "markdown-output"});
         renderMarkdown(output, run.output || "暂无输出");
         outputSection.append(output);
-        const projectCtx = detail?.projectContext;
         const dl = definitionList([
             ["错误", run.errorMessage],
             ["错误码", run.errorCode],
@@ -6850,7 +6875,11 @@
         for (const id of ["runFilterStatus", "runFilterQuery"]) {
             if ($(id)) $(id).value = "";
         }
-        loadRuns({append: false}).catch((error) => setStatus($("runFormStatus"), error.message, "error"));
+        loadRuns({append: false})
+            .then(() => {
+                if (!$("runForm") && state.runs.length) return loadRunDetail(state.runs[0].id);
+            })
+            .catch((error) => setStatus($("runFormStatus"), error.message, "error"));
     }
 
     function statusBadge(status) {
@@ -6986,13 +7015,29 @@
         bind("loadMoreRunsBtn", "click", () => loadRuns({append: true}).catch((error) => setStatus($("runFormStatus"), error.message, "error")));
         bind("runFilterForm", "submit", (event) => {
             event.preventDefault();
-            loadRuns({append: false}).catch((error) => setStatus($("runFormStatus"), error.message, "error"));
+            loadRuns({append: false})
+                .then(() => {
+                    if (!$("runForm") && state.runs.length) return loadRunDetail(state.runs[0].id);
+                })
+                .catch((error) => setStatus($("runFormStatus"), error.message, "error"));
+        });
+        bind("runFilterStatus", "change", () => {
+            loadRuns({append: false})
+                .then(() => {
+                    if (!$("runForm") && state.runs.length) return loadRunDetail(state.runs[0].id);
+                })
+                .catch((error) => setStatus($("runFormStatus"), error.message, "error"));
         });
         bind("runFilterResetBtn", "click", resetRunFilters);
         bind("runAgentSelect", "change", () => {
             const agentId = $("runAgentSelect").value;
             state.selectedConversationId = "";
-            Promise.all([loadRuns({append: false}), loadConversations(agentId)])
+            const tasks = [loadRuns({append: false})];
+            if ($("runConversationSelect")) tasks.push(loadConversations(agentId));
+            Promise.all(tasks)
+                .then(() => {
+                    if (!$("runForm") && state.runs.length) return loadRunDetail(state.runs[0].id);
+                })
                 .catch((error) => setStatus($("runFormStatus"), error.message, "error"));
         });
         bind("newConversationBtn", "click", () => createConversation()

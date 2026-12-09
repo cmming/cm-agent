@@ -415,9 +415,12 @@ class ConsoleResourceTest {
         assertThat(getClass().getClassLoader().getResourceAsStream("META-INF/resources/console/v3/projects.html"))
                 .as("V3 独立项目管理页已按方案 A 下线，功能分别归位至侧栏、聊天工作台、运行记录和工具治理")
                 .isNull();
-        // V3 聊天的统一项目树取代了 V2 的模式切换和按 Agent 搜索。其余共享绑定仍逐一检查。
+        // V3 聊天的统一项目树取代了 V2 的模式切换和按 Agent 搜索；
+        // V3 运行记录页下线了与聊天工作台重叠且不支持审批/停止的旧调试输入区，回归纯排障视图。其余共享绑定仍逐一检查。
         var replacedChatBindings = java.util.Set.of("chatModeSwitch", "chatModeOrdinary", "chatModeProject",
                 "newChatConversationBtn", "chatConversationSearch", "chatConversationSearchHint");
+        var replacedRunsBindings = java.util.Set.of("runsHeroTitle", "runConversationSelect",
+                "newConversationBtn", "runForm", "runInput", "runBtn");
         Pattern identifiers = Pattern.compile("\\bid=\"([^\"]+)\"");
         for (String page : pages) {
             String workspace = resource("META-INF/resources/console/v3/" + page + ".html");
@@ -464,6 +467,13 @@ class ConsoleResourceTest {
                 assertThat(workspace).contains("id=\"projectToolCatalogSection\"", "id=\"installProjectToolsBtn\"",
                         "id=\"projectToolCatalogStatus\"");
             }
+            if ("runs".equals(page)) {
+                assertThat(workspace)
+                        .contains("id=\"runAgentSelect\"", "id=\"runFilterForm\"", "id=\"runList\"",
+                                "id=\"runDetail\"", "id=\"runToolCalls\"", "href=\"/console/v3/chat.html\"")
+                        .doesNotContain("id=\"runForm\"", "id=\"runInput\"", "id=\"runsHeroTitle\"",
+                                "id=\"runConversationSelect\"");
+            }
             if ("settings".equals(page)) {
                 assertThat(workspace).contains("data-page=\"systemSettingsPage\"", "id=\"systemSettingsPage\"",
                         "id=\"settingsSummaryGrid\"", "id=\"settingsSearchInput\"", "id=\"settingsModeFilter\"",
@@ -475,6 +485,9 @@ class ConsoleResourceTest {
             Matcher identifier = identifiers.matcher(original);
             while (identifier.find()) {
                 if ("chat".equals(page) && replacedChatBindings.contains(identifier.group(1))) {
+                    continue;
+                }
+                if ("runs".equals(page) && replacedRunsBindings.contains(identifier.group(1))) {
                     continue;
                 }
                 assertThat(workspace).as("%s 保留共享业务绑定 %s", page, identifier.group(1))
