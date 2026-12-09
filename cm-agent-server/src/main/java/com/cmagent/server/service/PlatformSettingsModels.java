@@ -24,8 +24,10 @@ public final class PlatformSettingsModels {
         BOOLEAN,
         /** 有界整数配置（如次数、文件数或字节上限）。 */
         INTEGER,
-        /** 有界长整型配置（如租户累计字节配额）。 */
+        /** 有界长整型配置（如计数类大整数配额）。 */
         LONG,
+        /** 以字节为底层精确值、界面支持 B/KB/MB（1024 进制）换算编辑的大小配置。 */
+        DATA_SIZE_BYTES,
         /** 以毫秒为单位表达的时长配置。 */
         DURATION_MILLIS,
         /** 以秒为单位表达的时长配置。 */

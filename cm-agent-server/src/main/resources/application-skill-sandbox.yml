@@ -7,8 +7,8 @@ cm-agent:
       image: ${CM_AGENT_SKILL_SANDBOX_IMAGE:python:3.12-alpine}
       runtime: ${CM_AGENT_SKILL_SANDBOX_RUNTIME:}
       timeout: 15s
-      max-input-bytes: 32768
-      max-output-bytes: 32768
+      max-input-bytes: 32KB
+      max-output-bytes: 32KB
       max-concurrent: 2
       backend: docker
       # 精确host:port列表由部署者控制，空列表拒绝所有远程目标。
@@ -23,10 +23,10 @@ cm-agent:
         encryption-key: ${CM_AGENT_SKILL_ARTIFACTS_ENCRYPTION_KEY:}
         allowed-types: [.docx, .pptx, .pdf, .txt, .csv, .json]
         max-files-per-call: 8
-        max-file-bytes: 4194304
-        max-total-bytes-per-call: 8388608
-        max-total-bytes-per-run: 33554432
-        max-stored-bytes-per-tenant: 268435456
+        max-file-bytes: 4MB
+        max-total-bytes-per-call: 8MB
+        max-total-bytes-per-run: 32MB
+        max-stored-bytes-per-tenant: 256MB
         max-files-per-run: 64
         max-files-per-tenant: 4096
         retention: 7d

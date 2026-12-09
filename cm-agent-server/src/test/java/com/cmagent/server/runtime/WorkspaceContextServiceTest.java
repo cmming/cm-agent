@@ -127,9 +127,9 @@ class WorkspaceContextServiceTest {
         assertThat(rows.hasAnyCheckpoints()).isTrue();
     }
     @Test void 实际字节和累计预算均拒绝超限() throws Exception {
-        policy.setMaxFileBytes(16); policy.setMaxTotalBytes(16);
+        policy.setMaxFileBytes(org.springframework.util.unit.DataSize.ofBytes(16)); policy.setMaxTotalBytes(org.springframework.util.unit.DataSize.ofBytes(16));
         code(() -> service.prepare(owner, run, false), ApiErrorCode.WORKSPACE_CONTEXT_LIMIT_EXCEEDED);
-        policy.setMaxFileBytes(32); policy.setMaxTotalBytes(32);
+        policy.setMaxFileBytes(org.springframework.util.unit.DataSize.ofBytes(32)); policy.setMaxTotalBytes(org.springframework.util.unit.DataSize.ofBytes(32));
         Files.writeString(root.resolve("reference/guide.md"), "x".repeat(20));
         Files.writeString(root.resolve("reference/more.txt"), "y".repeat(20));
         policy.setBindings(List.of(new WorkspaceContextProperties.Binding(tenant, agent, "reference", List.of("guide.md", "more.txt"))));

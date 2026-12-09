@@ -188,8 +188,8 @@ public final class WorkspaceContextService {
                         false, cipher.encrypt(snapshot.mappingDigest()), now.plus(ttl), now, now));
             }
             if (snapshot.resources().size() > policy.getMaxFiles()
-                    || snapshot.resources().stream().anyMatch(resource -> resource.sizeBytes() > policy.getMaxFileBytes())
-                    || snapshot.resources().stream().mapToInt(WorkspaceContextResource::sizeBytes).sum() > policy.getMaxTotalBytes())
+                    || snapshot.resources().stream().anyMatch(resource -> resource.sizeBytes() > policy.maxFileBytes())
+                    || snapshot.resources().stream().mapToInt(WorkspaceContextResource::sizeBytes).sum() > policy.maxTotalBytes())
                 throw controlled(run, ApiErrorCode.WORKSPACE_CONTEXT_LIMIT_EXCEEDED);
             audit.append(run.tenantId(), run.principalId(), resume ? "WORKSPACE_CONTEXT_RESTORE" : "WORKSPACE_CONTEXT_PREPARE",
                     "RUN", run.id().toString(), "SUCCEEDED", "version=" + snapshot.sha256() + " files=" + snapshot.resources().size()

@@ -152,10 +152,10 @@ class HarnessSkillSandboxIntegrationTest {
         reset(audit);
         activeContainer = null;
         policy.setMaxLoadAttempts(32);
-        policy.setMaxLoadedBytes(16 * 1024 * 1024);
+        policy.setMaxLoadedBytes(org.springframework.util.unit.DataSize.ofMegabytes(16));
         policy.getSandbox().setEnabled(true);
         policy.getSandbox().setTimeout(Duration.ofSeconds(15));
-        policy.getSandbox().setMaxOutputBytes(32768);
+        policy.getSandbox().setMaxOutputBytes(org.springframework.util.unit.DataSize.ofKilobytes(32));
         owner = new PrincipalRef(UUID.randomUUID(), "skill-owner", "技能验收主体",
                 Set.of("agent:read", "agent:run", "agent:approve", "skill:read", "skill:test"));
         jdbc.sql("INSERT INTO tenants(id,code,name,enabled,created_at) VALUES(:id,:code,'技能验收租户',true,:now)")
@@ -383,7 +383,7 @@ class HarnessSkillSandboxIntegrationTest {
 
     @Test
     void 脚本输出超限按稳定错误关闭运行并禁止下载(CapturedOutput output) {
-        policy.getSandbox().setMaxOutputBytes(1024);
+        policy.getSandbox().setMaxOutputBytes(org.springframework.util.unit.DataSize.ofKilobytes(1));
         UUID noisy = replaceScript("while True: print('x' * 4096, flush=True)");
         script(noisy, "output-limit");
         assertFailureCleaned(failedSend(ApiErrorCode.SKILL_SANDBOX_LIMIT_EXCEEDED), output);
@@ -436,7 +436,7 @@ class HarnessSkillSandboxIntegrationTest {
         var fixed = versions.find(owner.tenantId(), skill, version).orElseThrow();
         int bytes = fixed.content().getBytes(StandardCharsets.UTF_8).length
                 + resources.list(owner.tenantId(), skill, version).stream().mapToInt(SkillResource::byteLength).sum();
-        policy.setMaxLoadedBytes(bytes);
+        policy.setMaxLoadedBytes(org.springframework.util.unit.DataSize.ofBytes(bytes));
         script(version, "bytes-first"); script(version, "bytes-second");
         assertFailureCleaned(failedSend(ApiErrorCode.SKILL_LOAD_LIMIT_EXCEEDED), output);
         assertThat(loads.listForBudget(owner.tenantId(), currentRun().id())).singleElement()

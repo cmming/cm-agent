@@ -4,6 +4,7 @@ import com.cmagent.core.repository.WorkspaceImportRepository;
 import com.cmagent.core.runtime.WorkspaceImportStorage;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.util.unit.DataSize;
 import java.time.Duration;
 import static org.assertj.core.api.Assertions.*;
 
@@ -20,7 +21,7 @@ class WorkspaceImportConfigurationTest {
         var parent = new WorkspaceContextProperties(); var imports = parent.getImports();
         imports.setReadyTtl(Duration.ofDays(90));
         imports.setMaxImportsPerOwner(128); imports.setMaxImportsPerTenant(1_024);
-        imports.setMaxBytesPerOwner(16L * 1024 * 1024); imports.setMaxBytesPerTenant(256L * 1024 * 1024);
+        imports.setMaxBytesPerOwner(DataSize.ofMegabytes(16)); imports.setMaxBytesPerTenant(DataSize.ofMegabytes(256));
         parent.validate();
 
         imports.setReadyTtl(Duration.ofDays(91)); assertThatThrownBy(parent::validate).isInstanceOf(IllegalStateException.class);
@@ -28,9 +29,9 @@ class WorkspaceImportConfigurationTest {
         assertThatThrownBy(parent::validate).hasMessage("导入策略、私有卷或独立密钥未正确配置");
         imports.setRootDirectory(""); imports.setMaxImportsPerOwner(129);
         assertThatThrownBy(parent::validate).isInstanceOf(IllegalStateException.class);
-        imports.setMaxImportsPerOwner(128); imports.setMaxBytesPerOwner(16L * 1024 * 1024 + 1);
+        imports.setMaxImportsPerOwner(128); imports.setMaxBytesPerOwner(DataSize.ofBytes(16L * 1024 * 1024 + 1));
         assertThatThrownBy(parent::validate).isInstanceOf(IllegalStateException.class);
-        imports.setMaxBytesPerOwner(16L * 1024 * 1024); imports.setMaxBytesPerTenant(256L * 1024 * 1024 + 1);
+        imports.setMaxBytesPerOwner(DataSize.ofMegabytes(16)); imports.setMaxBytesPerTenant(DataSize.ofBytes(256L * 1024 * 1024 + 1));
         assertThatThrownBy(parent::validate).isInstanceOf(IllegalStateException.class);
     }
 }

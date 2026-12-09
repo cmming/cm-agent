@@ -43,7 +43,7 @@ class ManagedSkillSandboxTest {
     }
     @Test void 扩展后端仍受全局并发输入输出限额约束(){
         var p=new SkillProperties();p.getSandbox().setEnabled(true);p.getSandbox().setBackend("test");
-        p.getSandbox().setMaxConcurrent(1);p.getSandbox().setMaxInputBytes(2);p.getSandbox().setMaxOutputBytes(2);
+        p.getSandbox().setMaxConcurrent(1);p.getSandbox().setMaxInputBytes(org.springframework.util.unit.DataSize.ofBytes(2));p.getSandbox().setMaxOutputBytes(org.springframework.util.unit.DataSize.ofBytes(2));
         var endpoints=mock(SandboxEndpointService.class);when(endpoints.defaultId(tenant)).thenReturn(Optional.empty());when(endpoints.deploymentConnection()).thenReturn(Map.of());
         var backend=mock(SkillSandboxBackend.class);when(backend.backendId()).thenReturn("test");
         var delegate=mock(SkillSandboxBackend.Execution.class);when(backend.open(any(),anyMap())).thenReturn(delegate);when(delegate.execute(anyMap(),anyString())).thenReturn("过量输出");

@@ -194,10 +194,10 @@ class RemoteDockerSandboxIntegrationTest {
             assertThatThrownBy(()->managed.open(request,Map.of())).isInstanceOf(SkillAccessException.class);
         }
         service.probe(principal,endpoint.id(),2);
-        p.getSandbox().setMaxOutputBytes(1024);
+        p.getSandbox().setMaxOutputBytes(org.springframework.util.unit.DataSize.ofKilobytes(1));
         assertThatThrownBy(()->managed.execute(request,Map.of("main.py","while True: print('x'*4096,flush=True)"),""))
             .isInstanceOfSatisfying(SkillAccessException.class,e->assertThat(e.code()).isEqualTo(ApiErrorCode.SKILL_SANDBOX_LIMIT_EXCEEDED));
-        p.getSandbox().setMaxOutputBytes(32768);
+        p.getSandbox().setMaxOutputBytes(org.springframework.util.unit.DataSize.ofKilobytes(32));
         p.getSandbox().setTimeout(Duration.ofSeconds(2));
         assertThatThrownBy(()->managed.execute(request,Map.of("main.py","import time\ntime.sleep(120)"),""))
             .isInstanceOfSatisfying(SkillAccessException.class,e->assertThat(e.code()).isEqualTo(ApiErrorCode.SKILL_SANDBOX_TIMEOUT));

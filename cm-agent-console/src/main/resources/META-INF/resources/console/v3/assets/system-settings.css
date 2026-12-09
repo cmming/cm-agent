@@ -467,9 +467,11 @@ body[data-console-version="v3"] .settings-input-row {
 body[data-console-version="v3"] .settings-input-row input[type="number"],
 body[data-console-version="v3"] .settings-input-row input[type="text"] {
     flex: 1 1 auto;
+    width: auto;
     min-width: 0;
     min-height: 36px;
     padding: 6px 10px;
+    font-variant-numeric: tabular-nums;
 }
 
 body[data-console-version="v3"] .settings-unit {
@@ -477,6 +479,86 @@ body[data-console-version="v3"] .settings-unit {
     color: var(--v3-muted);
     font-size: 13px;
     white-space: nowrap;
+}
+
+/* 文件大小采用一体式组合输入条：数值输入框占主体宽度，右侧单位下拉固定紧凑宽度以覆写全局 select { width: 100% }。 */
+body[data-console-version="v3"] .settings-size-input-row {
+    gap: 0;
+    width: 100%;
+    align-items: stretch;
+    border: 1px solid var(--border-control);
+    border-radius: 8px;
+    background-color: var(--v3-bg);
+    overflow: hidden;
+    transition: border-color .16s ease;
+}
+
+body[data-console-version="v3"] .settings-size-input-row:focus-within {
+    border-color: var(--v3-ink);
+}
+
+body[data-console-version="v3"] .settings-size-input-row[data-disabled="true"] {
+    border-color: var(--v3-border);
+    background-color: var(--v3-surface);
+}
+
+body[data-console-version="v3"] .settings-size-input-row input[type="number"] {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    height: 36px;
+    min-height: 36px;
+    padding: 6px 10px;
+    border: 0;
+    border-radius: 0;
+    background-color: transparent;
+}
+
+body[data-console-version="v3"] .settings-size-input-row input[type="number"]:focus {
+    border: 0;
+    box-shadow: none;
+}
+
+/* 仅调整 background-color 而不使用 background 简写，保留 workspace.css 为 V3 select 统一的下拉箭头背景图。 */
+body[data-console-version="v3"] .settings-size-input-row select.settings-unit-select {
+    flex: 0 0 76px;
+    width: 76px;
+    min-width: 76px;
+    max-width: 76px;
+    height: 36px;
+    min-height: 36px;
+    padding: 6px 26px 6px 10px;
+    border: 0;
+    border-left: 1px solid var(--v3-border);
+    border-radius: 0;
+    background-color: var(--v3-side);
+    background-position: right 8px center;
+    color: var(--v3-ink);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+body[data-console-version="v3"] .settings-size-input-row select.settings-unit-select:hover:not(:disabled) {
+    background-color: var(--v3-hover);
+}
+
+body[data-console-version="v3"] .settings-size-input-row select.settings-unit-select:focus {
+    border-left-color: var(--v3-border);
+    box-shadow: none;
+}
+
+body[data-console-version="v3"] .settings-size-input-row select.settings-unit-select:disabled {
+    background-color: transparent;
+    color: var(--v3-muted);
+    cursor: not-allowed;
+}
+
+body[data-console-version="v3"] .settings-size-hint {
+    color: var(--v3-muted);
+    font-size: 12px;
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
 }
 
 body[data-console-version="v3"] .settings-switch-row {

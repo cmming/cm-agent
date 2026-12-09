@@ -225,7 +225,7 @@ public class ToolDebugService {
      */
     private String safeOutput(String output) {
         String sanitized = sanitizer.sanitize(output, List.of());
-        return sanitizer.exceedsByteLimit(sanitized, httpToolProperties.getMaxResponseBytes())
+        return sanitizer.exceedsByteLimit(sanitized, httpToolProperties.maxResponseBytes())
                 ? "工具输出超过安全大小限制"
                 : sanitized;
     }

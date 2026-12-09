@@ -72,13 +72,13 @@ public class SkillController {
         authorize(principal, "skill:read", "capabilities");
         return new SkillResponses.Capabilities(properties.isEnabled(),
                 properties.getAllowedResourceTypes(),
-                properties.getMaxZipBytes(), properties.getMaxExpandedBytes(), properties.getMaxFiles(),
-                properties.getMaxInstructionBytes(), properties.getMaxResourceBytes(),
+                properties.maxZipBytes(), properties.maxExpandedBytes(), properties.getMaxFiles(),
+                properties.maxInstructionBytes(), properties.maxResourceBytes(),
                 properties.getMaxPathLength(), properties.getMaxBoundSkills(),
                 properties.isEnabled() && properties.getSandbox().isEnabled(),
                 properties.isEnabled() && properties.getSandbox().isEnabled() ? List.of("python") : List.of(),
-                properties.getSandbox().getTimeout().toSeconds(), properties.getSandbox().getMaxInputBytes(),
-                properties.getSandbox().getMaxOutputBytes(),SkillResponses.ArtifactCapabilities.from(properties));
+                properties.getSandbox().getTimeout().toSeconds(), properties.getSandbox().maxInputBytes(),
+                properties.getSandbox().maxOutputBytes(),SkillResponses.ArtifactCapabilities.from(properties));
     }
 
     /** 分页查询当前租户技能。 */

@@ -171,7 +171,7 @@ final class SkillArtifactProtocol {
                         throw new IOException();
                     String extension = name.substring(name.lastIndexOf('.') < 0 ? name.length() : name.lastIndexOf('.')).toLowerCase(Locale.ROOT);
                     if (!policy.getAllowedTypes().contains(extension)) throw new IOException();
-                    if (++files > policy.getMaxFilesPerCall() || size > policy.getMaxFileBytes() || size > policy.getMaxTotalBytesPerCall() - total)
+                    if (++files > policy.getMaxFilesPerCall() || size > policy.maxFileBytes() || size > policy.maxTotalBytesPerCall() - total)
                         throw new SkillAccessException(ApiErrorCode.SKILL_ARTIFACT_LIMIT_EXCEEDED, "文件产物超过收集上限", request.attemptId().toString(), true);
                     total += size;
                     var bounded = new FileInput(input, size);

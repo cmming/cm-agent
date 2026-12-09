@@ -408,8 +408,8 @@ public final class WorkspacePreviewService {
             throw reject(principal, target, ApiErrorCode.WORKSPACE_CONTEXT_REVOKED,
                     "原导入资料已撤销、过期或身份已变化，请新建会话", true);
         }
-        if (batch.files().size() > policy.getMaxFiles() || batch.totalBytes() > policy.getMaxTotalBytes()
-                || batch.files().stream().anyMatch(file -> file.sizeBytes() > policy.getMaxFileBytes())) {
+        if (batch.files().size() > policy.getMaxFiles() || batch.totalBytes() > policy.maxTotalBytes()
+                || batch.files().stream().anyMatch(file -> file.sizeBytes() > policy.maxFileBytes())) {
             throw reject(principal, target, ApiErrorCode.WORKSPACE_CONTEXT_LIMIT_EXCEEDED,
                     "原导入资料超出当前服务读取预算", true);
         }
@@ -559,7 +559,7 @@ public final class WorkspacePreviewService {
                 throw reject(principal, target, ApiErrorCode.WORKSPACE_CONTEXT_UNAVAILABLE,
                         "导入资料读取超时或已中断，请稍后重试", false);
             }
-            if (raw.length > policy.getMaxFileBytes()) {
+            if (raw.length > policy.maxFileBytes()) {
                 throw reject(principal, target, ApiErrorCode.WORKSPACE_CONTEXT_LIMIT_EXCEEDED,
                         "导入文件大小超出当前读取预算", true);
             }

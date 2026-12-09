@@ -2,6 +2,9 @@ package com.cmagent.server.config;
 
 import com.cmagent.server.runtime.http.HttpToolProperties;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.convert.DataSizeUnit;
+import org.springframework.util.unit.DataSize;
+import org.springframework.util.unit.DataUnit;
 
 import java.time.Duration;
 import java.util.Set;
@@ -22,8 +25,10 @@ public class ModelCatalogDiscoveryProperties {
     private volatile boolean allowHttp;
     /** 允许携带模型凭据访问模型目录的精确供应商主机白名单。 */
     private volatile Set<String> allowedHosts = Set.of("api.openai.com", "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com");
-    /** 模型目录接口响应体允许读取的最大字节数，默认 128 KiB。 */
-    private volatile int maxResponseBytes = 131_072;
+    // 显式固定 DataUnit.BYTES 默认单位，保持旧纯数字字节配置（如 131072）向后兼容，同时支持 128KB 等带单位写法。
+    /** 模型目录接口响应体允许读取的最大大小，默认 128KB（1024 进制，纯数字按字节解析）。 */
+    @DataSizeUnit(DataUnit.BYTES)
+    private volatile DataSize maxResponseBytes = DataSize.ofKilobytes(128);
     /** 单次模型目录发现请求的总超时时间，默认 5 秒。 */
     private volatile Duration timeout = Duration.ofSeconds(5);
     /** 单次解析并返回的最大模型候选数量，默认 200。 */
@@ -58,18 +63,28 @@ public class ModelCatalogDiscoveryProperties {
     }
 
     /**
-     * @return 模型目录响应的最大字节数
+     * @return 模型目录响应的最大大小（支持 B/KB/MB 等 {@link DataSize} 格式，纯数字按字节解析）
      */
-    public int getMaxResponseBytes() {
+    public DataSize getMaxResponseBytes() {
         return maxResponseBytes;
     }
 
     /**
-     * @param maxResponseBytes 响应最大字节数，必须在 1 到 262144 之间
+     * 返回校验后的模型目录响应最大字节数，供 HTTP 传输层精确限流。
+     *
+     * @return 最大响应字节数（1 到 262144 之间）
      */
-    public void setMaxResponseBytes(int maxResponseBytes) {
-        if (maxResponseBytes < 1 || maxResponseBytes > ABSOLUTE_MAX_RESPONSE_BYTES) {
-            throw new IllegalArgumentException("模型目录发现 maxResponseBytes 必须在 1 到 262144 之间");
+    public int maxResponseBytes() {
+        return Math.toIntExact(maxResponseBytes.toBytes());
+    }
+
+    /**
+     * @param maxResponseBytes 响应最大大小，必须在 1 字节到 256KB（262144 字节）之间
+     */
+    public void setMaxResponseBytes(DataSize maxResponseBytes) {
+        if (maxResponseBytes == null || maxResponseBytes.toBytes() < 1
+                || maxResponseBytes.toBytes() > ABSOLUTE_MAX_RESPONSE_BYTES) {
+            throw new IllegalArgumentException("模型目录发现 maxResponseBytes 必须在 1 到 262144 字节（256KB）之间");
         }
         this.maxResponseBytes = maxResponseBytes;
     }

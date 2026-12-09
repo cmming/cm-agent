@@ -27,6 +27,7 @@ import com.cmagent.server.security.BootstrapAdminProperties;
 import com.cmagent.server.service.PlatformSettingsModels.PlatformSettingsView;
 import com.cmagent.server.service.PlatformSettingsModels.SettingApplyMode;
 import com.cmagent.server.service.PlatformSettingsModels.SettingItemView;
+import com.cmagent.server.service.PlatformSettingsModels.SettingValueType;
 import com.cmagent.server.service.PlatformSettingsModels.UpdateCommand;
 import com.cmagent.server.store.InMemoryPlatformSettingRepository;
 import com.cmagent.server.store.InMemoryPlatformStore;
@@ -39,6 +40,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.util.unit.DataSize;
 
 import java.net.InetAddress;
 import java.net.URI;
@@ -282,6 +284,37 @@ class PlatformSettingsServiceTest {
                 .doesNotContain(jdbcUrl)
                 .doesNotContain(TEST_AES_KEY)
                 .doesNotContain(hostPath);
+    }
+
+    @Test
+    void 大小类配置暴露为DATA_SIZE_BYTES并兼容字节整数覆盖与热生效DataSize() {
+        Fixture f = createFixture("local", false);
+        // 模拟历史库中已保存的 V36 纯字节整数覆盖记录，确保升级为 DataSize 后仍可无缝加载。
+        f.repository.applyChanges(0L,
+                Map.of("cm-agent.http-tools.max-response-bytes", "65536"),
+                Set.of(), "legacy-ops", Instant.now());
+
+        PlatformSettingsView view = f.service.getView(true);
+        List<SettingItemView> sizeItems = view.items().stream()
+                .filter(item -> item.valueType() == SettingValueType.DATA_SIZE_BYTES)
+                .toList();
+        assertThat(sizeItems).hasSize(14);
+
+        SettingItemView httpResponse = sizeItems.stream()
+                .filter(item -> item.key().equals("cm-agent.http-tools.max-response-bytes"))
+                .findFirst().orElseThrow();
+        assertThat(httpResponse.baselineValue()).isEqualTo(262_144L);
+        assertThat(httpResponse.effectiveValue()).isEqualTo(65_536L);
+        assertThat(httpResponse.overridden()).isTrue();
+        assertThat(f.httpToolProperties.getMaxResponseBytes()).isEqualTo(DataSize.ofKilobytes(64));
+
+        // 改回与部署基线相同的精确字节数时自动清理覆盖状态并还原 DataSize。
+        PlatformSettingsView reset = f.service.updateSettings(WRITER, new UpdateCommand(
+                1L, "还原 HTTP 响应上限至 256KB 基线",
+                Map.of("cm-agent.http-tools.max-response-bytes", 262_144),
+                Set.of()));
+        assertThat(reset.overriddenCount()).isZero();
+        assertThat(f.httpToolProperties.getMaxResponseBytes()).isEqualTo(DataSize.ofKilobytes(256));
     }
 
     private Fixture createFixture(String profile, boolean failAudit) {

@@ -71,7 +71,7 @@ public final class WorkspaceSelectionService {
         var items = policy.isEnabled() ? policy.getCatalog().stream()
                 .filter(e -> e.tenantId().equals(principal.tenantId()) && e.agentIds().contains(agentId))
                 .map(e -> new Directory(e.id(),e.name(),e.directory(),e.enabled())).toList() : List.<Directory>of();
-        return new Catalog(policy.isEnabled(),true,items,policy.getMaxFiles(),policy.getMaxTotalBytes());
+        return new Catalog(policy.isEnabled(),true,items,policy.getMaxFiles(),policy.maxTotalBytes());
     }
 
     /** 首次创建前验证并审计；memory 模式先完成可失败审计，避免失败后留下半个新会话。 */

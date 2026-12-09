@@ -124,7 +124,7 @@ public class ManagedSkillSandbox implements SkillSandboxBackend {
                 private String invoke(Map<String, String> files, String stdin, SkillArtifactSink sink) {
                     try {
                         verifyAccess();
-                        if (stdin == null || stdin.getBytes(StandardCharsets.UTF_8).length > properties.getSandbox().getMaxInputBytes())
+                        if (stdin == null || stdin.getBytes(StandardCharsets.UTF_8).length > properties.getSandbox().maxInputBytes())
                             throw failure(request, ApiErrorCode.SKILL_SANDBOX_INVALID, "沙箱输入超过上限");
                         if (files == null || files.size() > 65 || files.keySet().stream().anyMatch(path -> path == null || path.length() > 240 || path.startsWith("/") || path.contains(":") || path.contains("\\") || path.chars().anyMatch(Character::isISOControl) || Arrays.asList(path.split("/", -1)).stream().anyMatch(p -> p.isEmpty() || p.equals(".") || p.equals("..")))
                                 || files.values().stream().anyMatch(Objects::isNull)
@@ -186,7 +186,7 @@ public class ManagedSkillSandbox implements SkillSandboxBackend {
                         } finally {
                             workers.shutdownNow();
                         }
-                        if (output == null || output.getBytes(StandardCharsets.UTF_8).length > properties.getSandbox().getMaxOutputBytes())
+                        if (output == null || output.getBytes(StandardCharsets.UTF_8).length > properties.getSandbox().maxOutputBytes())
                             throw failure(request, ApiErrorCode.SKILL_SANDBOX_LIMIT_EXCEEDED, "沙箱输出超过上限");
                         return sanitizer.sanitize(output, List.of());
                     } catch (SkillAccessException error) {

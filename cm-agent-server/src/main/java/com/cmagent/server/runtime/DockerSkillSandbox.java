@@ -144,7 +144,7 @@ public class DockerSkillSandbox implements com.cmagent.core.runtime.SkillSandbox
     private String execute(SkillReadRequest request, Map<String,String> files,String stdin,DockerDaemonConnection daemon,
             com.cmagent.core.runtime.SkillArtifactSink sink) {
         if (!properties.isEnabled()) throw failure(request, ApiErrorCode.SKILL_SANDBOX_DISABLED, "技能沙箱未启用");
-        if (stdin == null || stdin.getBytes(StandardCharsets.UTF_8).length > properties.getMaxInputBytes()
+        if (stdin == null || stdin.getBytes(StandardCharsets.UTF_8).length > properties.maxInputBytes()
                 || !safePath(request.path()) || !request.path().endsWith(".py")
                 || !files.containsKey(request.path()) || files.size() > 65
                 || files.keySet().stream().anyMatch(path -> !safePath(path))
@@ -163,9 +163,9 @@ public class DockerSkillSandbox implements com.cmagent.core.runtime.SkillSandbox
             var artifactPolicy=properties.getArtifacts();
             var inputPayload=new java.util.LinkedHashMap<String,Object>();
             inputPayload.put("files",files);inputPayload.put("path",request.path());inputPayload.put("stdin",stdin);
-            if(collect)inputPayload.put("artifactPolicy",Map.of("text",properties.getMaxOutputBytes(),
-                "types",artifactPolicy.getAllowedTypes(),"file",artifactPolicy.getMaxFileBytes(),
-                "count",artifactPolicy.getMaxFilesPerCall(),"total",artifactPolicy.getMaxTotalBytesPerCall(),
+            if(collect)inputPayload.put("artifactPolicy",Map.of("text",properties.maxOutputBytes(),
+                "types",artifactPolicy.getAllowedTypes(),"file",artifactPolicy.maxFileBytes(),
+                "count",artifactPolicy.getMaxFilesPerCall(),"total",artifactPolicy.maxTotalBytesPerCall(),
                 "scriptTimeout",properties.getTimeout().toMillis()/1000.0,"collectionTimeout",artifactPolicy.getCollectionTimeout().toMillis()/1000.0));
             byte[] payload = mapper.writeValueAsBytes(inputPayload);
             long deadline = daemon.deadline(properties.getTimeout().plus(collect?artifactPolicy.getCollectionTimeout():java.time.Duration.ZERO));
@@ -179,11 +179,11 @@ public class DockerSkillSandbox implements com.cmagent.core.runtime.SkillSandbox
             });
             Future<String> reader = workers.submit(() -> {
                 try (var output = running.getInputStream(); var bytes = new ByteArrayOutputStream()) {
-                    if(collect)return new SkillArtifactProtocol().read(output,request,artifactPolicy,properties.getMaxOutputBytes(),sink);
+                    if(collect)return new SkillArtifactProtocol().read(output,request,artifactPolicy,properties.maxOutputBytes(),sink);
                     byte[] chunk = new byte[4096];
                     int count;
                     while ((count = output.read(chunk)) != -1) {
-                        if (bytes.size() + count > properties.getMaxOutputBytes()) {
+                        if (bytes.size() + count > properties.maxOutputBytes()) {
                             throw failure(request, ApiErrorCode.SKILL_SANDBOX_LIMIT_EXCEEDED, "技能沙箱输出超过上限");
                         }
                         bytes.write(chunk, 0, count);

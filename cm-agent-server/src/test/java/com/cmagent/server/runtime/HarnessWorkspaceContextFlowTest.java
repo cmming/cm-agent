@@ -98,7 +98,7 @@ class HarnessWorkspaceContextFlowTest {
     @BeforeEach void prepare() throws Exception {
         reset(checkpoints, audit, selectionRows);
         policy.setCatalog(List.of());
-        policy.setEnabled(true); policy.setMaxFileBytes(16384); policy.setMaxTotalBytes(32768);
+        policy.setEnabled(true); policy.setMaxFileBytes(org.springframework.util.unit.DataSize.ofKilobytes(16)); policy.setMaxTotalBytes(org.springframework.util.unit.DataSize.ofKilobytes(32));
         owner = new PrincipalRef(UUID.randomUUID(), "workspace-owner", "资料测试主体", Set.of("agent:read", "agent:run", "agent:approve"));
         if (jdbc.getIfAvailable() != null) jdbc.getObject().sql("INSERT INTO tenants(id,code,name,enabled,created_at) VALUES(:id,:code,'资料测试租户',true,:now)")
                 .param("id", owner.tenantId().toString()).param("code", owner.tenantId().toString()).param("now", Timestamp.from(Instant.now())).update();
@@ -218,7 +218,7 @@ class HarnessWorkspaceContextFlowTest {
         assertThat(requests).isEmpty();
     }
     @Test void 超限资料报413且不启动模型() throws Exception {
-        policy.setMaxFileBytes(16); policy.setMaxTotalBytes(16);
+        policy.setMaxFileBytes(org.springframework.util.unit.DataSize.ofBytes(16)); policy.setMaxTotalBytes(org.springframework.util.unit.DataSize.ofBytes(16));
         mvc.perform(post("/api/agents/" + agent + "/runs").header("Authorization", token(owner)).contentType("application/json").content("{\"input\":\"测试\"}"))
                 .andExpect(status().isPayloadTooLarge()).andExpect(jsonPath("$.code").value("WORKSPACE_CONTEXT_LIMIT_EXCEEDED"));
         assertThat(requests).isEmpty();

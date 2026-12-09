@@ -515,10 +515,10 @@ public class DynamicHttpToolExecutor implements DisposableBean, AutoCloseable {
                 // 多读取一个字节用于判断是否越界，并在超时时主动关闭响应流解除阻塞。
                 bytes = runWithinDeadline(() -> {
                     try (stream) {
-                        return stream.readNBytes(properties.getMaxResponseBytes() + 1);
+                        return stream.readNBytes(properties.maxResponseBytes() + 1);
                     }
                 }, deadline, () -> closeQuietly(stream));
-                if (bytes.length > properties.getMaxResponseBytes()) {
+                if (bytes.length > properties.maxResponseBytes()) {
                     return ToolExecutionResult.failed("HTTP 响应超过大小限制", status);
                 }
                 String decoded = new String(bytes, StandardCharsets.UTF_8);
@@ -537,7 +537,7 @@ public class DynamicHttpToolExecutor implements DisposableBean, AutoCloseable {
                 } else {
                     output = sanitizer.sanitize(decoded, secretValues);
                 }
-                if (sanitizer.exceedsByteLimit(output, properties.getMaxResponseBytes())) {
+                if (sanitizer.exceedsByteLimit(output, properties.maxResponseBytes())) {
                     return ToolExecutionResult.failed("HTTP 响应超过大小限制", status);
                 }
                 return ToolExecutionResult.succeeded(output, status);

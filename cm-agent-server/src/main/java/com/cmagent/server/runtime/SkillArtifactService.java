@@ -51,17 +51,17 @@ public class SkillArtifactService {
         /** 调用内重复名称一律拒绝，避免覆盖或产生歧义。 */ private final Set<String> names=new HashSet<>();
         private Collection(SkillReadRequest request,RunRecord run){this.request=request;this.run=run;}
         public synchronized void accept(String name,long size,InputStream input)throws IOException {
-            if(!SkillArtifactProtocol.safeName(name)||size<1||size>policy.getMaxFileBytes())
+            if(!SkillArtifactProtocol.safeName(name)||size<1||size>policy.maxFileBytes())
                 throw failure(request.principal(),run.id(),ApiErrorCode.SKILL_ARTIFACT_INVALID,"文件产物名称或大小不合法",request.attemptId().toString(),null);
             String type=mediaType(name);
             if(type==null)throw failure(request.principal(),run.id(),ApiErrorCode.SKILL_ARTIFACT_INVALID,"文件产物类型未允许",request.attemptId().toString(),null);
-            if(!names.add(name)||++count>policy.getMaxFilesPerCall()||size>policy.getMaxTotalBytesPerCall()-total)
+            if(!names.add(name)||++count>policy.getMaxFilesPerCall()||size>policy.maxTotalBytesPerCall()-total)
                 throw failure(request.principal(),run.id(),ApiErrorCode.SKILL_ARTIFACT_LIMIT_EXCEEDED,"本次调用文件数量或字节已达上限",request.attemptId().toString(),null);
             total+=size;
             Instant now=Instant.now();
             var a=new SkillArtifact(UUID.randomUUID(),run.tenantId(),run.principalId(),run.agentId(),run.id(),run.kind(),
                 request.skillId(),request.versionId(),request.modelCallId(),name,type,size,"",SkillArtifactStatus.STAGING,now,now.plus(Duration.ofDays(1)),null,null);
-            if(!repository.reserve(a,policy.getMaxTotalBytesPerRun(),policy.getMaxStoredBytesPerTenant(),policy.getMaxFilesPerRun(),policy.getMaxFilesPerTenant()))
+            if(!repository.reserve(a,policy.maxTotalBytesPerRun(),policy.maxStoredBytesPerTenant(),policy.getMaxFilesPerRun(),policy.getMaxFilesPerTenant()))
                 throw failure(request.principal(),run.id(),ApiErrorCode.SKILL_ARTIFACT_LIMIT_EXCEEDED,"文件存储配额不足或调用重复",request.attemptId().toString(),null);
             try {
                 String digest=store().write(a,input);

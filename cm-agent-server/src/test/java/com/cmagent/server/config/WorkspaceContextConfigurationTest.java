@@ -32,6 +32,28 @@ class WorkspaceContextConfigurationTest {
         runner(runtime).withPropertyValues("cm-agent.workspace-context.read-timeout=10001ms")
                 .run(context -> assertThat(context).hasFailed());
     }
+
+    @Test void 支持KB与MB单位绑定并继续兼容纯数字字节且拒绝越界() {
+        var runtime = mock(AgentRuntime.class); when(runtime.supportsWorkspaceContext()).thenReturn(true);
+        runner(runtime).withPropertyValues(
+                        "cm-agent.workspace-context.max-file-bytes=256KB",
+                        "cm-agent.workspace-context.max-total-bytes=512KB",
+                        "cm-agent.workspace-context.imports.max-bytes-per-owner=16MB",
+                        "cm-agent.workspace-context.imports.max-bytes-per-tenant=256MB")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    var props = context.getBean(WorkspaceContextProperties.class);
+                    assertThat(props.maxFileBytes()).isEqualTo(262_144);
+                    assertThat(props.maxTotalBytes()).isEqualTo(524_288);
+                    assertThat(props.getImports().maxBytesPerOwner()).isEqualTo(16L * 1024 * 1024);
+                    assertThat(props.getImports().maxBytesPerTenant()).isEqualTo(256L * 1024 * 1024);
+                });
+        runner(runtime).withPropertyValues("cm-agent.workspace-context.max-total-bytes=513KB")
+                .run(context -> assertThat(context).hasFailed());
+        // 超过 int 范围的极大 DataSize（如 3GB）不能通过强转溢出绕过硬上限。
+        runner(runtime).withPropertyValues("cm-agent.workspace-context.max-total-bytes=3GB")
+                .run(context -> assertThat(context).hasFailed());
+    }
     @Test void 配置拒绝跨目录路径别名和重复身份映射() {
         var policy = new WorkspaceContextProperties();
         var tenant = java.util.UUID.randomUUID(); var agent = java.util.UUID.randomUUID();

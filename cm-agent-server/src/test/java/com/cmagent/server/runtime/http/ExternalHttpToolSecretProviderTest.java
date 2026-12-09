@@ -5,6 +5,7 @@ import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.util.unit.DataSize;
 
 import java.time.Duration;
 import java.util.Map;
@@ -32,7 +33,8 @@ class ExternalHttpToolSecretProviderTest {
         assertThat(properties.getSecrets()).isEmpty();
         assertThat(properties.getMinTimeout()).isEqualTo(Duration.ofMillis(100));
         assertThat(properties.getMaxTimeout()).isEqualTo(Duration.ofSeconds(30));
-        assertThat(properties.getMaxResponseBytes()).isEqualTo(262_144);
+        assertThat(properties.getMaxResponseBytes()).isEqualTo(DataSize.ofKilobytes(256));
+        assertThat(properties.maxResponseBytes()).isEqualTo(262_144);
         assertThat(properties.getMaxRedirects()).isEqualTo(3);
     }
 
@@ -47,7 +49,9 @@ class ExternalHttpToolSecretProviderTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> properties.setMaxTimeout(Duration.ofSeconds(31)))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> properties.setMaxResponseBytes(262_145))
+        assertThatThrownBy(() -> properties.setMaxResponseBytes(DataSize.ofBytes(262_145)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> properties.setMaxResponseBytes(null))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> properties.setMaxRedirects(4))
                 .isInstanceOf(IllegalArgumentException.class);
@@ -112,6 +116,16 @@ class ExternalHttpToolSecretProviderTest {
             assertThat(context).hasSingleBean(HttpToolSecretProvider.class);
             assertThat(context.getBean(HttpToolSecretProvider.class).resolve(TENANT_ID, SECRET_REF))
                     .contains("custom");
+        });
+
+        defaultRunner.withPropertyValues("cm-agent.http-tools.max-response-bytes=128KB").run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(context.getBean(HttpToolProperties.class).maxResponseBytes()).isEqualTo(131_072);
+        });
+
+        defaultRunner.withPropertyValues("cm-agent.http-tools.max-response-bytes=65536").run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(context.getBean(HttpToolProperties.class).maxResponseBytes()).isEqualTo(65_536);
         });
     }
 

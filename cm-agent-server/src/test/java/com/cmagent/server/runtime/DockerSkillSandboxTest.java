@@ -34,7 +34,7 @@ class DockerSkillSandboxTest {
     void 路径与输入非法时不启动容器() {
         var properties = new SkillSandboxProperties();
         properties.setEnabled(true);
-        properties.setMaxInputBytes(3);
+        properties.setMaxInputBytes(org.springframework.util.unit.DataSize.ofBytes(3));
         var sandbox = new DockerSkillSandbox(properties);
         assertThatThrownBy(() -> sandbox.execute(DockerSkillSandboxIntegrationTest.request(), Map.of("../main.py", "print(1)"), ""))
                 .isInstanceOfSatisfying(SkillAccessException.class, failure ->

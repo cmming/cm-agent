@@ -173,7 +173,7 @@ public class SkillRuntimeService {
                 }
                 SkillVersionView view = view(definition, resolveBindingVersion(definition, binding));
                 totalBytes = Math.addExact(totalBytes, bytes(view));
-                if (totalBytes > properties.getMaxRunBytes()) {
+                if (totalBytes > properties.maxRunBytes()) {
                     throw failure(ApiErrorCode.SKILL_LOAD_LIMIT_EXCEEDED,
                             "本轮绑定技能内容超过准备上限", true);
                 }
@@ -187,7 +187,7 @@ public class SkillRuntimeService {
                 SkillDefinition definition = definitions.lock(principal.tenantId(), selection.skillId());
                 SkillVersionView view = view(definition, selection.versionId());
                 totalBytes = Math.addExact(totalBytes, bytes(view));
-                if (totalBytes > properties.getMaxRunBytes()) {
+                if (totalBytes > properties.maxRunBytes()) {
                     throw failure(ApiErrorCode.SKILL_LOAD_LIMIT_EXCEEDED,
                             "本轮绑定技能内容超过准备上限", true);
                 }

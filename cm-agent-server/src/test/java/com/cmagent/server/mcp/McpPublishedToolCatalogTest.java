@@ -394,7 +394,7 @@ class McpPublishedToolCatalogTest {
     void callLocal输出脱敏后超过上限时返回固定失败并记录失败审计() {
         ToolDefinition local = tool(LOCAL_ID, TENANT, "echo", ToolType.LOCAL, true, "");
         publishableLocal(local);
-        httpToolProperties.setMaxResponseBytes(8);
+        httpToolProperties.setMaxResponseBytes(org.springframework.util.unit.DataSize.ofBytes(8));
         when(permissions.check(principal, "tool:mcp:invoke")).thenReturn(AuthorizationDecision.allow());
         when(publications.findByTenantAndToolId(TENANT, LOCAL_ID)).thenReturn(Optional.of(publication(LOCAL_ID, TENANT)));
         when(executions.executeWhenReady(any(), any(), any())).thenAnswer(invocation -> {

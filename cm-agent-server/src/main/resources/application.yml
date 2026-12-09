@@ -76,7 +76,7 @@ cm-agent:
     allowed-hosts: ${cm-agent.config.http-tools-allowed-hosts:}
     min-timeout: ${cm-agent.config.http-tools-min-timeout:100ms}
     max-timeout: ${cm-agent.config.http-tools-max-timeout:30s}
-    max-response-bytes: ${cm-agent.config.http-tools-max-response-bytes:262144}
+    max-response-bytes: ${cm-agent.config.http-tools-max-response-bytes:256KB}
     max-redirects: ${cm-agent.config.http-tools-max-redirects:3}
   mcp:
     enabled: ${cm-agent.config.mcp-enabled:false}
@@ -108,8 +108,8 @@ cm-agent:
     # Server 上的登记资料根，与下面的导入存储根分开
     root-directory: ${CM_AGENT_WORKSPACE_REFERENCE_ROOT:}
     max-files: 4
-    max-file-bytes: 16384
-    max-total-bytes: 32768
+    max-file-bytes: 16KB
+    max-total-bytes: 32KB
     read-timeout: 2s
     imports:
       enabled: ${cm-agent.config.workspace-imports-enabled:false}
@@ -118,8 +118,8 @@ cm-agent:
       encryption-key: ${CM_AGENT_WORKSPACE_IMPORT_KEY:}
       max-imports-per-owner: 8
       max-imports-per-tenant: 64
-      max-bytes-per-owner: 262144
-      max-bytes-per-tenant: 2097152
+      max-bytes-per-owner: 256KB
+      max-bytes-per-tenant: 2MB
 
       draft-ttl: 1h
       ready-ttl: 30d

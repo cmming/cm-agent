@@ -59,7 +59,7 @@ final class WorkspaceContextFiles {
                     throw new Invalid("资料不允许硬链接");
             } catch (UnsupportedOperationException ignored) { /* Windows私有ACL阻止不可信主体向资料根植入链接。 */ }
             if (before.size() < 1) throw new Invalid("资料文件不能为空");
-            if (before.size() > policy.getMaxFileBytes() || before.size() > policy.getMaxTotalBytes() - total)
+            if (before.size() > policy.maxFileBytes() || before.size() > policy.maxTotalBytes() - total)
                 throw new Limit();
             byte[] bytes;
             // 安全目录句柄保持逐层归属，不能在检查后通过替换中间目录的链接读取根之外的文件。
@@ -74,7 +74,7 @@ final class WorkspaceContextFiles {
             var after = attributes(file);
             if (!same(before, after)) throw new IOException("资料在冻结期间发生变化");
             total = Math.addExact(total, bytes.length);
-            if (total > policy.getMaxTotalBytes()) throw new Limit();
+            if (total > policy.maxTotalBytes()) throw new Limit();
             String content;
             try { content = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                     .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString(); }
@@ -140,7 +140,7 @@ final class WorkspaceContextFiles {
             }
         }
         try (var channel = directory.newByteChannel(relative, Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS))) {
-            return bounded(channel, policy.getMaxFileBytes(), deadline);
+            return bounded(channel, policy.maxFileBytes(), deadline);
         }
     }
 
@@ -150,7 +150,7 @@ final class WorkspaceContextFiles {
         for (Path parent = file.getParent(); parent != null; parent = parent.getParent()) parents.put(parent, attributes(parent));
         byte[] bytes;
         try (var channel = Files.newByteChannel(file, Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS))) {
-            bytes = bounded(channel, policy.getMaxFileBytes(), deadline);
+            bytes = bounded(channel, policy.maxFileBytes(), deadline);
         }
         for (var parent : parents.entrySet()) if (!same(parent.getValue(), attributes(parent.getKey()))) throw new IOException("资料目录身份发生变化");
         return bytes;

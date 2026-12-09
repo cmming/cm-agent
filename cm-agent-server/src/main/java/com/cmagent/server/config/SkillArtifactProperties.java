@@ -1,5 +1,9 @@
 package com.cmagent.server.config;
 
+import org.springframework.boot.convert.DataSizeUnit;
+import org.springframework.util.unit.DataSize;
+import org.springframework.util.unit.DataUnit;
+
 import java.time.Duration;
 
 /** 文件预算与部署存储策略，不能由技能包或模型覆盖。 */
@@ -16,14 +20,20 @@ public class SkillArtifactProperties {
     private java.util.List<String> allowedTypes = java.util.List.of(".docx",".pptx",".pdf",".txt",".csv",".json");
     /** 单调用文件数上限。 */
     private int maxFilesPerCall = 8;
-    /** 单文件明文字节上限。 */
-    private long maxFileBytes = 4194304;
-    /** 单调用明文总字节上限。 */
-    private long maxTotalBytesPerCall = 8388608;
-    /** 含审批恢复的单运行累计字节上限。 */
-    private long maxTotalBytesPerRun = 33554432;
-    /** 租户暂存及发布文件总字节上限。 */
-    private long maxStoredBytesPerTenant = 268435456;
+    // 显式固定 DataUnit.BYTES 兼容纯数字字节配置，同时支持 4MB / 256MB 等 1024 进制写法；
+    // 采用简单类名 DataSize.ofMegabytes(...) 确保 spring-boot-configuration-processor 提取带单位的默认值。
+    /** 单文件明文大小上限，默认 4MB。 */
+    @DataSizeUnit(DataUnit.BYTES)
+    private DataSize maxFileBytes = DataSize.ofMegabytes(4);
+    /** 单调用明文总大小上限，默认 8MB。 */
+    @DataSizeUnit(DataUnit.BYTES)
+    private DataSize maxTotalBytesPerCall = DataSize.ofMegabytes(8);
+    /** 含审批恢复的单运行累计大小上限，默认 32MB。 */
+    @DataSizeUnit(DataUnit.BYTES)
+    private DataSize maxTotalBytesPerRun = DataSize.ofMegabytes(32);
+    /** 租户暂存及发布文件总大小上限，默认 256MB。 */
+    @DataSizeUnit(DataUnit.BYTES)
+    private DataSize maxStoredBytesPerTenant = DataSize.ofMegabytes(256);
     /** 单运行文件数上限，避免小文件耗尽元数据。 */
     private int maxFilesPerRun = 64;
     /** 租户存储文件数上限。 */
@@ -60,22 +70,30 @@ public class SkillArtifactProperties {
     public int getMaxFilesPerCall(){return maxFilesPerCall;}
     /** @param value 单调用文件数上限 */
     public void setMaxFilesPerCall(int value){maxFilesPerCall=value;}
-    /** @return 单文件明文字节上限 */
-    public long getMaxFileBytes(){return maxFileBytes;}
-    /** @param value 单文件明文字节上限 */
-    public void setMaxFileBytes(long value){maxFileBytes=value;}
-    /** @return 单调用明文总字节上限 */
-    public long getMaxTotalBytesPerCall(){return maxTotalBytesPerCall;}
-    /** @param value 单调用明文总字节上限 */
-    public void setMaxTotalBytesPerCall(long value){maxTotalBytesPerCall=value;}
-    /** @return 含审批恢复的单运行累计字节上限 */
-    public long getMaxTotalBytesPerRun(){return maxTotalBytesPerRun;}
-    /** @param value 含审批恢复的单运行累计字节上限 */
-    public void setMaxTotalBytesPerRun(long value){maxTotalBytesPerRun=value;}
-    /** @return 租户暂存及发布文件总字节上限 */
-    public long getMaxStoredBytesPerTenant(){return maxStoredBytesPerTenant;}
-    /** @param value 租户暂存及发布文件总字节上限 */
-    public void setMaxStoredBytesPerTenant(long value){maxStoredBytesPerTenant=value;}
+    /** @return 单文件明文大小上限 */
+    public DataSize getMaxFileBytes(){return maxFileBytes;}
+    /** @return 单文件明文精确字节上限 */
+    public long maxFileBytes(){return requireBytes("max-file-bytes", maxFileBytes);}
+    /** @param value 单文件明文大小上限 */
+    public void setMaxFileBytes(DataSize value){maxFileBytes=value;}
+    /** @return 单调用明文总大小上限 */
+    public DataSize getMaxTotalBytesPerCall(){return maxTotalBytesPerCall;}
+    /** @return 单调用明文精确总字节上限 */
+    public long maxTotalBytesPerCall(){return requireBytes("max-total-bytes-per-call", maxTotalBytesPerCall);}
+    /** @param value 单调用明文总大小上限 */
+    public void setMaxTotalBytesPerCall(DataSize value){maxTotalBytesPerCall=value;}
+    /** @return 含审批恢复的单运行累计大小上限 */
+    public DataSize getMaxTotalBytesPerRun(){return maxTotalBytesPerRun;}
+    /** @return 含审批恢复的单运行精确累计字节上限 */
+    public long maxTotalBytesPerRun(){return requireBytes("max-total-bytes-per-run", maxTotalBytesPerRun);}
+    /** @param value 含审批恢复的单运行累计大小上限 */
+    public void setMaxTotalBytesPerRun(DataSize value){maxTotalBytesPerRun=value;}
+    /** @return 租户暂存及发布文件总大小上限 */
+    public DataSize getMaxStoredBytesPerTenant(){return maxStoredBytesPerTenant;}
+    /** @return 租户暂存及发布文件精确总字节上限 */
+    public long maxStoredBytesPerTenant(){return requireBytes("max-stored-bytes-per-tenant", maxStoredBytesPerTenant);}
+    /** @param value 租户暂存及发布文件总大小上限 */
+    public void setMaxStoredBytesPerTenant(DataSize value){maxStoredBytesPerTenant=value;}
     /** @return 单运行文件数上限，避免小文件耗尽元数据 */
     public int getMaxFilesPerRun(){return maxFilesPerRun;}
     /** @param value 单运行文件数上限，避免小文件耗尽元数据 */
@@ -98,10 +116,18 @@ public class SkillArtifactProperties {
     public void setCollectionTimeout(java.time.Duration value){collectionTimeout=value;}
     /** 启用时拒绝无密钥/目录及不受支持的后端；所有限额均有明确硬上限。 */
     public void validate() {
-        if(maxFilesPerCall<1 || maxFilesPerCall>8 || maxFileBytes<1 || maxFileBytes>4194304
-            || maxTotalBytesPerCall<maxFileBytes || maxTotalBytesPerCall>8388608
-            || maxTotalBytesPerRun<maxTotalBytesPerCall || maxTotalBytesPerRun>33554432
-            || maxStoredBytesPerTenant<maxTotalBytesPerRun || maxStoredBytesPerTenant>1073741824
+        if (maxFileBytes == null || maxTotalBytesPerCall == null
+                || maxTotalBytesPerRun == null || maxStoredBytesPerTenant == null) {
+            throw new IllegalStateException("文件产物配额或类型策略不合法");
+        }
+        long fileBytes = maxFileBytes.toBytes();
+        long callBytes = maxTotalBytesPerCall.toBytes();
+        long runBytes = maxTotalBytesPerRun.toBytes();
+        long tenantBytes = maxStoredBytesPerTenant.toBytes();
+        if(maxFilesPerCall<1 || maxFilesPerCall>8 || fileBytes<1 || fileBytes>4194304
+            || callBytes<fileBytes || callBytes>8388608
+            || runBytes<callBytes || runBytes>33554432
+            || tenantBytes<runBytes || tenantBytes>1073741824
             || maxFilesPerRun<maxFilesPerCall || maxFilesPerRun>64
             || maxFilesPerTenant<maxFilesPerRun || maxFilesPerTenant>4096
             || retention==null || retention.compareTo(java.time.Duration.ofMinutes(1))<0 || retention.compareTo(java.time.Duration.ofDays(30))>0
@@ -117,5 +143,10 @@ public class SkillArtifactProperties {
                     throw new IllegalArgumentException();
             } catch(RuntimeException invalid){throw new IllegalStateException("文件产物持久目录或独立加密密钥未配置");}
         }
+    }
+
+    private static long requireBytes(String name, DataSize value) {
+        if (value == null) throw new IllegalStateException("文件产物 " + name + " 不能为空");
+        return value.toBytes();
     }
 }

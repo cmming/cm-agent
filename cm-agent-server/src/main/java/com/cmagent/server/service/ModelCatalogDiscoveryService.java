@@ -227,7 +227,7 @@ public class ModelCatalogDiscoveryService {
         String trimmedModel = modelName == null ? "" : modelName.trim();
         try {
             URI endpoint = urlPolicySupplier.get().validate(modelsEndpoint(baseUrl));
-            CatalogHttpResponse response = transport.get(endpoint, apiKey, properties.getTimeout(), properties.getMaxResponseBytes());
+            CatalogHttpResponse response = transport.get(endpoint, apiKey, properties.getTimeout(), properties.maxResponseBytes());
             long latencyMillis = Math.max(0L, (System.nanoTime() - startedNanos) / 1_000_000L);
             if (response.statusCode() == 404 || response.statusCode() == 405) {
                 auditAppender.append(principal.tenantId(), principal.principalId(), TEST_EVENT_TYPE, RESOURCE_TYPE, resourceId,
@@ -333,7 +333,7 @@ public class ModelCatalogDiscoveryService {
         Objects.requireNonNull(principal, "principal 不能为空");
         try {
             URI endpoint = urlPolicySupplier.get().validate(modelsEndpoint(baseUrl));
-            CatalogHttpResponse response = transport.get(endpoint, apiKey, properties.getTimeout(), properties.getMaxResponseBytes());
+            CatalogHttpResponse response = transport.get(endpoint, apiKey, properties.getTimeout(), properties.maxResponseBytes());
             List<String> names = parseResponse(providerType, response);
             auditAppender.append(principal.tenantId(), principal.principalId(), EVENT_TYPE, RESOURCE_TYPE, resourceId,
                     "SUCCEEDED", "已获取模型目录，共 " + names.size() + " 项");

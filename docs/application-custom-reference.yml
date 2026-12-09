@@ -9,6 +9,8 @@
 #    生产环境请通过受控外部 YAML、环境变量或密钥管理系统（Secret Manager）注入。
 # 3. 本文件位于 docs/ 目录，不会被 Spring Boot 默认自动加载；可复制为外部配置文件，
 #    并通过 `--spring.config.additional-location=file:/path/to/your-config.yml` 按需引入。
+# 4. 所有大小类配置均支持 Spring Boot DataSize 格式（如 16KB、256KB、4MB、256MB、1GB，
+#    采用 1024 进制：1KB=1024B、1MB=1024KB）；同时向下兼容无单位纯数字（按字节解析）。
 #
 # 生效优先级（从高到低）：
 #   硬编码安全上限 > 严格生产 Profile 门禁(prod/production/supabase) >
@@ -241,9 +243,9 @@ cm-agent:
     # 允许范围：100ms ～ 30s，且必须 >= min-timeout；默认值：30s
     max-timeout: 30s
 
-    # [热生效] 单次 HTTP 工具响应允许读取的最大字节数（脱敏前后均受约束）。
-    # 允许范围：1 ～ 262144（256 KiB）；默认值：262144
-    max-response-bytes: 262144
+    # [热生效] 单次 HTTP 工具响应允许读取的最大大小（脱敏前后均受约束，支持 B/KB/MB 或纯字节数字）。
+    # 允许范围：1B ～ 256KB（262144 字节）；默认值：256KB
+    max-response-bytes: 256KB
 
     # [热生效] 允许的同源 HTTP 重定向最大跳数（每跳重新校验协议、白名单与 DNS 地址安全）。
     # 允许范围：0 ～ 3；默认值：3
@@ -277,9 +279,9 @@ cm-agent:
     # 允许范围：100ms ～ 30s；默认值：5s
     timeout: 5s
 
-    # [热生效] 模型目录接口响应体读取上限（字节）。
-    # 允许范围：1 ～ 262144（256 KiB）；默认值：131072（128 KiB）
-    max-response-bytes: 131072
+    # [热生效] 模型目录接口响应体读取上限（支持 B/KB/MB 或纯字节数字）。
+    # 允许范围：1B ～ 256KB（262144 字节）；默认值：128KB
+    max-response-bytes: 128KB
 
     # [热生效] 单次解析并返回给控制台下拉候选的最大模型数量。
     # 允许范围：1 ～ 500；默认值：200
@@ -336,26 +338,26 @@ cm-agent:
       - .cjs
       - .sh
 
-    # [热生效] 上传 Skill ZIP 压缩包的字节上限。
+    # [热生效] 上传 Skill ZIP 压缩包的大小上限（支持 B/KB/MB 或纯字节数字）。
     # 提示：需同步确认 `spring.servlet.multipart.max-file-size` 与 `max-request-size` 不小于此值。
-    # 允许范围：1 ～ 16777216（16 MiB）；默认值：4194304（4 MiB）
-    max-zip-bytes: 4194304
+    # 允许范围：1B ～ 16MB（16777216 字节）；默认值：4MB
+    max-zip-bytes: 4MB
 
-    # [热生效] Skill ZIP 解压后全部文本文件的总字节上限（防压缩炸弹）。
-    # 允许范围：1 ～ 4194304（4 MiB）；默认值：4194304（4 MiB）
-    max-expanded-bytes: 4194304
+    # [热生效] Skill ZIP 解压后全部文本文件的总大小上限（防压缩炸弹）。
+    # 允许范围：1B ～ 4MB（4194304 字节）；默认值：4MB
+    max-expanded-bytes: 4MB
 
     # [热生效] Skill ZIP 包内允许包含的普通文件总数上限。
     # 允许范围：1 ～ 512；默认值：256
     max-files: 256
 
-    # [热生效] 单个技能 `SKILL.md` 指令正文的 UTF-8 字节上限。
-    # 允许范围：1 ～ 32768（32 KiB）；默认值：32768（32 KiB）
-    max-instruction-bytes: 32768
+    # [热生效] 单个技能 `SKILL.md` 指令正文的 UTF-8 大小上限。
+    # 允许范围：1B ～ 32KB（32768 字节）；默认值：32KB
+    max-instruction-bytes: 32KB
 
-    # [热生效] Skill 包内单个文本资源文件的字节上限。
-    # 允许范围：1 ～ 1048576（1 MiB）；默认值：262144（256 KiB）
-    max-resource-bytes: 262144
+    # [热生效] Skill 包内单个文本资源文件的大小上限。
+    # 允许范围：1B ～ 1MB（1048576 字节）；默认值：256KB
+    max-resource-bytes: 256KB
 
     # [热生效] Skill 包内单个资源相对路径的最大字符长度。
     # 允许范围：1 ～ 240；默认值：240
@@ -365,17 +367,17 @@ cm-agent:
     # 允许范围：1 ～ 20；默认值：20
     max-bound-skills: 20
 
-    # [热生效] 单次 Run 固定技能快照准备的文本总字节上限。
-    # 允许范围：1 ～ 8388608（8 MiB）；默认值：8388608（8 MiB）
-    max-run-bytes: 8388608
+    # [热生效] 单次 Run 固定技能快照准备的文本总大小上限。
+    # 允许范围：1B ～ 8MB（8388608 字节）；默认值：8MB
+    max-run-bytes: 8MB
 
     # [热生效] 单次 Run 内模型累计加载技能正文/准备沙箱资源的尝试次数上限。
     # 允许范围：1 ～ 32；默认值：32
     max-load-attempts: 32
 
-    # [热生效] 单次 Run 内累计交付给模型与沙箱的资源字节预算上限（重复准备累计扣减）。
-    # 允许范围：1 ～ 16777216（16 MiB）；默认值：16777216（16 MiB）
-    max-loaded-bytes: 16777216
+    # [热生效] 单次 Run 内累计交付给模型与沙箱的资源大小预算上限（重复准备累计扣减）。
+    # 允许范围：1B ～ 16MB（16777216 字节）；默认值：16MB
+    max-loaded-bytes: 16MB
 
     # 技能 Python 脚本隔离执行沙箱（SkillSandboxProperties）
     sandbox:
@@ -402,13 +404,13 @@ cm-agent:
       # 允许范围：1s ～ 20s（应小于 `cm-agent.agentscope.tool-timeout`）；默认值：15s
       timeout: 15s
 
-      # [热生效] 模型经 stdin 传入脚本的输入字节上限。
-      # 允许范围：1 ～ 32768（32 KiB）；默认值：32768
-      max-input-bytes: 32768
+      # [热生效] 模型经 stdin 传入脚本的输入大小上限。
+      # 允许范围：1B ～ 32KB（32768 字节）；默认值：32KB
+      max-input-bytes: 32KB
 
-      # [热生效] 脚本 stdout + stderr 合计原始输出字节上限。
-      # 允许范围：1 ～ 32768（32 KiB）；默认值：32768
-      max-output-bytes: 32768
+      # [热生效] 脚本 stdout + stderr 合计原始输出大小上限。
+      # 允许范围：1B ～ 32KB（32768 字节）；默认值：32KB
+      max-output-bytes: 32KB
 
       # [部署期只读] 单个服务端实例最多同时持有的沙箱执行容器并发数（启动期初始化信号量）。
       # 允许范围：1 ～ 2；默认值：2
@@ -505,21 +507,21 @@ cm-agent:
         # 允许范围：1 ～ 8；默认值：8
         max-files-per-call: 8
 
-        # [部署期只读] 单个产物文件允许的最大明文字节数。
-        # 允许范围：1 ～ 4194304（4 MiB）；默认值：4194304
-        max-file-bytes: 4194304
+        # [部署期只读] 单个产物文件允许的最大明文大小。
+        # 允许范围：1B ～ 4MB（4194304 字节）；默认值：4MB
+        max-file-bytes: 4MB
 
-        # [部署期只读] 单次工具调用全部产物文件明文总字节上限。
-        # 允许范围：max-file-bytes ～ 8388608（8 MiB）；默认值：8388608
-        max-total-bytes-per-call: 8388608
+        # [部署期只读] 单次工具调用全部产物文件明文总大小上限。
+        # 允许范围：max-file-bytes ～ 8MB（8388608 字节）；默认值：8MB
+        max-total-bytes-per-call: 8MB
 
-        # [部署期只读] 单次 Run（含审批恢复）累计产物文件总字节上限。
-        # 允许范围：max-total-bytes-per-call ～ 33554432（32 MiB）；默认值：33554432
-        max-total-bytes-per-run: 33554432
+        # [部署期只读] 单次 Run（含审批恢复）累计产物文件总大小上限。
+        # 允许范围：max-total-bytes-per-call ～ 32MB（33554432 字节）；默认值：32MB
+        max-total-bytes-per-run: 32MB
 
-        # [部署期只读] 单个租户暂存与已发布产物的累计存储总字节上限。
-        # 允许范围：max-total-bytes-per-run ～ 1073741824（1 GiB）；默认值：268435456（256 MiB）
-        max-stored-bytes-per-tenant: 268435456
+        # [部署期只读] 单个租户暂存与已发布产物的累计存储总大小上限。
+        # 允许范围：max-total-bytes-per-run ～ 1GB（1073741824 字节）；默认值：256MB
+        max-stored-bytes-per-tenant: 256MB
 
         # [部署期只读] 单次 Run 最多生成的产物文件总数上限。
         # 允许范围：max-files-per-call ～ 64；默认值：64
@@ -559,13 +561,13 @@ cm-agent:
     # 允许范围：1 ～ 16；默认值：4
     max-files: 4
 
-    # [热生效] 单个只读参考文件允许读取的最大 UTF-8 字节数。
-    # 允许范围：1 ～ 262144（256 KiB），且必须 <= max-total-bytes；默认值：16384（16 KiB）
-    max-file-bytes: 16384
+    # [热生效] 单个只读参考文件允许读取的最大 UTF-8 大小。
+    # 允许范围：1B ～ 256KB（262144 字节），且必须 <= max-total-bytes；默认值：16KB
+    max-file-bytes: 16KB
 
-    # [热生效] 单次 Run 全部参考文件累计读取的总 UTF-8 字节上限。
-    # 允许范围：max-file-bytes ～ 524288（512 KiB）；默认值：32768（32 KiB）
-    max-total-bytes: 32768
+    # [热生效] 单次 Run 全部参考文件累计读取的总 UTF-8 大小上限。
+    # 允许范围：max-file-bytes ～ 512KB（524288 字节）；默认值：32KB
+    max-total-bytes: 32KB
 
     # [热生效] 本地参考文件读取与 Windows ACL 校验的协作超时预算。
     # 允许范围：10ms ～ 10s；默认值：2s
@@ -626,13 +628,13 @@ cm-agent:
       # 允许范围：max-imports-per-owner ～ 1024；默认值：64
       max-imports-per-tenant: 64
 
-      # [热生效] 单个主体尚未物理清理的上传明文累计字节配额上限。
-      # 允许范围：max-total-bytes ～ 16777216（16 MiB），且必须 <= max-bytes-per-tenant；默认值：262144（256 KiB）
-      max-bytes-per-owner: 262144
+      # [热生效] 单个主体尚未物理清理的上传明文累计大小配额上限。
+      # 允许范围：max-total-bytes ～ 16MB（16777216 字节），且必须 <= max-bytes-per-tenant；默认值：256KB
+      max-bytes-per-owner: 256KB
 
-      # [热生效] 单个租户尚未物理清理的上传明文累计字节配额上限。
-      # 允许范围：max-bytes-per-owner ～ 268435456（256 MiB）；默认值：2097152（2 MiB）
-      max-bytes-per-tenant: 2097152
+      # [热生效] 单个租户尚未物理清理的上传明文累计大小配额上限。
+      # 允许范围：max-bytes-per-owner ～ 256MB（268435456 字节）；默认值：2MB
+      max-bytes-per-tenant: 2MB
 
       # [热生效] 导入草稿批次（尚未最终提交）的最长存活期限（不随上传续期）。
       # 允许范围：1m ～ 1h（V3 热改按分钟配置 1m ～ 60m）；默认值：1h

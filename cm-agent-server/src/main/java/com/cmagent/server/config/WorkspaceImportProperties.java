@@ -1,6 +1,9 @@
 package com.cmagent.server.config;
 
 import com.cmagent.core.domain.WorkspaceImportLimits;
+import org.springframework.boot.convert.DataSizeUnit;
+import org.springframework.util.unit.DataSize;
+import org.springframework.util.unit.DataUnit;
 import java.time.Duration;
 
 /** 导入输入的部署策略；密钥没有可用默认值，也不生成包含字段值的 toString。 */
@@ -15,10 +18,14 @@ public final class WorkspaceImportProperties {
     private volatile int maxImportsPerOwner = 8;
     /** 单租户仍保留的批次数。 */
     private volatile int maxImportsPerTenant = 64;
-    /** 主体未物理清理的明文字节预留。 */
-    private volatile long maxBytesPerOwner = 262144;
-    /** 租户未物理清理的明文字节预留。 */
-    private volatile long maxBytesPerTenant = 2097152;
+    // 显式固定 DataUnit.BYTES 兼容纯数字字节，同时支持 256KB / 2MB 等 1024 进制单位；
+    // 采用简单类名 DataSize.ofKilobytes/ofMegabytes 确保元数据处理器提取带单位的默认值。
+    /** 主体未物理清理的明文大小预留上限，默认 256KB。 */
+    @DataSizeUnit(DataUnit.BYTES)
+    private volatile DataSize maxBytesPerOwner = DataSize.ofKilobytes(256);
+    /** 租户未物理清理的明文大小预留上限，默认 2MB。 */
+    @DataSizeUnit(DataUnit.BYTES)
+    private volatile DataSize maxBytesPerTenant = DataSize.ofMegabytes(2);
     /** 草稿最长一小时，不随上传续期。 */
     private volatile Duration draftTtl = Duration.ofHours(1);
     /** 完成后固定期限，默认三十天，硬上限九十天。 */
@@ -46,14 +53,24 @@ public final class WorkspaceImportProperties {
     public int getMaxImportsPerTenant() { return maxImportsPerTenant; }
     /** @param value 租户批次数配额 */
     public void setMaxImportsPerTenant(int value) { maxImportsPerTenant = value; }
-    /** @return 主体字节配额 */
-    public long getMaxBytesPerOwner() { return maxBytesPerOwner; }
-    /** @param value 主体字节配额 */
-    public void setMaxBytesPerOwner(long value) { maxBytesPerOwner = value; }
-    /** @return 租户字节配额 */
-    public long getMaxBytesPerTenant() { return maxBytesPerTenant; }
-    /** @param value 租户字节配额 */
-    public void setMaxBytesPerTenant(long value) { maxBytesPerTenant = value; }
+    /** @return 主体大小配额 */
+    public DataSize getMaxBytesPerOwner() { return maxBytesPerOwner; }
+    /** @return 主体精确字节配额 */
+    public long maxBytesPerOwner() {
+        if (maxBytesPerOwner == null) throw new IllegalStateException("导入策略 max-bytes-per-owner 不能为空");
+        return maxBytesPerOwner.toBytes();
+    }
+    /** @param value 主体大小配额 */
+    public void setMaxBytesPerOwner(DataSize value) { maxBytesPerOwner = value; }
+    /** @return 租户大小配额 */
+    public DataSize getMaxBytesPerTenant() { return maxBytesPerTenant; }
+    /** @return 租户精确字节配额 */
+    public long maxBytesPerTenant() {
+        if (maxBytesPerTenant == null) throw new IllegalStateException("导入策略 max-bytes-per-tenant 不能为空");
+        return maxBytesPerTenant.toBytes();
+    }
+    /** @param value 租户大小配额 */
+    public void setMaxBytesPerTenant(DataSize value) { maxBytesPerTenant = value; }
     /** @return 草稿期限 */
     public Duration getDraftTtl() { return draftTtl; }
     /** @param value 草稿期限 */
@@ -69,8 +86,8 @@ public final class WorkspaceImportProperties {
 
     /** @return 继承原工作区文件预算，不能独立放大单次资料上限 */
     public WorkspaceImportLimits limits(WorkspaceContextProperties parent) {
-        return new WorkspaceImportLimits(parent.getMaxFiles(), parent.getMaxFileBytes(), parent.getMaxTotalBytes(),
-                maxImportsPerOwner, maxImportsPerTenant, maxBytesPerOwner, maxBytesPerTenant, draftTtl, readyTtl);
+        return new WorkspaceImportLimits(parent.getMaxFiles(), parent.maxFileBytes(), parent.maxTotalBytes(),
+                maxImportsPerOwner, maxImportsPerTenant, maxBytesPerOwner(), maxBytesPerTenant(), draftTtl, readyTtl);
     }
 
     /** 配置错误拒绝启动，不在异常中携带根目录或密钥值。 */

@@ -194,7 +194,7 @@ public class McpPublishedToolCatalog {
             ));
             if (result.success()) {
                 String output = sanitizer.sanitize(result.outputSummary(), List.of());
-                if (sanitizer.exceedsByteLimit(output, httpToolProperties.getMaxResponseBytes())) {
+                if (sanitizer.exceedsByteLimit(output, httpToolProperties.maxResponseBytes())) {
                     diagnosticLogger.error(diagnosticContext(principal, request), "工具输出超过安全长度限制");
                     audits.append(principal.tenantId(), principal.principalId(), "MCP_TOOL_CALL_FAILED", RESOURCE_TYPE,
                             current.id().toString(), "FAILED", "MCP 工具调用失败");

@@ -1,6 +1,9 @@
 package com.cmagent.server.runtime.http;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.convert.DataSizeUnit;
+import org.springframework.util.unit.DataSize;
+import org.springframework.util.unit.DataUnit;
 
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -28,8 +31,11 @@ public class HttpToolProperties {
     private volatile Duration minTimeout = Duration.ofMillis(100);
     /** 单个 HTTP 工具允许配置的最大总超时上限，默认 30 秒。 */
     private volatile Duration maxTimeout = Duration.ofSeconds(30);
-    /** 单次 HTTP 工具响应允许读取的最大字节数，默认 256 KiB。 */
-    private volatile int maxResponseBytes = 262_144;
+    // 显式固定 DataUnit.BYTES 默认单位，确保未带单位的历史纯数字配置（如 262144）继续按字节解析，
+    // 同时支持 256KB 等带单位写法；使用简单类名 DataSize.ofKilobytes 便于元数据处理器提取带单位默认值。
+    /** 单次 HTTP 工具响应允许读取的最大大小，默认 256KB（1024 进制，纯数字按字节解析）。 */
+    @DataSizeUnit(DataUnit.BYTES)
+    private volatile DataSize maxResponseBytes = DataSize.ofKilobytes(256);
     /** 允许的同源 HTTP 重定向最大跳数，默认 3。 */
     private volatile int maxRedirects = 3;
 
@@ -126,21 +132,31 @@ public class HttpToolProperties {
     }
 
     /**
-     * @return HTTP 响应允许的最大字节数。
+     * @return HTTP 响应允许的最大大小（支持 B/KB/MB 等 {@link DataSize} 格式，纯数字按字节解析）。
      */
-    public int getMaxResponseBytes() {
+    public DataSize getMaxResponseBytes() {
         return maxResponseBytes;
     }
 
     /**
-     * 设置 HTTP 响应最大字节数。
+     * 返回校验后的 HTTP 响应最大字节数，供内部运行时执行精确流控。
      *
-     * @param maxResponseBytes 最大响应字节数，范围为 1 到 262144
-     * @throws IllegalArgumentException 超出允许范围时抛出
+     * @return 最大响应字节数（1 到 262144 之间）
      */
-    public void setMaxResponseBytes(int maxResponseBytes) {
-        if (maxResponseBytes < 1 || maxResponseBytes > ABSOLUTE_MAX_RESPONSE_BYTES) {
-            throw new IllegalArgumentException("maxResponseBytes 必须在 1 到 262144 之间");
+    public int maxResponseBytes() {
+        return Math.toIntExact(maxResponseBytes.toBytes());
+    }
+
+    /**
+     * 设置 HTTP 响应最大大小。
+     *
+     * @param maxResponseBytes 最大响应大小，必须在 1 字节到 256KB（262144 字节）之间
+     * @throws IllegalArgumentException 为 {@code null} 或超出允许范围时抛出
+     */
+    public void setMaxResponseBytes(DataSize maxResponseBytes) {
+        if (maxResponseBytes == null || maxResponseBytes.toBytes() < 1
+                || maxResponseBytes.toBytes() > ABSOLUTE_MAX_RESPONSE_BYTES) {
+            throw new IllegalArgumentException("maxResponseBytes 必须在 1 到 262144 字节（256KB）之间");
         }
         this.maxResponseBytes = maxResponseBytes;
     }

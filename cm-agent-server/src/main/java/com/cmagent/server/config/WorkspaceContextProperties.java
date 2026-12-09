@@ -5,6 +5,9 @@ import com.cmagent.core.domain.WorkspaceImportLimits;
 import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.NestedConfigurationProperty;
+import org.springframework.boot.convert.DataSizeUnit;
+import org.springframework.util.unit.DataSize;
+import org.springframework.util.unit.DataUnit;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
@@ -25,10 +28,14 @@ public class WorkspaceContextProperties {
     private List<Entry> catalog = List.of();
     /** 单运行资料数量，默认4，硬上限16。 */
     private volatile int maxFiles = 4;
-    /** 单文件 UTF-8 字节，默认16KiB，硬上限256KiB。 */
-    private volatile int maxFileBytes = 16384;
-    /** 单运行累计字节，默认32KiB，硬上限512KiB。 */
-    private volatile int maxTotalBytes = 32768;
+    // 显式固定 DataUnit.BYTES 兼容纯数字字节配置，同时支持 16KB / 32KB 等 1024 进制单位；
+    // 采用简单类名 DataSize.ofKilobytes(...) 确保元数据处理器提取带单位的默认值。
+    /** 单文件 UTF-8 大小上限，默认 16KB，硬上限 256KB。 */
+    @DataSizeUnit(DataUnit.BYTES)
+    private volatile DataSize maxFileBytes = DataSize.ofKilobytes(16);
+    /** 单运行累计大小上限，默认 32KB，硬上限 512KB。 */
+    @DataSizeUnit(DataUnit.BYTES)
+    private volatile DataSize maxTotalBytes = DataSize.ofKilobytes(32);
     /** 本地文件读取预算，默认2秒，禁止网络文件系统，硬上限10秒。 */
     private volatile Duration readTimeout = Duration.ofSeconds(2);
     /** 本机资料导入的独立开关、持久卷与配额；不复用服务器登记根。嵌套注解用于让元数据处理器展开独立顶层类，不改变运行时绑定。 */
@@ -48,21 +55,36 @@ public class WorkspaceContextProperties {
     public void setCatalog(List<Entry> value) { catalog = value == null ? List.of() : List.copyOf(value); }
     public int getMaxFiles() { return maxFiles; }
     public void setMaxFiles(int value) { maxFiles = value; }
-    public int getMaxFileBytes() { return maxFileBytes; }
-    public void setMaxFileBytes(int value) { maxFileBytes = value; }
-    public int getMaxTotalBytes() { return maxTotalBytes; }
-    public void setMaxTotalBytes(int value) { maxTotalBytes = value; }
+    public DataSize getMaxFileBytes() { return maxFileBytes; }
+    /** @return 单文件精确字节上限 */
+    public int maxFileBytes() {
+        if (maxFileBytes == null) throw new IllegalStateException("只读工作区 max-file-bytes 不能为空");
+        return Math.toIntExact(maxFileBytes.toBytes());
+    }
+    public void setMaxFileBytes(DataSize value) { maxFileBytes = value; }
+    public DataSize getMaxTotalBytes() { return maxTotalBytes; }
+    /** @return 单运行累计精确字节上限 */
+    public int maxTotalBytes() {
+        if (maxTotalBytes == null) throw new IllegalStateException("只读工作区 max-total-bytes 不能为空");
+        return Math.toIntExact(maxTotalBytes.toBytes());
+    }
+    public void setMaxTotalBytes(DataSize value) { maxTotalBytes = value; }
     public Duration getReadTimeout() { return readTimeout; }
     public void setReadTimeout(Duration value) { readTimeout = value; }
 
     /** 配置不合法时拒绝启动；错误不包含根路径或资料正文。 */
     public void validate() {
-        imports.validate(this);
+        if (maxFileBytes == null || maxTotalBytes == null) {
+            throw new IllegalStateException("只读工作区预算或私有根未正确配置");
+        }
+        long fileBytes = maxFileBytes.toBytes();
+        long totalBytes = maxTotalBytes.toBytes();
         if (maxFiles < 1 || maxFiles > WorkspaceImportLimits.MAX_FILES
-                || maxFileBytes < 1 || maxFileBytes > WorkspaceImportLimits.MAX_FILE_BYTES
-                || maxTotalBytes < maxFileBytes || maxTotalBytes > WorkspaceImportLimits.MAX_TOTAL_BYTES
+                || fileBytes < 1 || fileBytes > WorkspaceImportLimits.MAX_FILE_BYTES
+                || totalBytes < fileBytes || totalBytes > WorkspaceImportLimits.MAX_TOTAL_BYTES
                 || readTimeout == null || readTimeout.toMillis() < 10 || readTimeout.compareTo(MAX_READ_TIMEOUT) > 0
                 || enabled && (rootDirectory == null || rootDirectory.isBlank())) throw new IllegalStateException("只读工作区预算或私有根未正确配置");
+        imports.validate(this);
         var identities = new java.util.HashSet<String>();
         for (var binding : bindings) {
             if (binding == null || binding.tenantId() == null || binding.agentId() == null || !safeRelative(binding.directory())

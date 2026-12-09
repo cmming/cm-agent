@@ -161,7 +161,7 @@ class GovernedSkillAccessServiceTest {
                 + store.resources().list(tenant, skillId, versionId).stream()
                 .mapToInt(com.cmagent.core.domain.SkillResource::byteLength).sum();
         assertThat(execution.execute(scriptRequest("large-first"), "")).isEqualTo("结果");
-        properties.setMaxLoadedBytes(preparedBytes * 2);
+        properties.setMaxLoadedBytes(org.springframework.util.unit.DataSize.ofBytes(preparedBytes * 2L));
         properties.validate();
         assertThat(execution.execute(scriptRequest("large-second"), "")).isEqualTo("结果");
         var rejected = scriptRequest("large-third");
@@ -183,7 +183,7 @@ class GovernedSkillAccessServiceTest {
         when(sandbox.execute(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyMap(), org.mockito.ArgumentMatchers.any()))
                 .thenReturn("结果");
         execution.execute(scriptRequest("budget-script"), "");
-        properties.setMaxLoadedBytes(20);
+        properties.setMaxLoadedBytes(org.springframework.util.unit.DataSize.ofBytes(20));
         assertThatThrownBy(() -> service.load(request("load-after-script"), () -> "技能正文"))
                 .isInstanceOfSatisfying(SkillAccessException.class,
                         failure -> assertThat(failure.code()).isEqualTo(ApiErrorCode.SKILL_LOAD_LIMIT_EXCEEDED));

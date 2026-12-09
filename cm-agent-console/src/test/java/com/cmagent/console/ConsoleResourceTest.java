@@ -434,7 +434,7 @@ class ConsoleResourceTest {
                             "/console/v3/assets/project-file-preview.js?v=3.11.0",
                             "/console/v3/assets/project-operations.js?v=3.1.0",
                             "/console/v3/assets/chat-navigation.js?v=3.7.0",
-                            "/console/v3/assets/system-settings.js?v=3.1.0")
+                            "/console/v3/assets/system-settings.js?v=3.2.0")
                     .doesNotContain("localStorage", "sessionStorage", "模拟回答", "示例预览", "/console/v3/projects.html")
                     .doesNotContain("/console/v2/assets/multipage.css", "/console/v2/assets/sandbox-endpoints.css",
                             "/console/v2/assets/skill-artifacts.css", "/console/v2/assets/workbench.css",

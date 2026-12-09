@@ -57,8 +57,8 @@ public final class WorkspaceImportRuntime {
         var batch=rows.find(scope,selected.selection().workspaceId()).orElseThrow(()->rejected(run,ApiErrorCode.WORKSPACE_CONTEXT_SNAPSHOT_UNAVAILABLE,"原导入批次元数据缺失"));
         if(!batch.usable(clock.instant()))throw rejected(run,ApiErrorCode.WORKSPACE_CONTEXT_REVOKED,"原导入已撤销或过期，请重新导入");
         if(!batch.manifestDigest().equals(selected.mappingDigest()))throw rejected(run,ApiErrorCode.WORKSPACE_CONTEXT_REVOKED,"原导入清单身份已变化");
-        if(batch.files().size()>policy.getMaxFiles() || batch.totalBytes()>policy.getMaxTotalBytes()
-                || batch.files().stream().anyMatch(file->file.sizeBytes()>policy.getMaxFileBytes()))
+        if(batch.files().size()>policy.getMaxFiles() || batch.totalBytes()>policy.maxTotalBytes()
+                || batch.files().stream().anyMatch(file->file.sizeBytes()>policy.maxFileBytes()))
             throw rejected(run,ApiErrorCode.WORKSPACE_CONTEXT_LIMIT_EXCEEDED,"原导入超出当前运行预算");
         return batch;
     }

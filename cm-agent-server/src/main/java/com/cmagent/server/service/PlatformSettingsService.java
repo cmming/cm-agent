@@ -47,6 +47,7 @@ import org.springframework.core.env.Environment;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.util.unit.DataSize;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -489,10 +490,10 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
                 httpToolProperties::getMaxTimeout,
                 httpToolProperties::setMaxTimeout
         ));
-        register(HotSettingDescriptor.integer(
-                "cm-agent.http-tools.max-response-bytes", "outbound", "HTTP 响应体字节上限",
+        register(HotSettingDescriptor.dataSizeBytes(
+                "cm-agent.http-tools.max-response-bytes", "outbound", "HTTP 响应体大小上限",
                 "脱敏前后均受该上限约束，超出后返回固定受控失败。",
-                "字节", 1, 262_144, "硬上限：1 – 262,144 字节（256 KiB）",
+                1L, 262_144L, "硬上限：1 B – 256 KB（262,144 字节）",
                 () -> true, "",
                 httpToolProperties::getMaxResponseBytes,
                 httpToolProperties::setMaxResponseBytes
@@ -530,10 +531,10 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
                 modelCatalogDiscoveryProperties::getTimeout,
                 modelCatalogDiscoveryProperties::setTimeout
         ));
-        register(HotSettingDescriptor.integer(
-                "cm-agent.model-catalog-discovery.max-response-bytes", "outbound", "模型目录响应字节上限",
+        register(HotSettingDescriptor.dataSizeBytes(
+                "cm-agent.model-catalog-discovery.max-response-bytes", "outbound", "模型目录响应大小上限",
                 "供应商 /models 返回 JSON 体积上限，超出返回受控失败。",
-                "字节", 1, 262_144, "硬上限：1 – 262,144 字节（256 KiB）",
+                1L, 262_144L, "硬上限：1 B – 256 KB（262,144 字节）",
                 () -> true, "",
                 modelCatalogDiscoveryProperties::getMaxResponseBytes,
                 modelCatalogDiscoveryProperties::setMaxResponseBytes
@@ -591,18 +592,18 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
                 skillProperties::setAllowedResourceTypes,
                 this::validateResourceExtensions
         ));
-        register(HotSettingDescriptor.integer(
+        register(HotSettingDescriptor.dataSizeBytes(
                 "cm-agent.skills.max-zip-bytes", "skills", "Skill ZIP 上传大小上限",
-                "上传压缩包字节上限；扩大时需同时核对 spring.servlet.multipart 上限。",
-                "字节", 1, 16 * 1024 * 1024, "硬上限：1 – 16,777,216 字节（16 MiB）",
+                "上传压缩包大小上限；扩大时需同时核对 spring.servlet.multipart 上限。",
+                1L, 16L * 1024 * 1024, "硬上限：1 B – 16 MB（16,777,216 字节）",
                 () -> true, "",
                 skillProperties::getMaxZipBytes,
                 skillProperties::setMaxZipBytes
         ));
-        register(HotSettingDescriptor.integer(
+        register(HotSettingDescriptor.dataSizeBytes(
                 "cm-agent.skills.max-expanded-bytes", "skills", "Skill 解压文本总量上限",
-                "单次导入 ZIP 全部文本文件解压后的累计字节上限。",
-                "字节", 1, 4 * 1024 * 1024, "硬上限：1 – 4,194,304 字节（4 MiB）",
+                "单次导入 ZIP 全部文本文件解压后的累计大小上限。",
+                1L, 4L * 1024 * 1024, "硬上限：1 B – 4 MB（4,194,304 字节）",
                 () -> true, "",
                 skillProperties::getMaxExpandedBytes,
                 skillProperties::setMaxExpandedBytes
@@ -615,18 +616,18 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
                 skillProperties::getMaxFiles,
                 skillProperties::setMaxFiles
         ));
-        register(HotSettingDescriptor.integer(
-                "cm-agent.skills.max-instruction-bytes", "skills", "SKILL.md 正文字节上限",
-                "技能入口文件 SKILL.md 的最大 UTF-8 字节数。",
-                "字节", 1, 32 * 1024, "硬上限：1 – 32,768 字节（32 KiB）",
+        register(HotSettingDescriptor.dataSizeBytes(
+                "cm-agent.skills.max-instruction-bytes", "skills", "SKILL.md 正文大小上限",
+                "技能入口文件 SKILL.md 的最大 UTF-8 体积。",
+                1L, 32L * 1024, "硬上限：1 B – 32 KB（32,768 字节）",
                 () -> true, "",
                 skillProperties::getMaxInstructionBytes,
                 skillProperties::setMaxInstructionBytes
         ));
-        register(HotSettingDescriptor.integer(
-                "cm-agent.skills.max-resource-bytes", "skills", "单个技能资源字节上限",
-                "导入时单个辅助文本资源文件的字节上限。",
-                "字节", 1, 1024 * 1024, "硬上限：1 – 1,048,576 字节（1 MiB）",
+        register(HotSettingDescriptor.dataSizeBytes(
+                "cm-agent.skills.max-resource-bytes", "skills", "单个技能资源大小上限",
+                "导入时单个辅助文本资源文件的大小上限。",
+                1L, 1024L * 1024, "硬上限：1 B – 1 MB（1,048,576 字节）",
                 () -> true, "",
                 skillProperties::getMaxResourceBytes,
                 skillProperties::setMaxResourceBytes
@@ -647,10 +648,10 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
                 skillProperties::getMaxBoundSkills,
                 skillProperties::setMaxBoundSkills
         ));
-        register(HotSettingDescriptor.integer(
-                "cm-agent.skills.max-run-bytes", "skills", "单 Run 固定技能快照字节上限",
-                "单次运行冻结技能指令与元数据快照的总字节上限。",
-                "字节", 1, 8 * 1024 * 1024, "硬上限：1 – 8,388,608 字节（8 MiB）",
+        register(HotSettingDescriptor.dataSizeBytes(
+                "cm-agent.skills.max-run-bytes", "skills", "单 Run 固定技能快照大小上限",
+                "单次运行冻结技能指令与元数据快照的总大小上限。",
+                1L, 8L * 1024 * 1024, "硬上限：1 B – 8 MB（8,388,608 字节）",
                 () -> true, "",
                 skillProperties::getMaxRunBytes,
                 skillProperties::setMaxRunBytes
@@ -663,10 +664,10 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
                 skillProperties::getMaxLoadAttempts,
                 skillProperties::setMaxLoadAttempts
         ));
-        register(HotSettingDescriptor.integer(
-                "cm-agent.skills.max-loaded-bytes", "skills", "单 Run 累计加载与沙箱准备字节预算",
-                "单次 Run 向模型交付原文及沙箱准备资源的累计字节预算。",
-                "字节", 1, 16 * 1024 * 1024, "硬上限：1 – 16,777,216 字节（16 MiB）",
+        register(HotSettingDescriptor.dataSizeBytes(
+                "cm-agent.skills.max-loaded-bytes", "skills", "单 Run 累计加载与沙箱准备大小预算",
+                "单次 Run 向模型交付原文及沙箱准备资源的累计大小预算。",
+                1L, 16L * 1024 * 1024, "硬上限：1 B – 16 MB（16,777,216 字节）",
                 () -> true, "",
                 skillProperties::getMaxLoadedBytes,
                 skillProperties::setMaxLoadedBytes
@@ -679,18 +680,18 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
                 () -> skillProperties.getSandbox().getTimeout(),
                 d -> skillProperties.getSandbox().setTimeout(d)
         ));
-        register(HotSettingDescriptor.integer(
-                "cm-agent.skills.sandbox.max-input-bytes", "skills", "技能沙箱 stdin 字节上限",
-                "模型传递给 Python 脚本标准输入的最大 UTF-8 字节数。",
-                "字节", 1, 32 * 1024, "硬上限：1 – 32,768 字节（32 KiB）",
+        register(HotSettingDescriptor.dataSizeBytes(
+                "cm-agent.skills.sandbox.max-input-bytes", "skills", "技能沙箱 stdin 大小上限",
+                "模型传递给 Python 脚本标准输入的最大 UTF-8 体积。",
+                1L, 32L * 1024, "硬上限：1 B – 32 KB（32,768 字节）",
                 () -> true, "",
                 () -> skillProperties.getSandbox().getMaxInputBytes(),
                 v -> skillProperties.getSandbox().setMaxInputBytes(v)
         ));
-        register(HotSettingDescriptor.integer(
-                "cm-agent.skills.sandbox.max-output-bytes", "skills", "技能沙箱 stdout/stderr 字节上限",
-                "单次脚本执行标准输出与错误输出合计最大字节数。",
-                "字节", 1, 32 * 1024, "硬上限：1 – 32,768 字节（32 KiB）",
+        register(HotSettingDescriptor.dataSizeBytes(
+                "cm-agent.skills.sandbox.max-output-bytes", "skills", "技能沙箱 stdout/stderr 大小上限",
+                "单次脚本执行标准输出与错误输出合计最大体积。",
+                1L, 32L * 1024, "硬上限：1 B – 32 KB（32,768 字节）",
                 () -> true, "",
                 () -> skillProperties.getSandbox().getMaxOutputBytes(),
                 v -> skillProperties.getSandbox().setMaxOutputBytes(v)
@@ -730,18 +731,18 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
                 workspaceContextProperties::getMaxFiles,
                 workspaceContextProperties::setMaxFiles
         ));
-        register(HotSettingDescriptor.integer(
-                "cm-agent.workspace-context.max-file-bytes", "workspace", "单个参考文件字节上限",
-                "只读 UTF-8 参考文本单文件最大字节数。",
-                "字节", 1, WorkspaceImportLimits.MAX_FILE_BYTES, "硬上限：1 – 262,144 字节（256 KiB），须 ≤ 累计上限",
+        register(HotSettingDescriptor.dataSizeBytes(
+                "cm-agent.workspace-context.max-file-bytes", "workspace", "单个参考文件大小上限",
+                "只读 UTF-8 参考文本单文件最大体积。",
+                1L, WorkspaceImportLimits.MAX_FILE_BYTES, "硬上限：1 B – 256 KB（262,144 字节），须 ≤ 累计上限",
                 () -> true, "",
                 workspaceContextProperties::getMaxFileBytes,
                 workspaceContextProperties::setMaxFileBytes
         ));
-        register(HotSettingDescriptor.integer(
-                "cm-agent.workspace-context.max-total-bytes", "workspace", "单次 Run 参考资料累计字节上限",
+        register(HotSettingDescriptor.dataSizeBytes(
+                "cm-agent.workspace-context.max-total-bytes", "workspace", "单次 Run 参考资料累计大小上限",
                 "防止注入过多参考文本挤占模型上下文窗口；请结合所配模型的上下文长度合理设定。",
-                "字节", 1, WorkspaceImportLimits.MAX_TOTAL_BYTES, "硬上限：1 – 524,288 字节（512 KiB），须 ≥ 单文件上限",
+                1L, WorkspaceImportLimits.MAX_TOTAL_BYTES, "硬上限：1 B – 512 KB（524,288 字节），须 ≥ 单文件上限",
                 () -> true, "",
                 workspaceContextProperties::getMaxTotalBytes,
                 workspaceContextProperties::setMaxTotalBytes
@@ -779,18 +780,18 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
                 () -> workspaceContextProperties.getImports().getMaxImportsPerTenant(),
                 v -> workspaceContextProperties.getImports().setMaxImportsPerTenant(v)
         ));
-        register(HotSettingDescriptor.longValue(
-                "cm-agent.workspace-context.imports.max-bytes-per-owner", "workspace", "单主体导入明文字节配额",
-                "单主体未物理清理的导入明文字节总上限。",
-                "字节", 1L, WorkspaceImportLimits.MAX_OWNER_BYTES, "硬上限：≤ 16 MiB，须 ≥ 单次 Run 累计上限且 ≤ 租户字节配额",
+        register(HotSettingDescriptor.dataSizeBytes(
+                "cm-agent.workspace-context.imports.max-bytes-per-owner", "workspace", "单主体导入明文大小配额",
+                "单主体未物理清理的导入明文累计大小上限。",
+                1L, WorkspaceImportLimits.MAX_OWNER_BYTES, "硬上限：1 B – 16 MB（16,777,216 字节），须 ≥ 单次 Run 累计上限且 ≤ 租户配额",
                 () -> true, "",
                 () -> workspaceContextProperties.getImports().getMaxBytesPerOwner(),
                 v -> workspaceContextProperties.getImports().setMaxBytesPerOwner(v)
         ));
-        register(HotSettingDescriptor.longValue(
-                "cm-agent.workspace-context.imports.max-bytes-per-tenant", "workspace", "单租户导入明文字节配额",
-                "单租户未物理清理的导入明文字节总上限。",
-                "字节", 1L, WorkspaceImportLimits.MAX_TENANT_BYTES, "硬上限：≤ 256 MiB，须 ≥ 主体字节配额",
+        register(HotSettingDescriptor.dataSizeBytes(
+                "cm-agent.workspace-context.imports.max-bytes-per-tenant", "workspace", "单租户导入明文大小配额",
+                "单租户未物理清理的导入明文累计大小上限。",
+                1L, WorkspaceImportLimits.MAX_TENANT_BYTES, "硬上限：1 B – 256 MB（268,435,456 字节），须 ≥ 主体配额",
                 () -> true, "",
                 () -> workspaceContextProperties.getImports().getMaxBytesPerTenant(),
                 v -> workspaceContextProperties.getImports().setMaxBytesPerTenant(v)
@@ -1059,6 +1060,8 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
         boolean skillArtifactStorageReady = skillArtifactStorageProvider.getIfAvailable() != null;
         String artifactsSummary = (artifacts.isEnabled() ? "已启用" : "未启用")
                 + " · 存储后端：" + artifacts.getStorage()
+                + " · 单文件/租户上限：" + formatDataSize(artifacts.getMaxFileBytes())
+                + " / " + formatDataSize(artifacts.getMaxStoredBytesPerTenant())
                 + " · 清理周期：" + formatDuration(artifacts.getCleanupInterval())
                 + " · 存储卷：" + (skillArtifactStorageReady ? "已就绪（路径已脱敏）" : "未装配");
         list.add(readonlyItem("cm-agent.skills.sandbox.artifacts.enabled / root-directory / cleanup-interval", "skills",
@@ -1316,7 +1319,7 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
                 checkRange(descriptor, value);
                 yield value;
             }
-            case LONG, DURATION_MILLIS, DURATION_SECONDS, DURATION_MINUTES, DURATION_HOURS, DURATION_DAYS -> {
+            case LONG, DATA_SIZE_BYTES, DURATION_MILLIS, DURATION_SECONDS, DURATION_MINUTES, DURATION_HOURS, DURATION_DAYS -> {
                 if (!node.isIntegralNumber() || !node.canConvertToLong()) {
                     throw invalid("配置项 " + descriptor.key() + " 必须为整数");
                 }
@@ -1524,6 +1527,23 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
         return value == null || value.isBlank();
     }
 
+    private static String formatDataSize(DataSize size) {
+        if (size == null) {
+            return "未配置";
+        }
+        long bytes = size.toBytes();
+        if (bytes > 0 && bytes % (1024L * 1024 * 1024) == 0) {
+            return (bytes / (1024L * 1024 * 1024)) + " GB";
+        }
+        if (bytes > 0 && bytes % (1024L * 1024) == 0) {
+            return (bytes / (1024L * 1024)) + " MB";
+        }
+        if (bytes > 0 && bytes % 1024L == 0) {
+            return (bytes / 1024L) + " KB";
+        }
+        return bytes + " B";
+    }
+
     private static String formatDuration(Duration duration) {
         if (duration == null) {
             return "未配置";
@@ -1604,6 +1624,18 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
             return new HotSettingDescriptor(key, category, label, description, SettingValueType.LONG, unit,
                     min, max, constraint, false, available, unavailableReason,
                     getter::get, v -> setter.accept(((Number) v).longValue()), null);
+        }
+
+        // 后端持久化与 API 契约保持精确字节整数，确保与既有 platform_setting_overrides 记录完全兼容，
+        // 前端通过 DATA_SIZE_BYTES 渲染 B/KB/MB（1024 进制）单位切换与换算。
+        static HotSettingDescriptor dataSizeBytes(
+                String key, String category, String label, String description,
+                long minBytes, long maxBytes, String constraint, Supplier<Boolean> available, String unavailableReason,
+                Supplier<DataSize> getter, Consumer<DataSize> setter
+        ) {
+            return new HotSettingDescriptor(key, category, label, description, SettingValueType.DATA_SIZE_BYTES, "字节",
+                    minBytes, maxBytes, constraint, false, available, unavailableReason,
+                    () -> getter.get().toBytes(), v -> setter.accept(DataSize.ofBytes(((Number) v).longValue())), null);
         }
 
         static HotSettingDescriptor durationMillis(

@@ -1,6 +1,9 @@
 package com.cmagent.server.config;
 
 import org.springframework.boot.context.properties.NestedConfigurationProperty;
+import org.springframework.boot.convert.DataSizeUnit;
+import org.springframework.util.unit.DataSize;
+import org.springframework.util.unit.DataUnit;
 
 import java.time.Duration;
 
@@ -42,11 +45,13 @@ public class SkillSandboxProperties {
     private String runtime = "";
     /** 整次容器启动、输入与执行的时间预算，应小于 AgentScope 工具超时。 */
     private volatile Duration timeout = Duration.ofSeconds(15);
-    // 字节预算使用整数字面量而非 32 * 1024，确保配置元数据处理器能提取准确默认值 32768 而非 0。
-    /** 单次 stdout 与 stderr 合计原始字节上限。 */
-    private volatile int maxOutputBytes = 32_768;
-    /** 模型提供给脚本的 stdin 字节上限。 */
-    private volatile int maxInputBytes = 32_768;
+    // 显式固定 DataUnit.BYTES 兼容纯数字字节，同时支持 32KB 等 1024 进制单位；使用简单类名便于元数据处理器提取默认值。
+    /** 单次 stdout 与 stderr 合计原始输出大小上限，默认 32KB。 */
+    @DataSizeUnit(DataUnit.BYTES)
+    private volatile DataSize maxOutputBytes = DataSize.ofKilobytes(32);
+    /** 模型提供给脚本的 stdin 大小上限，默认 32KB。 */
+    @DataSizeUnit(DataUnit.BYTES)
+    private volatile DataSize maxInputBytes = DataSize.ofKilobytes(32);
     /** 单实例最多同时持有的执行容器数量。 */
     private int maxConcurrent = 2;
 
@@ -66,14 +71,24 @@ public class SkillSandboxProperties {
     public Duration getTimeout() { return timeout; }
     /** @param value 1 至 20 秒的执行预算 */
     public void setTimeout(Duration value) { timeout = value; }
-    /** @return 原始输出字节上限 */
-    public int getMaxOutputBytes() { return maxOutputBytes; }
-    /** @param value 原始输出字节上限 */
-    public void setMaxOutputBytes(int value) { maxOutputBytes = value; }
-    /** @return stdin 字节上限 */
-    public int getMaxInputBytes() { return maxInputBytes; }
-    /** @param value stdin 字节上限 */
-    public void setMaxInputBytes(int value) { maxInputBytes = value; }
+    /** @return 原始输出大小上限 */
+    public DataSize getMaxOutputBytes() { return maxOutputBytes; }
+    /** @return 原始输出精确字节上限 */
+    public int maxOutputBytes() {
+        if (maxOutputBytes == null) throw new IllegalStateException("技能沙箱 max-output-bytes 不能为空");
+        return Math.toIntExact(maxOutputBytes.toBytes());
+    }
+    /** @param value 原始输出大小上限 */
+    public void setMaxOutputBytes(DataSize value) { maxOutputBytes = value; }
+    /** @return stdin 大小上限 */
+    public DataSize getMaxInputBytes() { return maxInputBytes; }
+    /** @return stdin 精确字节上限 */
+    public int maxInputBytes() {
+        if (maxInputBytes == null) throw new IllegalStateException("技能沙箱 max-input-bytes 不能为空");
+        return Math.toIntExact(maxInputBytes.toBytes());
+    }
+    /** @param value stdin 大小上限 */
+    public void setMaxInputBytes(DataSize value) { maxInputBytes = value; }
     /** @return 单实例并发上限 */
     public int getMaxConcurrent() { return maxConcurrent; }
     /** @param value 单实例并发上限 */
@@ -88,8 +103,8 @@ public class SkillSandboxProperties {
         }
         if (timeout == null || timeout.compareTo(Duration.ofSeconds(1)) < 0
                 || timeout.compareTo(Duration.ofSeconds(20)) > 0
-                || maxOutputBytes < 1 || maxOutputBytes > 32 * 1024
-                || maxInputBytes < 1 || maxInputBytes > 32 * 1024
+                || maxOutputBytes == null || maxOutputBytes.toBytes() < 1 || maxOutputBytes.toBytes() > 32L * 1024
+                || maxInputBytes == null || maxInputBytes.toBytes() < 1 || maxInputBytes.toBytes() > 32L * 1024
                 || maxConcurrent < 1 || maxConcurrent > 2) {
             throw new IllegalStateException("技能沙箱时间、输入输出或并发限额不合法");
         }

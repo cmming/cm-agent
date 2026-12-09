@@ -9,6 +9,93 @@
         DURATION_DAYS: "天"
     });
 
+    // 与 Spring Boot DataSize 保持一致，全部采用 1024 进制（1 KB = 1,024 B，1 MB = 1,024 KB）。
+    const DATA_SIZE_UNITS = Object.freeze([
+        {code: "B", label: "B", factor: 1},
+        {code: "KB", label: "KB", factor: 1024},
+        {code: "MB", label: "MB", factor: 1024 * 1024}
+    ]);
+    const DATA_SIZE_FACTORS = Object.freeze({
+        B: 1,
+        KB: 1024,
+        MB: 1024 * 1024
+    });
+
+    function formatInteger(value) {
+        return String(Math.trunc(Number(value))).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    }
+
+    function allowedDataSizeUnits(item) {
+        const maxBytes = item?.maxValue !== null && item?.maxValue !== undefined ? Number(item.maxValue) : null;
+        return DATA_SIZE_UNITS.filter((unit) => unit.code === "B" || maxBytes === null || maxBytes >= unit.factor);
+    }
+
+    function pickPreferredSizeUnit(bytes, item) {
+        const allowed = allowedDataSizeUnits(item);
+        const allowMb = allowed.some((unit) => unit.code === "MB");
+        const allowKb = allowed.some((unit) => unit.code === "KB");
+        if (bytes === null || bytes === undefined || bytes === "") {
+            return allowKb ? "KB" : "B";
+        }
+        const num = Number(bytes);
+        if (!Number.isSafeInteger(num) || num < 0) {
+            return "B";
+        }
+        if (allowMb && num >= DATA_SIZE_FACTORS.MB && num % DATA_SIZE_FACTORS.MB === 0) {
+            return "MB";
+        }
+        if (allowKb && num >= DATA_SIZE_FACTORS.KB && num % DATA_SIZE_FACTORS.KB === 0) {
+            return "KB";
+        }
+        return "B";
+    }
+
+    function formatDataSize(bytes) {
+        if (bytes === null || bytes === undefined || bytes === "") {
+            return "—";
+        }
+        const num = Number(bytes);
+        if (!Number.isSafeInteger(num) || num < 0) {
+            return `${bytes} 字节`;
+        }
+        if (num >= DATA_SIZE_FACTORS.MB && num % DATA_SIZE_FACTORS.MB === 0) {
+            return `${formatInteger(num / DATA_SIZE_FACTORS.MB)} MB (${formatInteger(num)} 字节)`;
+        }
+        if (num >= DATA_SIZE_FACTORS.KB && num % DATA_SIZE_FACTORS.KB === 0) {
+            return `${formatInteger(num / DATA_SIZE_FACTORS.KB)} KB (${formatInteger(num)} 字节)`;
+        }
+        return `${formatInteger(num)} 字节`;
+    }
+
+    function formatSizeConversionHint(bytes) {
+        const num = Number(bytes);
+        if (!Number.isSafeInteger(num) || num < 0) {
+            return "1 KB = 1,024 字节，1 MB = 1,024 KB";
+        }
+        if (num >= DATA_SIZE_FACTORS.MB && num % DATA_SIZE_FACTORS.MB === 0) {
+            return `等价：${formatInteger(num / DATA_SIZE_FACTORS.MB)} MB = ${formatInteger(num / DATA_SIZE_FACTORS.KB)} KB = ${formatInteger(num)} 字节`;
+        }
+        if (num >= DATA_SIZE_FACTORS.KB && num % DATA_SIZE_FACTORS.KB === 0) {
+            return `等价：${formatInteger(num / DATA_SIZE_FACTORS.KB)} KB = ${formatInteger(num)} 字节`;
+        }
+        return `精确值：${formatInteger(num)} 字节（1 KB = 1,024 字节）`;
+    }
+
+    function formatInputForUnit(bytes, unitCode) {
+        if (bytes === null || bytes === undefined || bytes === "") {
+            return "";
+        }
+        const num = Number(bytes);
+        const factor = DATA_SIZE_FACTORS[unitCode] || 1;
+        if (!Number.isFinite(num)) {
+            return "";
+        }
+        if (factor === 1) {
+            return String(Math.trunc(num));
+        }
+        return String(num / factor);
+    }
+
     function createNode(doc, tagName, options = {}) {
         const node = doc.createElement(tagName);
         if (options.className) node.className = options.className;
@@ -46,6 +133,9 @@
         if (type === "READONLY_TEXT") {
             return String(value);
         }
+        if (type === "DATA_SIZE_BYTES") {
+            return formatDataSize(value);
+        }
         const unit = item?.unit || DURATION_UNIT_LABELS[type] || "";
         return unit ? `${value} ${unit}` : String(value);
     }
@@ -68,6 +158,7 @@
     function isNumericType(valueType) {
         return valueType === "INTEGER"
             || valueType === "LONG"
+            || valueType === "DATA_SIZE_BYTES"
             || valueType === "DURATION_MILLIS"
             || valueType === "DURATION_SECONDS"
             || valueType === "DURATION_MINUTES"
@@ -75,7 +166,7 @@
             || valueType === "DURATION_DAYS";
     }
 
-    function parseDraftValue(item, rawInput) {
+    function parseDraftValue(item, rawInput, options = {}) {
         const type = item?.valueType;
         if (type === "BOOLEAN") {
             return {ok: true, value: Boolean(rawInput)};
@@ -90,6 +181,37 @@
                 return {ok: false, error: "单个列表条目长度不能超过 255 个字符。"};
             }
             return {ok: true, value: list};
+        }
+        if (type === "DATA_SIZE_BYTES") {
+            const unitCode = options.unit || "B";
+            const factor = DATA_SIZE_FACTORS[unitCode];
+            if (!factor) {
+                return {ok: false, error: "不支持的大小单位。"};
+            }
+            const trimmed = String(rawInput ?? "").trim();
+            const pattern = factor === 1 ? /^-?\d+$/ : /^-?\d+(?:\.\d+)?$/;
+            if (!pattern.test(trimmed)) {
+                return {
+                    ok: false,
+                    error: factor === 1 ? "请输入有效的整数字节值。" : `请输入有效的 ${unitCode} 数值。`
+                };
+            }
+            const numeric = Number(trimmed);
+            if (!Number.isFinite(numeric)) {
+                return {ok: false, error: "数值超出有效范围。"};
+            }
+            // factor 为 2 的幂（1 / 1024 / 1048576），合法分数乘以 factor 后可精确落回整数字节。
+            const bytes = numeric * factor;
+            if (!Number.isInteger(bytes) || !Number.isSafeInteger(bytes)) {
+                return {ok: false, error: "换算为字节后必须为安全整数，请调整数值或切换为 B（字节）。"};
+            }
+            if (item.minValue !== null && item.minValue !== undefined && bytes < Number(item.minValue)) {
+                return {ok: false, error: `不能小于最小允许值 ${formatDataSize(item.minValue)}。`};
+            }
+            if (item.maxValue !== null && item.maxValue !== undefined && bytes > Number(item.maxValue)) {
+                return {ok: false, error: `不能大于最大允许值 ${formatDataSize(item.maxValue)}。`};
+            }
+            return {ok: true, value: bytes};
         }
         if (isNumericType(type)) {
             const trimmed = String(rawInput ?? "").trim();
@@ -182,6 +304,7 @@
         const drafts = new Map();
         const resets = new Set();
         const validationErrors = new Map();
+        const selectedUnits = new Map();
         const listeners = [];
 
         function listen(target, eventName, handler) {
@@ -525,15 +648,15 @@
                 });
                 inlineError.hidden = !validationErrors.has(item.key);
 
-                const applyInputChange = (rawVal) => {
+                const applyInputChange = (rawVal, parseOptions = {}) => {
                     resets.delete(item.key);
-                    const result = parseDraftValue(item, rawVal);
+                    const result = parseDraftValue(item, rawVal, parseOptions);
                     if (!result.ok) {
                         validationErrors.set(item.key, result.error);
                         inlineError.textContent = result.error;
                         inlineError.hidden = false;
                         updateActionStates();
-                        return;
+                        return result;
                     }
                     validationErrors.delete(item.key);
                     inlineError.textContent = "";
@@ -546,6 +669,7 @@
                     card.dataset.dirty = String(isItemDirty(item));
                     renderCategoryNav();
                     updateActionStates();
+                    return result;
                 };
 
                 if (item.valueType === "BOOLEAN") {
@@ -571,6 +695,72 @@
                     textarea.setAttribute("aria-label", item.label);
                     textarea.addEventListener("input", () => applyInputChange(textarea.value));
                     controlCol.append(textarea);
+                } else if (item.valueType === "DATA_SIZE_BYTES") {
+                    const allowedUnits = allowedDataSizeUnits(item);
+                    let currentUnit = selectedUnits.get(item.key);
+                    if (!currentUnit || !allowedUnits.some((unit) => unit.code === currentUnit)) {
+                        currentUnit = pickPreferredSizeUnit(activeValue, item);
+                        selectedUnits.set(item.key, currentUnit);
+                    }
+                    const inputRow = createNode(doc, "div", {className: "settings-input-row settings-size-input-row"});
+                    inputRow.dataset.disabled = String(!item.editable);
+                    const input = createNode(doc, "input", {
+                        type: "number",
+                        value: formatInputForUnit(activeValue, currentUnit)
+                    });
+                    input.step = currentUnit === "B" ? "1" : "any";
+                    input.min = "0";
+                    input.disabled = !item.editable;
+                    input.setAttribute("aria-label", item.label);
+                    input.setAttribute("data-size-input", item.key);
+
+                    const unitSelect = createNode(doc, "select", {className: "settings-unit-select"});
+                    unitSelect.disabled = !item.editable;
+                    unitSelect.setAttribute("aria-label", `${item.label} 单位`);
+                    unitSelect.setAttribute("data-size-unit", item.key);
+                    for (const unit of allowedUnits) {
+                        const option = createNode(doc, "option", {value: unit.code, text: unit.label});
+                        if (unit.code === currentUnit) {
+                            option.selected = true;
+                        }
+                        unitSelect.append(option);
+                    }
+                    unitSelect.value = currentUnit;
+
+                    const sizeHint = createNode(doc, "span", {
+                        className: "settings-size-hint",
+                        text: formatSizeConversionHint(activeValue)
+                    });
+
+                    input.addEventListener("input", () => {
+                        const result = applyInputChange(input.value, {unit: currentUnit});
+                        sizeHint.textContent = result.ok
+                            ? formatSizeConversionHint(result.value)
+                            : "1 KB = 1,024 字节，1 MB = 1,024 KB";
+                    });
+
+                    unitSelect.addEventListener("change", () => {
+                        const prevUnit = currentUnit;
+                        const nextUnit = unitSelect.value;
+                        currentUnit = nextUnit;
+                        selectedUnits.set(item.key, nextUnit);
+                        input.step = nextUnit === "B" ? "1" : "any";
+                        // 若切换前输入为合法值，保值换算为新单位显示且不制造多余 dirty 状态；
+                        // 若切换前处于非法/越界态（例如误在 MB 下输入 256 后切回 KB），则直接按新单位重校验。
+                        const prevResult = parseDraftValue(item, input.value, {unit: prevUnit});
+                        if (prevResult.ok) {
+                            input.value = formatInputForUnit(prevResult.value, nextUnit);
+                            sizeHint.textContent = formatSizeConversionHint(prevResult.value);
+                        } else {
+                            const rechecked = applyInputChange(input.value, {unit: nextUnit});
+                            sizeHint.textContent = rechecked.ok
+                                ? formatSizeConversionHint(rechecked.value)
+                                : "1 KB = 1,024 字节，1 MB = 1,024 KB";
+                        }
+                    });
+
+                    inputRow.append(input, unitSelect);
+                    controlCol.append(inputRow, sizeHint);
                 } else {
                     const inputRow = createNode(doc, "div", {className: "settings-input-row"});
                     const input = createNode(doc, "input", {type: "number", value: activeValue ?? ""});
@@ -605,6 +795,7 @@
                     });
                     resetBtn.addEventListener("click", () => {
                         validationErrors.delete(item.key);
+                        selectedUnits.delete(item.key);
                         if (resets.has(item.key)) {
                             resets.delete(item.key);
                         } else {
@@ -765,6 +956,7 @@
                 drafts.clear();
                 resets.clear();
                 validationErrors.clear();
+                selectedUnits.clear();
                 closeConfirmDialog();
                 renderAll();
                 setFeedback(`系统配置已保存并即时热生效（最新版本号 v${updated.version}，已记录严格审计）。`, "success");
@@ -794,6 +986,7 @@
             drafts.clear();
             resets.clear();
             validationErrors.clear();
+            selectedUnits.clear();
             renderCategoryNav();
             renderMainPanel();
             updateActionStates();
@@ -827,6 +1020,7 @@
                 drafts.clear();
                 resets.clear();
                 validationErrors.clear();
+                selectedUnits.clear();
                 renderAll();
                 if (!view.writable) {
                     setFeedback("当前账号仅拥有 settings:read 权限，页面已降级为只读诊断模式；如需修改白名单热生效项请联系平台管理员授予 settings:write。", "warning");
@@ -906,6 +1100,9 @@
         buildPendingChanges,
         matchesFilter,
         formatValue,
+        formatDataSize,
+        pickPreferredSizeUnit,
+        allowedDataSizeUnits,
         normalizeStringList
     });
 

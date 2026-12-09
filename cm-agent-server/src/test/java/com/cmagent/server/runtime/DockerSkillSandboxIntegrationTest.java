@@ -68,7 +68,7 @@ class DockerSkillSandboxIntegrationTest {
     @Test
     void 实际输出超限立即失败() {
         var properties = properties();
-        properties.setMaxOutputBytes(1024);
+        properties.setMaxOutputBytes(org.springframework.util.unit.DataSize.ofKilobytes(1));
         assertCode(() -> new DockerSkillSandbox(properties).execute(request(), Map.of("scripts/main.py",
                 "while True: print('x' * 4096, flush=True)"), ""), ApiErrorCode.SKILL_SANDBOX_LIMIT_EXCEEDED);
     }

@@ -401,13 +401,13 @@ test("V3 二轮样式收敛已清除 V2 蓝色硬编码、统一焦点与运行�
         assert.match(html, /workspace\.css\?v=3\.8\.0/, `${page}.html 应引用 workspace.css?v=3.8.0`);
         assert.match(html, /chat-workspace\.css\?v=3\.14\.0/, `${page}.html 应引用 chat-workspace.css?v=3.14.0`);
         assert.match(html, /project-file-preview\.css\?v=3\.10\.0/, `${page}.html 应引用 project-file-preview.css?v=3.10.0`);
-        assert.match(html, /system-settings\.css\?v=3\.1\.0/, `${page}.html 应引用 system-settings.css?v=3.1.0`);
+        assert.match(html, /system-settings\.css\?v=3\.2\.0/, `${page}.html 应引用 system-settings.css?v=3.2.0`);
         assert.match(html, /console-core\.js\?v=2\.0\.25/, `${page}.html 应引用 console-core.js?v=2.0.25`);
         assert.match(html, /chat-navigation\.js\?v=3\.7\.0/, `${page}.html 应引用 chat-navigation.js?v=3.7.0`);
         assert.match(html, /project-file-preview\.js\?v=3\.11\.0/, `${page}.html 应引用 project-file-preview.js?v=3.11.0`);
         assert.match(html, /project-operations\.js\?v=3\.1\.0/, `${page}.html 应引用 project-operations.js?v=3.1.0`);
         assert.match(html, /chat-workspace\.js\?v=3\.13\.0/, `${page}.html 应引用 chat-workspace.js?v=3.13.0`);
-        assert.match(html, /system-settings\.js\?v=3\.1\.0/, `${page}.html 应引用 system-settings.js?v=3.1.0`);
+        assert.match(html, /system-settings\.js\?v=3\.2\.0/, `${page}.html 应引用 system-settings.js?v=3.2.0`);
         assert.match(html, /app\.js\?v=2\.0\.61/, `${page}.html 应引用 app.js?v=2.0.61`);
     }
 

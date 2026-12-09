@@ -43,8 +43,8 @@ public final class WorkspaceImportService {
     boolean available(WorkspaceImportScope scope,UUID id,String digest,boolean frozenRun){
         if(!policy.isEnabled() || !frozenRun && !runtimeEnabled())return false;
         return rows.find(scope,id).filter(v->v.usable(Instant.now()) && v.manifestDigest().equals(digest)
-                && v.files().size()<=policy.getMaxFiles() && v.totalBytes()<=policy.getMaxTotalBytes()
-                && v.files().stream().allMatch(f->f.sizeBytes()<=policy.getMaxFileBytes())).isPresent();
+                && v.files().size()<=policy.getMaxFiles() && v.totalBytes()<=policy.maxTotalBytes()
+                && v.files().stream().allMatch(f->f.sizeBytes()<=policy.maxFileBytes())).isPresent();
     }
     private boolean runtimeEnabled(){return enabled() && runtimeRuns!=null && runtimeRuns.supportsWorkspaceProtocol()
             && runtimeConversations!=null && runtimeConversations.supportsWorkspaceProtocol();}
@@ -178,14 +178,14 @@ public final class WorkspaceImportService {
         var batch=require(c,id); requireEnabled(c);
         var file=batch.files().stream().filter(f->f.id().equals(fileId)).findFirst().orElseThrow(()->missing(c));
         draft(c,batch,version);
-        if(file.sizeBytes()>policy.getMaxFileBytes() || batch.files().size()>policy.getMaxFiles() || batch.totalBytes()>policy.getMaxTotalBytes())
+        if(file.sizeBytes()>policy.maxFileBytes() || batch.files().size()>policy.getMaxFiles() || batch.totalBytes()>policy.maxTotalBytes())
             throw failure(c,ApiErrorCode.WORKSPACE_IMPORT_CONTENT_INVALID,"当前导入预算已收紧，请缩小选择范围并重新确认");
         if (batch.uploaded().contains(fileId)) throw failure(c,ApiErrorCode.WORKSPACE_IMPORT_CONFLICT,"该文件已接收，不允许覆盖，请GET核对");
         contentType(c,contentType,"application/octet-stream");
         var lease=lease(c,batch); byte[] bytes=null;
         try {
             // HTTP硬界按当前策略，实际读取按声明长度+1；长度不符由文本校验拒绝，不静默截断。
-            if (contentLength>policy.getMaxFileBytes()) throw failure(c,ApiErrorCode.WORKSPACE_IMPORT_TOO_LARGE,"上传正文超过单文件上限");
+            if (contentLength>policy.maxFileBytes()) throw failure(c,ApiErrorCode.WORKSPACE_IMPORT_TOO_LARGE,"上传正文超过单文件上限");
             bytes=body(c,input,-1,file.sizeBytes(),false);
             try { storage(c).write(batch,file,new ByteArrayInputStream(bytes)); }
             catch (FileSystemWorkspaceImportStorage.ContentFailure invalid) { throw failure(c,ApiErrorCode.WORKSPACE_IMPORT_CONTENT_INVALID,invalid.getMessage()); }
@@ -241,7 +241,7 @@ public final class WorkspaceImportService {
     private byte[] body(Context c, WorkspaceImportBodyReader.InputFactory input, long length, int max, boolean strict) throws Exception {
         if(length>max)throw failure(c,ApiErrorCode.WORKSPACE_IMPORT_TOO_LARGE,"导入请求正文超过上限");
         byte[] bytes=reader.read(input,max+1,BODY_TIMEOUT);
-        if(strict && bytes.length>max || !strict && bytes.length>policy.getMaxFileBytes()){Arrays.fill(bytes,(byte)0);throw failure(c,ApiErrorCode.WORKSPACE_IMPORT_TOO_LARGE,"导入请求正文超过上限");}
+        if(strict && bytes.length>max || !strict && bytes.length>policy.maxFileBytes()){Arrays.fill(bytes,(byte)0);throw failure(c,ApiErrorCode.WORKSPACE_IMPORT_TOO_LARGE,"导入请求正文超过上限");}
         return bytes;
     }
     private static void contentType(Context c,String raw,String expected) {

@@ -357,7 +357,7 @@ class DynamicHttpToolExecutorTest {
                 exchange, 200, "application/octet-stream", "binary-secret"));
         server.createContext("/large", exchange -> respond(
                 exchange, 200, "text/plain", "123456789"));
-        properties.setMaxResponseBytes(8);
+        properties.setMaxResponseBytes(org.springframework.util.unit.DataSize.ofBytes(8));
 
         ToolExecutionResult binary = executeGet("/binary", Duration.ofSeconds(1));
         ToolExecutionResult large = executeGet("/large", Duration.ofSeconds(1));
@@ -603,7 +603,7 @@ class DynamicHttpToolExecutorTest {
      * 验证或支持 {@code serializedRedactedJsonStillHonorsResponseSizeLimit} 所描述的测试场景。
      */
     void serializedRedactedJsonStillHonorsResponseSizeLimit() {
-        properties.setMaxResponseBytes(12);
+        properties.setMaxResponseBytes(org.springframework.util.unit.DataSize.ofBytes(12));
         server.createContext("/serialized-limit", exchange -> respond(
                 exchange, 200, "application/json", "{\"safe\":\"x\"}"));
         HttpToolConfig config = config(HttpToolMethod.GET, url("/serialized-limit"), List.of(),

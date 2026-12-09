@@ -151,7 +151,7 @@ public class GovernedSkillAccessService implements SkillAccessGateway {
         try {
             if (!executionEnabled()) throw failure(ApiErrorCode.SKILL_SANDBOX_DISABLED, "技能沙箱未启用", request, true);
             if (!DockerSkillSandbox.safePath(request.path()) || !request.path().endsWith(".py")
-                    || stdin == null || stdin.getBytes(StandardCharsets.UTF_8).length > properties.getSandbox().getMaxInputBytes()) {
+                    || stdin == null || stdin.getBytes(StandardCharsets.UTF_8).length > properties.getSandbox().maxInputBytes()) {
                 throw failure(ApiErrorCode.SKILL_SANDBOX_INVALID, "只允许执行包内 Python 脚本和有界输入", request, true);
             }
             java.util.Map<String, String> files = workUnit.execute(() -> prepareExecution(request));
@@ -237,7 +237,7 @@ public class GovernedSkillAccessService implements SkillAccessGateway {
         int bytes = files.values().stream().mapToInt(value -> value.getBytes(StandardCharsets.UTF_8).length).sum();
         List<SkillLoadRecord> budget = records.listForBudget(request.principal().tenantId(), request.runId());
         int delivered = usedBytes(budget, request);
-        if (budget.size() >= properties.getMaxLoadAttempts() || bytes > properties.getMaxLoadedBytes() - delivered) {
+        if (budget.size() >= properties.getMaxLoadAttempts() || bytes > properties.maxLoadedBytes() - delivered) {
             throw failure(ApiErrorCode.SKILL_LOAD_LIMIT_EXCEEDED, "本轮技能读取已达上限", request, true);
         }
         records.insert(new SkillLoadRecord(UUID.randomUUID(), request.principal().tenantId(), request.runId(),
@@ -348,7 +348,7 @@ public class GovernedSkillAccessService implements SkillAccessGateway {
         List<SkillLoadRecord> budget = records.listForBudget(request.principal().tenantId(), request.runId());
         int delivered = usedBytes(budget, request);
         if (budget.size() >= properties.getMaxLoadAttempts()
-                || resolved.byteLength() > properties.getMaxLoadedBytes() - delivered) {
+                || resolved.byteLength() > properties.maxLoadedBytes() - delivered) {
             return denied(request, ApiErrorCode.SKILL_LOAD_LIMIT_EXCEEDED,
                     "本轮技能读取已达上限", false, request.skillId(), request.versionId());
         }

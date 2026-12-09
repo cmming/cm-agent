@@ -23,6 +23,6 @@ class SkillArtifactDockerIntegrationTest {
     }
     @Test void 开启文件时仍遵守脚本超时和输出限制(){
         var p=policy();p.setTimeout(Duration.ofSeconds(2));assertThatThrownBy(()->execute(p,"import time;time.sleep(120)")).isInstanceOfSatisfying(SkillAccessException.class,e->assertThat(e.code()).isEqualTo(ApiErrorCode.SKILL_SANDBOX_TIMEOUT));
-        p.setMaxOutputBytes(1024);assertThatThrownBy(()->execute(p,"while True: print('x'*4096,flush=True)")).isInstanceOfSatisfying(SkillAccessException.class,e->assertThat(e.code()).isEqualTo(ApiErrorCode.SKILL_SANDBOX_LIMIT_EXCEEDED));
+        p.setMaxOutputBytes(org.springframework.util.unit.DataSize.ofKilobytes(1));assertThatThrownBy(()->execute(p,"while True: print('x'*4096,flush=True)")).isInstanceOfSatisfying(SkillAccessException.class,e->assertThat(e.code()).isEqualTo(ApiErrorCode.SKILL_SANDBOX_LIMIT_EXCEEDED));
     }
 }

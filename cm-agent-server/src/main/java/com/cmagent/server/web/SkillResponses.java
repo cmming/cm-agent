@@ -397,8 +397,8 @@ public final class SkillResponses {
         static ArtifactCapabilities from(com.cmagent.server.config.SkillProperties properties) {
             var p=properties.getSandbox().getArtifacts();
             return new ArtifactCapabilities(properties.isEnabled()&&properties.getSandbox().isEnabled()&&p.isEnabled(),
-                p.getAllowedTypes(),p.getMaxFilesPerCall(),p.getMaxFileBytes(),p.getMaxTotalBytesPerCall(),
-                p.getMaxTotalBytesPerRun(),p.getMaxStoredBytesPerTenant(),p.getMaxFilesPerRun(),p.getMaxFilesPerTenant(),p.getRetention().toSeconds());
+                p.getAllowedTypes(),p.getMaxFilesPerCall(),p.maxFileBytes(),p.maxTotalBytesPerCall(),
+                p.maxTotalBytesPerRun(),p.maxStoredBytesPerTenant(),p.getMaxFilesPerRun(),p.getMaxFilesPerTenant(),p.getRetention().toSeconds());
         }
     }
 }

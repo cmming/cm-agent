@@ -50,6 +50,16 @@ class ConfigurationMetadataCompletenessTest {
                 "cm-agent.workspace-context.imports.ready-ttl",
                 "cm-agent.workspace-context.imports.cleanup-interval"
         );
+        assertThat(propertiesByName.get("cm-agent.workspace-context.imports.max-bytes-per-owner").path("type").asText())
+                .isEqualTo("org.springframework.util.unit.DataSize");
+        assertThat(propertiesByName.get("cm-agent.workspace-context.imports.max-bytes-per-owner").path("defaultValue").asText())
+                .isEqualTo("256KB");
+        assertThat(propertiesByName.get("cm-agent.workspace-context.imports.max-bytes-per-tenant").path("defaultValue").asText())
+                .isEqualTo("2MB");
+        assertThat(propertiesByName.get("cm-agent.workspace-context.max-file-bytes").path("defaultValue").asText())
+                .isEqualTo("16KB");
+        assertThat(propertiesByName.get("cm-agent.workspace-context.max-total-bytes").path("defaultValue").asText())
+                .isEqualTo("32KB");
         assertThat(propertiesByName.get("cm-agent.workspace-context.imports.draft-ttl").path("defaultValue").asText())
                 .isEqualTo("1h");
         assertThat(propertiesByName.get("cm-agent.workspace-context.imports.ready-ttl").path("defaultValue").asText())
@@ -79,15 +89,23 @@ class ConfigurationMetadataCompletenessTest {
         assertThat(propertiesByName.get("cm-agent.security.allow-dev-jwt-fallback").path("sourceType").asText())
                 .isEqualTo(ProfileSafetyValidator.class.getName());
 
-        // 4. Skill 数值与 Duration 默认值不能回退为 0 或无单位数字，且内部只读方法不暴露为可配置属性。
-        assertThat(propertiesByName.get("cm-agent.skills.max-zip-bytes").path("defaultValue").asInt()).isEqualTo(4_194_304);
-        assertThat(propertiesByName.get("cm-agent.skills.max-expanded-bytes").path("defaultValue").asInt()).isEqualTo(4_194_304);
-        assertThat(propertiesByName.get("cm-agent.skills.max-instruction-bytes").path("defaultValue").asInt()).isEqualTo(32_768);
-        assertThat(propertiesByName.get("cm-agent.skills.max-resource-bytes").path("defaultValue").asInt()).isEqualTo(262_144);
-        assertThat(propertiesByName.get("cm-agent.skills.max-run-bytes").path("defaultValue").asInt()).isEqualTo(8_388_608);
-        assertThat(propertiesByName.get("cm-agent.skills.max-loaded-bytes").path("defaultValue").asInt()).isEqualTo(16_777_216);
-        assertThat(propertiesByName.get("cm-agent.skills.sandbox.max-input-bytes").path("defaultValue").asInt()).isEqualTo(32_768);
-        assertThat(propertiesByName.get("cm-agent.skills.sandbox.max-output-bytes").path("defaultValue").asInt()).isEqualTo(32_768);
+        // 4. Skill 大小(DataSize)与 Duration 默认值均按带单位字符串提取，且内部只读方法不暴露为可配置属性。
+        assertThat(propertiesByName.get("cm-agent.http-tools.max-response-bytes").path("defaultValue").asText()).isEqualTo("256KB");
+        assertThat(propertiesByName.get("cm-agent.model-catalog-discovery.max-response-bytes").path("defaultValue").asText()).isEqualTo("128KB");
+        assertThat(propertiesByName.get("cm-agent.skills.max-zip-bytes").path("type").asText())
+                .isEqualTo("org.springframework.util.unit.DataSize");
+        assertThat(propertiesByName.get("cm-agent.skills.max-zip-bytes").path("defaultValue").asText()).isEqualTo("4MB");
+        assertThat(propertiesByName.get("cm-agent.skills.max-expanded-bytes").path("defaultValue").asText()).isEqualTo("4MB");
+        assertThat(propertiesByName.get("cm-agent.skills.max-instruction-bytes").path("defaultValue").asText()).isEqualTo("32KB");
+        assertThat(propertiesByName.get("cm-agent.skills.max-resource-bytes").path("defaultValue").asText()).isEqualTo("256KB");
+        assertThat(propertiesByName.get("cm-agent.skills.max-run-bytes").path("defaultValue").asText()).isEqualTo("8MB");
+        assertThat(propertiesByName.get("cm-agent.skills.max-loaded-bytes").path("defaultValue").asText()).isEqualTo("16MB");
+        assertThat(propertiesByName.get("cm-agent.skills.sandbox.max-input-bytes").path("defaultValue").asText()).isEqualTo("32KB");
+        assertThat(propertiesByName.get("cm-agent.skills.sandbox.max-output-bytes").path("defaultValue").asText()).isEqualTo("32KB");
+        assertThat(propertiesByName.get("cm-agent.skills.sandbox.artifacts.max-file-bytes").path("defaultValue").asText()).isEqualTo("4MB");
+        assertThat(propertiesByName.get("cm-agent.skills.sandbox.artifacts.max-total-bytes-per-call").path("defaultValue").asText()).isEqualTo("8MB");
+        assertThat(propertiesByName.get("cm-agent.skills.sandbox.artifacts.max-total-bytes-per-run").path("defaultValue").asText()).isEqualTo("32MB");
+        assertThat(propertiesByName.get("cm-agent.skills.sandbox.artifacts.max-stored-bytes-per-tenant").path("defaultValue").asText()).isEqualTo("256MB");
         assertThat(propertiesByName.get("cm-agent.skills.sandbox.artifacts.retention").path("defaultValue").asText()).isEqualTo("7d");
         assertThat(propertiesByName.get("cm-agent.skills.sandbox.artifacts.cleanup-interval").path("defaultValue").asText()).isEqualTo("5m");
         assertThat(propertiesByName.get("cm-agent.skills.sandbox.artifacts.collection-timeout").path("defaultValue").asText()).isEqualTo("5s");
