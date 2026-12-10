@@ -8,8 +8,8 @@
 
 Secret目录需提供七个同名文件，不带引号、示例占位符或追加换行；数据库应用账号不得为root，密码至少20字节：
 
-- `cm-agent.config.external-jwt-secret`：与受控外部身份签发系统一致的验证密钥，不能沿用开发JWT fallback。
-- `cm-agent.config.external-jdbc-url`、`cm-agent.config.external-jdbc-username`、`cm-agent.config.external-jdbc-password`：目标MySQL连接与最小权限应用账号；当前root管理连接只用于部署排空检查，不配置为应用默认账号。
+- `cm-agent.security.jwt-secret`：与受控外部身份签发系统一致的验证密钥，不能沿用开发JWT fallback。
+- `cm-agent.persistence.jdbc.url`、`cm-agent.persistence.jdbc.username`、`cm-agent.persistence.jdbc.password`：目标MySQL连接与最小权限应用账号；当前root管理连接只用于部署排空检查，不配置为应用默认账号。
 - `cm-agent.model-credentials.encryption-key`：沿用现有5条模型凭据的AES-256主密钥。
 - `cm-agent.skills.sandbox.encryption-key`：沿用现有1条端点凭据的独立AES-256主密钥。
 - `cm-agent.skills.sandbox.artifacts.encryption-key`：沿用5个产物密文的独立AES-256主密钥。

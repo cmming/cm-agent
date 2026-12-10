@@ -20,6 +20,13 @@
       "description": "历史开发期 JWT 回退兼容开关；现已不再允许跳过 jwt-secret 配置，且生产 profile 启用时直接拒绝启动。",
       "sourceType": "com.cmagent.server.security.ProfileSafetyValidator",
       "defaultValue": false
+    },
+    {
+      "name": "cm-agent.local-examples.enabled",
+      "type": "java.lang.Boolean",
+      "description": "是否在非生产环境且开启 JDBC 持久化时装配内置 LOCAL 示例工具（echo/add）目录与执行器；生产 profile 强制禁止装配。",
+      "sourceType": "com.cmagent.server.service.MysqlLocalExampleService",
+      "defaultValue": false
     }
   ],
   "hints": [

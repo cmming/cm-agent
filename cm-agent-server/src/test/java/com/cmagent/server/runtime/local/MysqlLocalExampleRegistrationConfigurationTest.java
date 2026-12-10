@@ -8,17 +8,18 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.core.env.MapPropertySource;
+
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class MysqlLocalExampleRegistrationConfigurationTest {
 
-    @Test
-    /**
-     * 验证方法名称所描述的业务行为。
-     */
-    void mysql非生产Profile注册两个执行器但不触碰Repository() {
-        try (AnnotationConfigApplicationContext context = context("mysql")) {
+    @ParameterizedTest
+    @ValueSource(strings = {"local", "test"})
+    void 非生产Profile显式启用开关时注册两个执行器但不触碰Repository(String profile) {
+        try (AnnotationConfigApplicationContext context = context(true, profile)) {
             ToolRegistry registry = context.getBean(ToolRegistry.class);
 
             assertThat(registry.snapshot(MysqlLocalExampleCatalog.ECHO_TOOL_ID)).isPresent();
@@ -27,15 +28,9 @@ class MysqlLocalExampleRegistrationConfigurationTest {
         }
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"local", "test", "mysql,prod", "mysql,production", "mysql,supabase"})
-    /**
-     * 验证方法名称所描述的业务行为。
-     *
-     * @param profiles 测试辅助方法使用的 profiles 参数
-     */
-    void 其他或混合生产Profile不注册内置执行器(String profiles) {
-        try (AnnotationConfigApplicationContext context = context(profiles.split(","))) {
+    @Test
+    void 默认未启用开关时不注册内置执行器() {
+        try (AnnotationConfigApplicationContext context = context(false, "local")) {
             ToolRegistry registry = context.getBean(ToolRegistry.class);
 
             assertThat(registry.snapshot(MysqlLocalExampleCatalog.ECHO_TOOL_ID)).isEmpty();
@@ -43,14 +38,24 @@ class MysqlLocalExampleRegistrationConfigurationTest {
         }
     }
 
-    /**
-     * 验证或支持 {@code context} 所描述的测试场景。
-     *
-     * @param profiles 测试辅助方法使用的 profiles 参数
-     */
-    private AnnotationConfigApplicationContext context(String... profiles) {
+    @ParameterizedTest
+    @ValueSource(strings = {"prod", "production", "supabase", "local,prod", "local,production", "local,supabase"})
+    void 生产或混合生产Profile即使开启开关也不注册内置执行器(String profiles) {
+        try (AnnotationConfigApplicationContext context = context(true, profiles.split(","))) {
+            ToolRegistry registry = context.getBean(ToolRegistry.class);
+
+            assertThat(registry.snapshot(MysqlLocalExampleCatalog.ECHO_TOOL_ID)).isEmpty();
+            assertThat(registry.snapshot(MysqlLocalExampleCatalog.ADD_TOOL_ID)).isEmpty();
+        }
+    }
+
+    private AnnotationConfigApplicationContext context(boolean enabled, String... profiles) {
         AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
         context.getEnvironment().setActiveProfiles(profiles);
+        if (enabled) {
+            context.getEnvironment().getPropertySources().addFirst(
+                    new MapPropertySource("test", Map.of("cm-agent.local-examples.enabled", "true")));
+        }
         context.registerBean(ObjectMapper.class);
         context.registerBean(ToolRegistry.class, InMemoryToolRegistry::new);
         context.register(MysqlLocalExampleCatalog.class, MysqlLocalExampleRegistrationConfiguration.class);

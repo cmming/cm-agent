@@ -45,18 +45,26 @@ class ApplicationProfileConfigurationTest {
     private static String[] externalConfigProperties(String profileSelector) {
         return new String[]{
                 profileSelector,
-                "cm-agent.config.external-jwt-secret=" + EXTERNAL_JWT_SECRET,
-                "cm-agent.config.external-jdbc-url=" + EXTERNAL_JDBC_URL,
-                "cm-agent.config.external-jdbc-username=" + EXTERNAL_JDBC_USERNAME,
-                "cm-agent.config.external-jdbc-password=" + EXTERNAL_JDBC_PASSWORD,
+                "CM_AGENT_JWT_SECRET=" + EXTERNAL_JWT_SECRET,
+                "CM_AGENT_JDBC_URL=" + EXTERNAL_JDBC_URL,
+                "CM_AGENT_JDBC_USERNAME=" + EXTERNAL_JDBC_USERNAME,
+                "CM_AGENT_JDBC_PASSWORD=" + EXTERNAL_JDBC_PASSWORD,
                 "cm-agent.model-credentials.encryption-key=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
         };
     }
 
+    private static final String[] ISOLATED_LOCAL_DOTENV = {
+            "CM_AGENT_LOCAL_ENV_PARENT=__cm_agent_test_isolated_parent__.env",
+            "CM_AGENT_LOCAL_ENV_FILE=__cm_agent_test_isolated_local__.env"
+    };
+
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
+            // 隔离开发者本机工作目录中的可选 `.env`，确保单元测试在有无 `.env` 的环境下结果完全一致。
+            .withPropertyValues(ISOLATED_LOCAL_DOTENV)
             .withInitializer(new ConfigDataApplicationContextInitializer());
 
     private final ApplicationContextRunner productionGuardContextRunner = new ApplicationContextRunner()
+            .withPropertyValues(ISOLATED_LOCAL_DOTENV)
             .withUserConfiguration(
                     ServerRepositoryConfiguration.class,
                     JwtSecurityConfiguration.class,
@@ -68,6 +76,7 @@ class ApplicationProfileConfigurationTest {
             .withInitializer(new ConfigDataApplicationContextInitializer());
 
     private final ApplicationContextRunner productionGuardWithoutRuntimeContextRunner = new ApplicationContextRunner()
+            .withPropertyValues(ISOLATED_LOCAL_DOTENV)
             .withUserConfiguration(
                     ServerRepositoryConfiguration.class,
                     JwtSecurityConfiguration.class,
@@ -78,6 +87,7 @@ class ApplicationProfileConfigurationTest {
             .withInitializer(new ConfigDataApplicationContextInitializer());
 
     private final ApplicationContextRunner realRuntimeProfileContextRunner = new ApplicationContextRunner()
+            .withPropertyValues(ISOLATED_LOCAL_DOTENV)
             .withUserConfiguration(
                     AgentScopeRuntimeConfiguration.class,
                     ModelCredentialEncryptionConfiguration.class,
@@ -94,10 +104,25 @@ class ApplicationProfileConfigurationTest {
 
     @Test
     /**
-     * 验证或支持 {@code defaultConfigurationRejectsStartupWithoutExplicitProfile} 所描述的测试场景。
+     * 验证未显式传入 Profile 时，公共配置默认激活 {@code local} Profile 以支持本地便捷启动。
      */
-    void defaultConfigurationRejectsStartupWithoutExplicitProfile() {
+    void defaultConfigurationActivatesLocalProfileWhenNoProfileSpecified() {
         contextRunner
+                .withUserConfiguration(ProfileSafetyValidator.class)
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertLocalProfileLoaded(context.getEnvironment());
+                });
+    }
+
+    @Test
+    /**
+     * 验证当 {@code CM_AGENT_PROFILE} 或 {@code spring.profiles.active} 被显式置空导致无激活 Profile 时，
+     * {@link ProfileSafetyValidator} 仍会拒绝启动。
+     */
+    void explicitEmptyProfileRejectsStartup() {
+        contextRunner
+                .withPropertyValues("CM_AGENT_PROFILE=")
                 .withUserConfiguration(ProfileSafetyValidator.class)
                 .run(context -> {
                     assertThat(context).hasFailed();
@@ -134,15 +159,14 @@ class ApplicationProfileConfigurationTest {
         contextRunner
                 .withPropertyValues(
                         "spring.profiles.active=local",
-                        "cm-agent.config.jwt-secret=" + EXTERNAL_LOCAL_JWT_SECRET,
-                        "cm-agent.config.bootstrap-admin-password=" + EXTERNAL_LOCAL_ADMIN_PASSWORD
+                        "CM_AGENT_JWT_SECRET=" + EXTERNAL_LOCAL_JWT_SECRET,
+                        "CM_AGENT_BOOTSTRAP_ADMIN_PASSWORD=" + EXTERNAL_LOCAL_ADMIN_PASSWORD
                 )
                 .run(context -> {
                     Environment environment = context.getEnvironment();
 
-                    assertThat(environment.getProperty("cm-agent.config.jwt-secret")).isEqualTo(EXTERNAL_LOCAL_JWT_SECRET);
                     assertThat(environment.getProperty("cm-agent.security.jwt-secret")).isEqualTo(EXTERNAL_LOCAL_JWT_SECRET);
-                    assertThat(environment.getProperty("cm-agent.config.bootstrap-admin-password"))
+                    assertThat(environment.getProperty("cm-agent.security.bootstrap-admin-password"))
                             .isEqualTo(EXTERNAL_LOCAL_ADMIN_PASSWORD);
                 });
     }
@@ -157,16 +181,16 @@ class ApplicationProfileConfigurationTest {
                 .run(context -> {
                     Environment environment = context.getEnvironment();
 
-                    assertThat(environment.getProperty("cm-agent.config.persistence-mode")).isEqualTo("jdbc");
+                    assertThat(environment.getProperty("cm-agent.persistence.mode")).isEqualTo("jdbc");
                     assertThat(environment.getProperty("cm-agent.fake-runtime-enabled", Boolean.class)).isFalse();
                     assertThat(environment.getProperty("cm-agent.agentscope.enabled", Boolean.class)).isTrue();
                     assertThat(environment.getProperty("cm-agent.http-tools.enabled", Boolean.class)).isFalse();
                     assertThat(environment.getProperty("cm-agent.http-tools.allow-http", Boolean.class)).isFalse();
-                    assertThat(environment.getProperty("cm-agent.config.jwt-secret")).isEqualTo(EXTERNAL_JWT_SECRET);
-                    assertThat(environment.getProperty("cm-agent.config.jdbc-url")).isEqualTo(EXTERNAL_JDBC_URL);
-                    assertThat(environment.getProperty("cm-agent.config.jdbc-username"))
+                    assertThat(environment.getProperty("cm-agent.security.jwt-secret")).isEqualTo(EXTERNAL_JWT_SECRET);
+                    assertThat(environment.getProperty("cm-agent.persistence.jdbc.url")).isEqualTo(EXTERNAL_JDBC_URL);
+                    assertThat(environment.getProperty("cm-agent.persistence.jdbc.username"))
                             .isEqualTo(EXTERNAL_JDBC_USERNAME);
-                    assertThat(environment.getProperty("cm-agent.config.jdbc-password"))
+                    assertThat(environment.getProperty("cm-agent.persistence.jdbc.password"))
                             .isEqualTo(EXTERNAL_JDBC_PASSWORD);
                 });
     }
@@ -200,7 +224,7 @@ class ApplicationProfileConfigurationTest {
                     Environment environment = context.getEnvironment();
 
                     assertThat(environment.getActiveProfiles()).containsExactly("production");
-                    assertThat(environment.getProperty("cm-agent.config.persistence-mode")).isEqualTo("jdbc");
+                    assertThat(environment.getProperty("cm-agent.persistence.mode")).isEqualTo("jdbc");
                 });
     }
 
@@ -214,12 +238,14 @@ class ApplicationProfileConfigurationTest {
             throws IOException {
         Files.writeString(configDirectory.resolve("application-production.yml"), """
                 cm-agent:
-                  config:
-                    external-jwt-secret: external-production-jwt-secret-with-at-least-32-bytes
-                    external-jdbc-url: jdbc:postgresql://external-host:5432/cm_agent
-                    external-jdbc-username: external-user
-                    external-jdbc-password: external-password
-                    jdbc-driver-class-name: org.postgresql.Driver
+                  security:
+                    jwt-secret: external-production-jwt-secret-with-at-least-32-bytes
+                  persistence:
+                    jdbc:
+                      url: jdbc:postgresql://external-host:5432/cm_agent
+                      username: external-user
+                      password: external-password
+                      driver-class-name: org.postgresql.Driver
                 """);
 
         contextRunner
@@ -252,7 +278,7 @@ class ApplicationProfileConfigurationTest {
                     Environment environment = context.getEnvironment();
 
                     assertThat(environment.getActiveProfiles()).contains("prod", "production");
-                    assertThat(environment.getProperty("cm-agent.config.persistence-mode")).isEqualTo("jdbc");
+                    assertThat(environment.getProperty("cm-agent.persistence.mode")).isEqualTo("jdbc");
                 });
     }
 
@@ -313,22 +339,17 @@ class ApplicationProfileConfigurationTest {
 
     @Test
     /**
-     * 验证或支持 {@code postgresProfileLoadsJdbcConfigurationWithExternalPlaceholders} 所描述的测试场景。
+     * 验证生产 Profile 默认复用 PostgreSQL 驱动并支持经外部环境变量切换至 MySQL，无需独立数据库 Profile 文件。
      */
-    void postgresProfileLoadsJdbcConfigurationWithExternalPlaceholders() {
+    void productionProfileSupportsSwitchingPostgresAndMysqlViaEnvironment() {
         contextRunner
-                .withPropertyValues(externalConfigProperties("spring.profiles.active=postgres"))
-                .run(context -> assertPostgresProfileLoaded(context.getEnvironment()));
-    }
+                .withPropertyValues(externalConfigProperties("spring.profiles.active=production"))
+                .run(context -> assertDatabaseConfigLoaded(context.getEnvironment(), "org.postgresql.Driver"));
 
-    @Test
-    /**
-     * 验证或支持 {@code mysqlProfileLoadsJdbcConfigurationWithExternalPlaceholders} 所描述的测试场景。
-     */
-    void mysqlProfileLoadsJdbcConfigurationWithExternalPlaceholders() {
         contextRunner
-                .withPropertyValues(externalConfigProperties("spring.profiles.active=mysql"))
-                .run(context -> assertMysqlProfileLoaded(context.getEnvironment()));
+                .withPropertyValues(externalConfigProperties("spring.profiles.active=production"))
+                .withPropertyValues("CM_AGENT_JDBC_DRIVER_CLASS_NAME=com.mysql.cj.jdbc.Driver")
+                .run(context -> assertDatabaseConfigLoaded(context.getEnvironment(), "com.mysql.cj.jdbc.Driver"));
     }
 
     @Test
@@ -546,16 +567,17 @@ class ApplicationProfileConfigurationTest {
                 .run(context -> {
                     Environment environment = context.getEnvironment();
 
-                    assertThat(environment.getActiveProfiles()).containsExactly("supabase");
-                    assertThat(environment.getProperty("cm-agent.config.persistence-mode")).isEqualTo("jdbc");
-                    assertThat(environment.getProperty("cm-agent.config.jdbc-driver-class-name"))
-                            .isEqualTo("org.postgresql.Driver");
+                    assertThat(environment.getActiveProfiles()).contains("supabase", "production");
                     assertThat(environment.getProperty("cm-agent.persistence.mode")).isEqualTo("jdbc");
                     assertThat(environment.getProperty("cm-agent.persistence.jdbc.driver-class-name"))
                             .isEqualTo("org.postgresql.Driver");
                     assertThat(environment.getProperty("cm-agent.fake-runtime-enabled", Boolean.class)).isFalse();
+                    assertThat(environment.getProperty("cm-agent.local-examples.enabled", Boolean.class)).isFalse();
+                    assertThat(environment.getProperty("cm-agent.skills.sandbox.enabled", Boolean.class)).isFalse();
                     assertThat(environment.getProperty("cm-agent.security.allow-dev-jwt-fallback")).isNull();
                     assertThat(environment.getProperty("cm-agent.security.bootstrap-admin-enabled", Boolean.class))
+                            .isFalse();
+                    assertThat(environment.getProperty("cm-agent.security.public-api-docs-enabled", Boolean.class))
                             .isFalse();
                 });
     }
@@ -629,68 +651,39 @@ class ApplicationProfileConfigurationTest {
                 });
     }
 
-    /**
-     * 验证或支持 {@code assertPostgresProfileLoaded} 所描述的测试场景。
-     *
-     * @param environment 测试辅助方法使用的 environment 参数
-     */
-    private static void assertPostgresProfileLoaded(Environment environment) {
-        assertVirtualMachineProfileLoaded(environment, "postgres", "org.postgresql.Driver");
-    }
-
-    /**
-     * 验证或支持 {@code assertMysqlProfileLoaded} 所描述的测试场景。
-     *
-     * @param environment 测试辅助方法使用的 environment 参数
-     */
-    private static void assertMysqlProfileLoaded(Environment environment) {
-        assertVirtualMachineProfileLoaded(environment, "mysql", "com.mysql.cj.jdbc.Driver");
-    }
-
-    /**
-     * 验证或支持 {@code assertVirtualMachineProfileLoaded} 所描述的测试场景。
-     *
-     * @param environment 测试辅助方法使用的 environment 参数
-     * @param profile 测试辅助方法使用的 profile 参数
-     * @param driverClassName 测试辅助方法使用的 driverClassName 参数
-     */
-    private static void assertVirtualMachineProfileLoaded(
-            Environment environment, String profile, String driverClassName) {
-        assertThat(environment.getActiveProfiles()).containsExactly(profile);
-        assertThat(environment.getProperty("cm-agent.config.jwt-secret")).isEqualTo(EXTERNAL_JWT_SECRET);
+    private static void assertDatabaseConfigLoaded(Environment environment, String driverClassName) {
+        assertThat(environment.getActiveProfiles()).containsExactly("production");
         assertThat(environment.getProperty("cm-agent.security.jwt-secret")).isEqualTo(EXTERNAL_JWT_SECRET);
-        assertThat(environment.getProperty("cm-agent.config.persistence-mode")).isEqualTo("jdbc");
         assertThat(environment.getProperty("cm-agent.persistence.mode")).isEqualTo("jdbc");
-        assertThat(environment.getProperty("cm-agent.config.jdbc-url")).isEqualTo(EXTERNAL_JDBC_URL);
         assertThat(environment.getProperty("cm-agent.persistence.jdbc.url")).isEqualTo(EXTERNAL_JDBC_URL);
-        assertThat(environment.getProperty("cm-agent.config.jdbc-username")).isEqualTo(EXTERNAL_JDBC_USERNAME);
         assertThat(environment.getProperty("cm-agent.persistence.jdbc.username")).isEqualTo(EXTERNAL_JDBC_USERNAME);
-        assertThat(environment.getProperty("cm-agent.config.jdbc-password")).isEqualTo(EXTERNAL_JDBC_PASSWORD);
         assertThat(environment.getProperty("cm-agent.persistence.jdbc.password")).isEqualTo(EXTERNAL_JDBC_PASSWORD);
-        assertThat(environment.getProperty("cm-agent.config.jdbc-driver-class-name")).isEqualTo(driverClassName);
         assertThat(environment.getProperty("cm-agent.persistence.jdbc.driver-class-name")).isEqualTo(driverClassName);
-        assertThat(environment.getProperty("cm-agent.config.bootstrap-admin-enabled", Boolean.class)).isFalse();
-        assertThat(environment.getProperty("cm-agent.config.fake-runtime-enabled", Boolean.class)).isFalse();
+        assertThat(environment.getProperty("cm-agent.fake-runtime-enabled", Boolean.class)).isFalse();
         assertThat(environment.getProperty("cm-agent.security.allow-dev-jwt-fallback")).isNull();
         assertThat(environment.getProperty("cm-agent.security.bootstrap-admin-enabled", Boolean.class)).isFalse();
     }
 
     /**
-     * 验证或支持 {@code assertLocalProfileLoaded} 所描述的测试场景。
+     * 断言 {@code local} Profile 在未引入本机私有 {@code .env} 时的内置安全基线与开发开关。
      *
-     * @param environment 测试辅助方法使用的 environment 参数
+     * @param environment 已加载配置数据的 Spring 环境
      */
     private static void assertLocalProfileLoaded(Environment environment) {
         assertThat(environment.getActiveProfiles()).containsExactly("local");
-        assertThat(environment.getProperty("cm-agent.config.jwt-secret")).isBlank();
+        assertThat(environment.getProperty("server.address")).isEqualTo("127.0.0.1");
         assertThat(environment.getProperty("cm-agent.security.jwt-secret")).isBlank();
         assertThat(environment.getProperty("cm-agent.security.allow-dev-jwt-fallback")).isNull();
         assertThat(environment.getProperty("cm-agent.security.bootstrap-admin-enabled", Boolean.class)).isTrue();
         assertThat(environment.getProperty("cm-agent.security.bootstrap-admin-username")).isEqualTo("admin");
         assertThat(environment.getProperty("cm-agent.security.bootstrap-admin-password")).isBlank();
-        assertThat(environment.getProperty("cm-agent.security.bootstrap-admin-display-name")).isEqualTo("本地管理员");
-        assertThat(environment.getProperty("cm-agent.fake-runtime-enabled", Boolean.class)).isTrue();
-        assertThat(environment.getProperty("cm-agent.persistence.mode")).isEqualTo("memory");
+        assertThat(environment.getProperty("cm-agent.security.bootstrap-admin-display-name")).isEqualTo("系统管理员");
+        assertThat(environment.getProperty("cm-agent.fake-runtime-enabled", Boolean.class)).isFalse();
+        assertThat(environment.getProperty("cm-agent.agentscope.enabled", Boolean.class)).isTrue();
+        assertThat(environment.getProperty("cm-agent.local-examples.enabled", Boolean.class)).isTrue();
+        assertThat(environment.getProperty("cm-agent.persistence.mode")).isEqualTo("jdbc");
+        assertThat(environment.getProperty("cm-agent.local-projects.enabled", Boolean.class)).isFalse();
+        assertThat(environment.getProperty("cm-agent.workspace-context.enabled", Boolean.class)).isFalse();
     }
 
     /**
@@ -700,7 +693,6 @@ class ApplicationProfileConfigurationTest {
      */
     private static void assertTestProfileLoaded(Environment environment) {
         assertThat(environment.getActiveProfiles()).containsExactly("test");
-        assertThat(environment.getProperty("cm-agent.config.jwt-secret")).isEqualTo(EXTERNAL_TEST_JWT_SECRET);
         assertThat(environment.getProperty("cm-agent.security.jwt-secret")).isEqualTo(EXTERNAL_TEST_JWT_SECRET);
         assertThat(environment.getProperty("cm-agent.security.allow-dev-jwt-fallback")).isNull();
         assertThat(environment.getProperty("cm-agent.security.bootstrap-admin-enabled", Boolean.class)).isTrue();

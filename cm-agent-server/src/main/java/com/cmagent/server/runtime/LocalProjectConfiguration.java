@@ -35,7 +35,7 @@ public class LocalProjectConfiguration {
         boolean addressAllowed = properties.isAllowNonLoopback()
                 ? serverAddress != null && !serverAddress.isBlank()
                 : Set.of("127.0.0.1", "::1", "[::1]").contains(serverAddress);
-        if (!Platform.isWindows() || !(profiles.contains("mysql") || profiles.contains("local") || profiles.contains("test"))
+        if (!Platform.isWindows() || !(profiles.contains("local") || profiles.contains("test"))
                 || profiles.stream().anyMatch(value -> Set.of("prod", "production", "supabase").contains(value))
                 || !"jdbc".equals(environment.getProperty("cm-agent.persistence.mode", "memory"))
                 || !addressAllowed

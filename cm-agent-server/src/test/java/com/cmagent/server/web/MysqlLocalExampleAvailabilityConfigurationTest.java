@@ -1,6 +1,5 @@
 package com.cmagent.server.web;
 
-import com.cmagent.api.PrincipalRef;
 import com.cmagent.core.audit.AuditEventRepository;
 import com.cmagent.core.repository.ToolDefinitionRepository;
 import com.cmagent.core.security.AuthorizationDecision;
@@ -34,13 +33,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 class MysqlLocalExampleAvailabilityConfigurationTest {
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
-            .withInitializer(context -> context.getEnvironment().setActiveProfiles("mysql"))
+            .withInitializer(context -> context.getEnvironment().setActiveProfiles("local"))
             .withUserConfiguration(LocalExampleTestConfiguration.class);
 
     @Test
-    void mysqlMemory正常启动不装配安装服务且目录返回空列表安装返回404() {
+    void 启用开关但使用memory模式不装配安装服务且目录返回空列表安装返回404() {
         contextRunner
-                .withPropertyValues("cm-agent.persistence.mode=memory")
+                .withPropertyValues(
+                        "cm-agent.local-examples.enabled=true",
+                        "cm-agent.persistence.mode=memory")
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context).doesNotHaveBean(MysqlLocalExampleService.class);
@@ -57,12 +58,33 @@ class MysqlLocalExampleAvailabilityConfigurationTest {
     }
 
     @Test
-    void 非mysql或生产profile不装配安装服务且目录返回空列表安装返回404() {
-        for (String[] profiles : new String[][]{{"local"}, {"mysql", "prod"}, {"mysql", "production"}, {"mysql", "supabase"}}) {
+    void 未开开关或生产profile不装配安装服务且目录返回空列表安装返回404() {
+        // 1. 非生产 JDBC 但未开启开关（如桌面版 local + 内嵌 PostgreSQL）
+        contextRunner
+                .withPropertyValues("cm-agent.persistence.mode=jdbc")
+                .withBean(TransactionOperations.class, () -> mock(TransactionOperations.class))
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).doesNotHaveBean(MysqlLocalExampleService.class);
+                    assertThat(context).hasSingleBean(LocalToolExampleController.class);
+
+                    MockMvc mvc = MockMvcBuilders.standaloneSetup(context.getBean(LocalToolExampleController.class)).build();
+                    mvc.perform(get("/api/tools/local-examples").principal(authentication("tool:read")))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$").isArray())
+                            .andExpect(jsonPath("$.length()").value(0));
+                    mvc.perform(post("/api/tools/local-examples/echo").principal(authentication("tool:grant")))
+                            .andExpect(status().isNotFound());
+                });
+
+        // 2. 生产类 profile 即使显式设置开关为 true 也不得装配
+        for (String[] profiles : new String[][]{{"prod"}, {"production"}, {"supabase"}, {"local", "prod"}, {"local", "production"}, {"local", "supabase"}}) {
             new ApplicationContextRunner()
                     .withInitializer(context -> context.getEnvironment().setActiveProfiles(profiles))
                     .withUserConfiguration(LocalExampleTestConfiguration.class)
-                    .withPropertyValues("cm-agent.persistence.mode=jdbc")
+                    .withPropertyValues(
+                            "cm-agent.local-examples.enabled=true",
+                            "cm-agent.persistence.mode=jdbc")
                     .withBean(TransactionOperations.class, () -> mock(TransactionOperations.class))
                     .run(context -> {
                         assertThat(context).hasNotFailed();
@@ -81,12 +103,11 @@ class MysqlLocalExampleAvailabilityConfigurationTest {
     }
 
     @Test
-    /**
-     * 验证方法名称所描述的业务行为。
-     */
-    void mysqlJdbc装配安装服务并由MockMvc提供目录端点() {
+    void 非生产Jdbc且启用开关时装配安装服务并由MockMvc提供目录端点() {
         contextRunner
-                .withPropertyValues("cm-agent.persistence.mode=jdbc")
+                .withPropertyValues(
+                        "cm-agent.local-examples.enabled=true",
+                        "cm-agent.persistence.mode=jdbc")
                 .withBean(TransactionOperations.class, () -> mock(TransactionOperations.class))
                 .run(context -> {
                     assertThat(context).hasNotFailed();
@@ -101,11 +122,6 @@ class MysqlLocalExampleAvailabilityConfigurationTest {
                 });
     }
 
-    /**
-     * 验证或支持 {@code authentication} 所描述的测试场景。
-     *
-     * @param permissions 测试辅助方法使用的 permissions 参数
-     */
     private static UsernamePasswordAuthenticationToken authentication(String... permissions) {
         JwtService.JwtSession session = new JwtService.JwtSession(MysqlLocalExampleCatalog.EXAMPLE_TENANT_ID,
                 "admin", "管理员", List.of(permissions));
@@ -116,71 +132,41 @@ class MysqlLocalExampleAvailabilityConfigurationTest {
     @Import({MysqlLocalExampleService.class, LocalToolExampleController.class})
     static class LocalExampleTestConfiguration {
         @Bean
-        /**
-         * 验证或支持 {@code objectMapper} 所描述的测试场景。
-         */
         ObjectMapper objectMapper() {
             return new ObjectMapper();
         }
 
         @Bean
-        /**
-         * 验证或支持 {@code toolDefinitionRepository} 所描述的测试场景。
-         */
         ToolDefinitionRepository toolDefinitionRepository() {
             return mock(ToolDefinitionRepository.class);
         }
 
         @Bean
-        /**
-         * 验证或支持 {@code auditEventRepository} 所描述的测试场景。
-         */
         AuditEventRepository auditEventRepository() {
             return mock(AuditEventRepository.class);
         }
 
         @Bean
-        /**
-         * 验证或支持 {@code auditAppender} 所描述的测试场景。
-         *
-         * @param repository 测试仓储
-         */
         AuditAppender auditAppender(AuditEventRepository repository) {
             return new AuditAppender(repository);
         }
 
         @Bean
-        /**
-         * 验证或支持 {@code permissionEvaluator} 所描述的测试场景。
-         */
         PermissionEvaluator permissionEvaluator() {
             return (principal, permission) -> AuthorizationDecision.allow();
         }
 
         @Bean
-        /**
-         * 验证或支持 {@code mysqlLocalExampleCatalog} 所描述的测试场景。
-         *
-         * @param objectMapper 测试使用的 JSON 映射器
-         */
         MysqlLocalExampleCatalog mysqlLocalExampleCatalog(ObjectMapper objectMapper) {
             return new MysqlLocalExampleCatalog(objectMapper);
         }
 
         @Bean
-        /**
-         * 验证或支持 {@code httpToolProperties} 所描述的测试场景。
-         */
         HttpToolProperties httpToolProperties() {
             return new HttpToolProperties();
         }
 
         @Bean
-        /**
-         * 验证或支持 {@code toolRuntimeReadiness} 所描述的测试场景。
-         *
-         * @param properties 测试辅助方法使用的 properties 参数
-         */
         ToolRuntimeReadiness toolRuntimeReadiness(HttpToolProperties properties) {
             return new ToolRuntimeReadiness(new InMemoryToolRegistry(), properties);
         }

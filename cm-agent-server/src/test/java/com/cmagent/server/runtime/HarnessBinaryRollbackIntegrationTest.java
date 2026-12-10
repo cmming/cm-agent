@@ -68,10 +68,9 @@ class HarnessBinaryRollbackIntegrationTest {
         Path logs = Files.createTempDirectory(logRoot, "cm-binary-rollback-");
         boolean accepted = false;
         var settings = new HashMap<String, Object>();
-        settings.put("cm-agent.config.jwt-secret", jwtSecret);
-        settings.put("cm-agent.config.bootstrap-admin-password", password);
-        settings.put("cm-agent.config.fake-runtime-enabled", false);
-        settings.put("cm-agent.config.agentscope-enabled", true);
+        settings.put("cm-agent.security.jwt-secret", jwtSecret);
+        settings.put("cm-agent.security.bootstrap-admin-password", password);
+        settings.put("cm-agent.fake-runtime-enabled", false);
         settings.put("cm-agent.agentscope.enabled", true);
         settings.put("cm-agent.agentscope.studio.enabled", false);
         settings.put("cm-agent.agentscope.model-max-attempts", 1);

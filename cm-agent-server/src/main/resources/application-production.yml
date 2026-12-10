@@ -1,19 +1,33 @@
-# Production profile only. This file defines non-secret defaults.
-# Secrets and JDBC connection details must only be supplied through controlled external configuration or a secret manager.
+# 生产 Profile（同时通过 spring.profiles.group 服务 prod 与 supabase 别名）。
+# 仅定义非敏感安全基线；密钥、JDBC 连接串与驱动可由受控外部配置、环境变量或密钥管理系统覆盖。
 
 cm-agent:
-  config:
-    jwt-secret: ${cm-agent.config.external-jwt-secret}
+  fake-runtime-enabled: false
+  local-examples:
+    enabled: false
+  security:
+    jwt-secret: ${CM_AGENT_JWT_SECRET:}
     bootstrap-admin-enabled: false
     public-api-docs-enabled: false
-    persistence-mode: jdbc
-    jdbc-url: ${cm-agent.config.external-jdbc-url}
-    jdbc-username: ${cm-agent.config.external-jdbc-username}
-    jdbc-password: ${cm-agent.config.external-jdbc-password}
-    jdbc-driver-class-name: org.postgresql.Driver
-    fake-runtime-enabled: false
-    agentscope-enabled: true
+  persistence:
+    mode: jdbc
+    jdbc:
+      url: ${CM_AGENT_JDBC_URL:}
+      username: ${CM_AGENT_JDBC_USERNAME:}
+      password: ${CM_AGENT_JDBC_PASSWORD:}
+      driver-class-name: ${CM_AGENT_JDBC_DRIVER_CLASS_NAME:org.postgresql.Driver}
   agentscope:
+    enabled: true
     studio:
       # Studio 会转发 Agent 消息，生产和类生产 profile 必须保持关闭。
       enabled: false
+  http-tools:
+    # 生产 Profile 严禁默认开启出站 HTTP 工具或允许明文 HTTP。
+    enabled: false
+    allow-http: false
+  skills:
+    sandbox:
+      # 生产 Profile 默认关闭脚本沙箱与文件产物，按需经外部部署配置显式开启。
+      enabled: false
+      artifacts:
+        enabled: false

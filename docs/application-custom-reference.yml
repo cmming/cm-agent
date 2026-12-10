@@ -41,6 +41,14 @@ cm-agent:
   # 默认值：Starter 属性对象默认 true；Server 公共基线覆盖为 false。
   fake-runtime-enabled: false
 
+  # 非生产内置 LOCAL 示例工具目录（echo / add）开关。
+  local-examples:
+    # [部署期只读] 是否装配内置 LOCAL 示例执行器与安装服务（需同时处于非生产 Profile 且 persistence.mode=jdbc）。
+    # 含义：仅面向固定示例租户提供演示用 `echo` / `add` 工具，与具体数据库方言（MySQL/PostgreSQL）无关。
+    # 安全要求：生产 Profile（prod/production/supabase）由 `@Profile` 强制禁止装配。
+    # 默认值：false
+    enabled: false
+
   # ----------------------------------------------------------------------------
   # 2. 安全认证、JWT、OpenAPI 与 Bootstrap 管理员（BootstrapAdminProperties / SecurityConfig / JwtSecurityConfiguration）
   # ----------------------------------------------------------------------------
@@ -680,7 +688,7 @@ cm-agent:
     # 允许范围：5s ～ 5m（300s）；默认值：45s
     operation-timeout: 45s
 
-  # 服务端本机项目开发工作区（LocalProjectProperties，仅限 Windows local/test/mysql + JDBC + 审批开启）
+  # 服务端本机项目开发工作区（LocalProjectProperties，仅限 Windows local/test + JDBC + 审批开启）
   local-projects:
     # [部署期只读] 是否启用服务端本机项目工作区能力。
     # 前置要求：仅支持 Windows 非生产环境（禁止 prod/production/supabase）、persistence.mode=jdbc、
@@ -801,7 +809,7 @@ cm-agent:
 #
 # spring:
 #   profiles:
-#     active: local                       # 必须显式指定（local/test/mysql/postgres/prod/production/supabase）
+#     active: local                       # 必须显式指定（local/test/production；prod、supabase 作为 production 分组别名）
 #                                         # 亦兼容环境变量 CM_AGENT_PROFILE
 #   servlet:
 #     multipart:
@@ -815,12 +823,12 @@ cm-agent:
 #     io.agentscope.core.model.transport.JdkHttpTransport: ERROR
 #     io.agentscope.extensions.model.dashscope: "OFF"
 #
-# 二、`cm-agent.config.*` Profile 桥接占位符说明
-#   `cm-agent-server/src/main/resources/application.yml` 中约定了一组 `cm-agent.config.*`
-#   中间变量供 `application-{local,test,mysql,postgres,production,supabase}.yml` 注入（例如
-#   `cm-agent.config.server-port`、`cm-agent.config.jwt-secret`、`cm-agent.config.persistence-mode`、
-#   `cm-agent.config.jdbc-url`、`cm-agent.config.agentscope-enabled` 等）。
-#   实际生产外部配置建议直接设置上方规范的 `cm-agent.*` 最终键名，语义更直观且不受 profile 覆盖顺序影响。
+# 二、统一规范键名与精简 Profile / `.env` 注入说明
+#   服务端内置配置文件已收敛为 4 份：`application.yml`（含技能沙箱配置）、`application-local.yml`、
+#   `application-test.yml`、`application-production.yml`（通过 `spring.profiles.group` 兼容 `prod` 与 `supabase`）；
+#   已移除历史 `cm-agent.config.*` 桥接变量以及按数据库/功能拆分的冗余 Profile 文件（原 `mysql`/`postgres`/`supabase`/`skill-sandbox`）。
+#   本地开发可将密钥、JDBC 连接与本机目录集中写入仓库根目录 `.env`（已由 `.gitignore` 忽略，且仅由 `application-local.yml`
+#   自动引入，不会污染 `test`/`production`/`supabase`）；生产环境通过外部配置、环境变量或 Secret Manager 直接注入规范键名或对应环境变量。
 #
 # 三、示例模块专有配置（仅 `cm-agent-examples/http-tool-client` 使用，非服务端配置）
 # example:

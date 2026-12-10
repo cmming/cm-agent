@@ -65,14 +65,11 @@ mvn -pl cm-agent-server -am spring-boot:run "-Dspring-boot.run.arguments=--sprin
 
 | Profile | 用途 | 持久化与安全边界 |
 | --- | --- | --- |
-| `local` | 本地开发和演示 | 可以使用 memory、fake runtime 和 bootstrap admin；凭据仅限本地 |
-| `test` | 自动化测试 | 可以使用 memory 和测试 bootstrap admin；测试凭据由代码/CI 注入 |
-| `postgres`、`mysql` | Rocky VM 集成验证 | 使用 JDBC/Flyway；仅限联调，不是生产凭据来源 |
-| `prod`、`production` | 生产或类生产 | 必须使用 JDBC，关闭 fake runtime，禁用 bootstrap admin 和开发 JWT fallback |
-| `supabase` | Supabase PostgreSQL | 必须使用 JDBC，关闭 fake runtime，禁用 bootstrap admin 和开发 JWT fallback |
-| `skill-sandbox` | 可选技能脚本沙箱配置 | 与环境 profile 显式组合；该 profile 本身仍默认关闭执行，不能替代环境安全配置 |
+| `local` | 本地开发和联调 | 可通过 `.env` / 环境变量自由切换 MySQL、PostgreSQL 或 memory；按需启用 bootstrap admin 与 `cm-agent.local-examples.enabled`；凭据仅限本地 |
+| `test` | 自动化测试 | 使用 memory、fake runtime 和测试 bootstrap admin；测试凭据由代码/CI 注入 |
+| `production`（分组别名 `prod`、`supabase`） | 生产或类生产（含 Supabase PostgreSQL） | 必须使用 JDBC，关闭 fake runtime、bootstrap admin、Studio、明文 HTTP 与内置示例工具；不区分数据库方言，统一由 `CM_AGENT_JDBC_*` 决定 |
 
-`prod` profile 通过 Spring profile group 复用 `production` 配置。生产 profile 启动时，如果缺少安全 JWT secret、误用 memory、启用 bootstrap admin 或混入不允许的 profile，服务应启动失败。
+`prod` 与 `supabase` 通过 Spring `spring.profiles.group` 复用 `application-production.yml`，无需单独维护重复的 Profile 文件。生产 profile 启动时，如果缺少安全 JWT secret、误用 memory、启用 bootstrap admin 或混入不允许的 profile，服务应启动失败。
 
 ## 基础配置
 
@@ -187,7 +184,7 @@ HTTP 上传还受 `spring.servlet.multipart.max-file-size` 和 `spring.servlet.m
 
 ### 沙箱执行与连接配置
 
-以下配置均属于 `cm-agent.skills.sandbox`，默认值以当前 Server 配置类为准，与 `application-skill-sandbox.yml` 一致。表中的环境变量是该可选 profile 显式提供的占位符；未加载它时，这些自定义别名不会自动映射到对应属性。也可以直接通过外部 YAML 或 Spring 配置设置完整属性名。`—` 表示该 profile 未提供专用环境变量占位符。
+以下配置均属于 `cm-agent.skills.sandbox`，默认值以当前 Server 配置类为准，已直接整合在 `application.yml` 中。表中的环境变量占位符可直接通过 `.env` 或部署环境注入，也可以直接通过外部 YAML 或 Spring 配置设置完整属性名。`—` 表示未提供专用环境变量占位符。
 
 ### 执行策略与凭据管理
 
@@ -340,19 +337,22 @@ cm-agent:
 
 只会公开已发布且启用的 HTTP/LOCAL 工具。创建工具时 `mcpPublished=true` 或通过 `PUT /api/tools/{id}/mcp-publication` 发布，取消发布使用 `DELETE /api/tools/{id}/mcp-publication`，两者均需要 `tool:grant`；控制台操作完成后会重新加载当前工具状态。HTTP 工具的端点必须与受治理配置一致，LOCAL 工具必须与当前注册快照一致。调用使用 `MCP` 来源进入统一受治理执行入口，不创建 Agent 或 Run。输入按 MCP Schema 校验；调用失败仅返回受控 MCP 错误文本，不返回密钥、URL、Cookie、异常栈或底层错误。
 
-通过 `cm-agent.config.*` 可以覆盖公共 YAML 中对应的 `cm-agent.*` 属性。生产配置应放在受控外部 YAML 或由 secret manager 生成并挂载的配置文件中：
+直接按规范的 `cm-agent.*` 最终键名覆盖公共 YAML 属性（已移除历史 `cm-agent.config.*` 桥接变量）。生产配置应放在受控外部 YAML 或由 secret manager 生成并挂载的配置文件中：
 
 ```yaml
 cm-agent:
-  config:
+  fake-runtime-enabled: false
+  security:
     jwt-secret: <externally-controlled-jwt-verification-key>
-    persistence-mode: jdbc
-    jdbc-url: <controlled-jdbc-url>
-    jdbc-username: <least-privilege-db-user>
-    jdbc-password: <secret-manager-db-password>
-    jdbc-driver-class-name: org.postgresql.Driver
-    fake-runtime-enabled: false
-    agentscope-enabled: true
+  persistence:
+    mode: jdbc
+    jdbc:
+      url: <controlled-jdbc-url>
+      username: <least-privilege-db-user>
+      password: <secret-manager-db-password>
+      driver-class-name: org.postgresql.Driver
+  agentscope:
+    enabled: true
   model-credentials:
     encryption-key: ${CM_AGENT_MODEL_CREDENTIAL_ENCRYPTION_KEY}
 ```
@@ -441,13 +441,13 @@ AgentScope 2.0.2 的 Studio 初始化会注册进程级系统消息 Hook；因�
 
 ## JDBC 与 Flyway
 
-| 覆盖项 | 实际绑定项 | 说明 |
+| 配置项 | 环境变量占位符 | 说明 |
 | --- | --- | --- |
-| `cm-agent.config.persistence-mode` | `cm-agent.persistence.mode` | `memory` 或 `jdbc` |
-| `cm-agent.config.jdbc-url` | `cm-agent.persistence.jdbc.url` | 启用 JDBC 时必须配置 |
-| `cm-agent.config.jdbc-username` | `cm-agent.persistence.jdbc.username` | 使用最小权限账号 |
-| `cm-agent.config.jdbc-password` | `cm-agent.persistence.jdbc.password` | 仅从受控外部 YAML 或 secret manager 注入 |
-| `cm-agent.config.jdbc-driver-class-name` | `cm-agent.persistence.jdbc.driver-class-name` | PostgreSQL 或 MySQL 驱动 |
+| `cm-agent.persistence.mode` | — | `memory` 或 `jdbc` |
+| `cm-agent.persistence.jdbc.url` | `CM_AGENT_JDBC_URL` | 启用 JDBC 时必须配置 |
+| `cm-agent.persistence.jdbc.username` | `CM_AGENT_JDBC_USERNAME` | 使用最小权限账号 |
+| `cm-agent.persistence.jdbc.password` | `CM_AGENT_JDBC_PASSWORD` | 仅从受控外部 YAML、环境变量或 secret manager 注入 |
+| `cm-agent.persistence.jdbc.driver-class-name` | `CM_AGENT_JDBC_DRIVER_CLASS_NAME` | PostgreSQL 或 MySQL 驱动 |
 
 JDBC 模式创建 DataSource，并在启动时由 Flyway 执行迁移。`CmAgentFlyway` 只扫描 `classpath:db/migration/*.sql` 中的公共迁移，并依据 JDBC 元数据加载 `db/migration/postgresql` 或 `db/migration/mysql` 中的当前数据库方言迁移，避免同时解析两种不兼容的注释 DDL。已发布的 `V1__init_schema.sql` 不修改；V8 为全部 18 张业务表和 135 个字段写入中文数据库原生注释。生产环境需先核对 Flyway 历史，再按发布流程应用新迁移。
 
@@ -455,12 +455,12 @@ V20 修复较大问答状态写入 MySQL 时的 `22001/1406` 错误：将 `runti
 
 ## 安全配置
 
-| 配置项 | 说明 |
-| --- | --- |
-| `cm-agent.config.jwt-secret` | 生产和类生产必须使用由外部身份系统/secret manager 或受控外部 YAML 管理的 JWT 验证密钥 |
-| `cm-agent.config.bootstrap-admin-enabled` | `local`/`test` 可按需启用；`prod`、`production`、`supabase` 必须为 `false` |
-| `cm-agent.config.bootstrap-admin-password` | 不写入生产配置仓库、镜像、文档或日志；测试凭据由代码/CI 注入 |
-| `cm-agent.config.public-api-docs-enabled` | 生产 profile 默认关闭公开 API 文档 |
+| 配置项 | 环境变量占位符 | 说明 |
+| --- | --- | --- |
+| `cm-agent.security.jwt-secret` | `CM_AGENT_JWT_SECRET` | 生产和类生产必须使用由外部身份系统/secret manager 或受控外部 YAML 管理的 JWT 验证密钥 |
+| `cm-agent.security.bootstrap-admin-enabled` | — | `local`/`test` 可按需启用；`prod`、`production`、`supabase` 必须为 `false` |
+| `cm-agent.security.bootstrap-admin-password` | `CM_AGENT_BOOTSTRAP_ADMIN_PASSWORD` | 不写入生产配置仓库、镜像、文档或日志；测试凭据由代码/CI 注入 |
+| `cm-agent.security.public-api-docs-enabled` | — | 生产 profile 默认关闭公开 API 文档 |
 
 生产 profile 不提供开发 JWT fallback。缺少 JWT secret 或违反 profile 安全约束时，服务应拒绝启动，而不是生成或回退到开发密钥。
 
@@ -497,7 +497,7 @@ v2 会话聊天支持“停止本轮”，不提供暂停后续跑：已输出�
 
 ## 技能沙箱文件产物
 
-配置前缀为 `cm-agent.skills.sandbox.artifacts`，绑定 `SkillSandboxProperties#getArtifacts()` 与 `SkillArtifactProperties`。文件开关默认关闭，启用沙箱不等于启用文件产物。显式加载 `skill-sandbox` profile 时可使用 `CM_AGENT_SKILL_ARTIFACTS_ENABLED`、`CM_AGENT_SKILL_ARTIFACTS_ROOT_DIRECTORY`、`CM_AGENT_SKILL_ARTIFACTS_ENCRYPTION_KEY` 注入对应配置；其他 profile 使用标准 Spring 属性绑定。密钥必须是独立的 32 字节 Base64 Secret，不能复用 JWT、模型或沙箱端点密钥；目录必须是仓库与静态资源之外、服务账户独占的持久卷。
+配置前缀为 `cm-agent.skills.sandbox.artifacts`，绑定 `SkillSandboxProperties#getArtifacts()` 与 `SkillArtifactProperties`。文件开关默认关闭，启用沙箱不等于启用文件产物。可直接通过 `CM_AGENT_SKILL_ARTIFACTS_ENABLED`、`CM_AGENT_SKILL_ARTIFACTS_ROOT_DIRECTORY`、`CM_AGENT_SKILL_ARTIFACTS_ENCRYPTION_KEY` 环境变量或标准 Spring 属性注入对应配置。密钥必须是独立的 32 字节 Base64 Secret，不能复用 JWT、模型或沙箱端点密钥；目录必须是仓库与静态资源之外、服务账户独占的持久卷。
 
 | 属性 | 默认值 | 约束/语义 |
 |---|---|---|

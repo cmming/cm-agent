@@ -9,14 +9,11 @@ management.endpoints.web.exposure.include=health
 management.endpoint.health.show-details=never
 spring.application.admin.enabled=false
 
-# application-production.yml 所需 external-* 值由同名 Secret 文件提供。
-cm-agent.config.jdbc-driver-class-name=com.mysql.cj.jdbc.Driver
-cm-agent.config.persistence-mode=jdbc
-cm-agent.config.bootstrap-admin-enabled=false
-cm-agent.config.public-api-docs-enabled=false
-cm-agent.config.fake-runtime-enabled=false
-cm-agent.config.agentscope-enabled=true
+# 敏感 Secret（jwt-secret、jdbc url/username/password 与三把 AES 主密钥）由 configtree 同名规范属性文件提供。
+cm-agent.persistence.mode=jdbc
+cm-agent.persistence.jdbc.driver-class-name=com.mysql.cj.jdbc.Driver
 cm-agent.security.bootstrap-admin-enabled=false
+cm-agent.security.public-api-docs-enabled=false
 cm-agent.security.allow-dev-jwt-fallback=false
 cm-agent.fake-runtime-enabled=false
 cm-agent.agentscope.enabled=true

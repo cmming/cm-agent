@@ -1,14 +1,20 @@
-# Local test profile only. This file defines variables only.
+# 仅用于本地自动化测试 Profile；敏感测试凭据由测试代码或环境变量注入。
 
 cm-agent:
-  config:
+  fake-runtime-enabled: true
+  local-examples:
+    enabled: false
+  security:
     jwt-secret: ${CM_AGENT_TEST_JWT_SECRET:}
     bootstrap-admin-enabled: true
     bootstrap-admin-username: admin
     bootstrap-admin-password: ${CM_AGENT_TEST_BOOTSTRAP_ADMIN_PASSWORD:}
     bootstrap-admin-display-name: 测试管理员
-    fake-runtime-enabled: true
-    agentscope-enabled: false
-    http-tools-allow-http: true
+  persistence:
+    mode: memory
+  agentscope:
+    enabled: false
+  http-tools:
+    allow-http: true
   model-credentials:
     encryption-key: ${CM_AGENT_TEST_MODEL_CREDENTIAL_ENCRYPTION_KEY:}

@@ -1,138 +1,708 @@
+# ==============================================================================
+# CM Agent 服务端主配置文件（含中文注释与配置含义说明）
+# ==============================================================================
+#
+# 使用说明：
+# 1. 本文件定义 CM Agent 服务端的 Spring / Web / 日志基线及全部 `cm-agent.*` 自定义配置，
+#    并配合 `application-{local,test,production}.yml` 注入各环境差异（`local` Profile 自动加载可选 `.env`）。
+# 2. 切勿将真实密钥、数据库密码、AES 主密钥或生产 JDBC URL 明文提交到 Git 仓库；
+#    生产环境请通过受控外部 YAML、环境变量或密钥管理系统（Secret Manager）注入。
+# 3. 全量 `cm-agent.*` 自定义配置项及保守基线参考详见 `docs/application-custom-reference.yml`。
+# 4. 所有大小类配置均支持 Spring Boot DataSize 格式（如 16KB、256KB、4MB、256MB、1GB，
+#    采用 1024 进制：1KB=1024B、1MB=1024KB）；同时向下兼容无单位纯数字（按字节解析）。
+#
+# 生效优先级（从高到低）：
+#   硬编码安全上限 > 严格生产 Profile 门禁(prod/production/supabase) >
+#   V3 系统配置页在线热覆盖(Flyway V36) > 外部 YAML / 环境变量 > 属性默认值
+#
+# 注释标记说明：
+#   [热生效]     可在 V3 控制台 `/console/v3/settings.html` 在线修改并恢复部署默认，
+#                立即作用于后续新建 Run 或请求（在途 Run 冻结原策略快照）。
+#   [部署期只读] 启动阶段装配或容器/调度绑定，修改后需重启服务端生效，页面仅只读诊断。
+#   [安全红线]   涉及根密钥、凭据、数据库密码、宿主私有路径或可执行工具链，
+#                仅允许部署外部注入，页面绝不回显原文或开放编辑。
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 0. Spring Boot / Web / 日志与监控基线（部署期只读 / 安全红线）
+# ------------------------------------------------------------------------------
 logging:
   level:
-    # AgentScope 2.0.2 在 WARN 中直接写 URL 和原始错误响应；保留 ERROR 安全告警，运行失败由适配器输出脱敏关联日志。
+    # [安全红线] 屏蔽 AgentScope 底层 HTTP 传输的 WARN 详情日志。
+    # 含义：AgentScope 2.0.2 在 WARN 中直接写 URL 和原始错误响应；保留 ERROR 安全告警，
+    #       运行失败由适配器输出脱敏关联日志，防止 URL、API Key 或上游错误正文泄露。
     io.agentscope.core.model.transport.JdkHttpTransport: ERROR
-    # 原生 Provider 也会在 ERROR/WARN 打印异常堆栈及 SSE 原文；统一使用外层适配器的安全诊断。
+
+    # [安全红线] 关闭原生 DashScope Provider 日志输出。
+    # 含义：原生 Provider 会在 ERROR/WARN 打印异常堆栈及 SSE 原文；统一使用外层适配器的安全诊断，
+    #       生产严禁放开（引号保留避免 YAML 解析为布尔值）。
     io.agentscope.extensions.model.dashscope: "OFF"
 
 server:
-  port: ${cm-agent.config.server-port:8080}
+  # [部署期只读] HTTP 服务监听端口。
+  # 默认值：8080
+  port: 8080
+
+  # [部署期只读] 反向代理转发头策略。
+  # 安全要求：启用服务端本机项目（local-projects）时必须保持 none。
+  # 默认值：none
+  forward-headers-strategy: none
+
+  # [部署期只读] HTTP 服务绑定监听地址。
+  # 含义：默认仍只监听回环地址；需要局域网控制台时由 local profile 显式覆盖。
+  # 默认值：127.0.0.1
+  address: 127.0.0.1
 
 spring:
   application:
+    # [部署期只读] Spring 应用逻辑名称。
     name: cm-agent-server
+
   profiles:
-    # CM_AGENT_PROFILE remains supported for deployment compatibility, but no profile is selected by default.
-    active: ${CM_AGENT_PROFILE:}
+    # [部署期只读] 激活的运行 Profile（兼容环境变量 `CM_AGENT_PROFILE`）。
+    # 含义：内置环境收敛为 `local`、`test`、`production`（含分组别名 `prod`/`supabase`）；
+    #       生产部署须显式指定 `prod`/`production`/`supabase` 且禁止混用 `local`/`test`。
+    active: ${CM_AGENT_PROFILE:local}
+
+    # [部署期只读] Profile 分组别名映射（激活 `prod` 或 `supabase` 时自动复用 `production` 安全基线）。
     group:
       prod: production
-  config:
-    import: "classpath:application-skill-sandbox.yml"
+      supabase: production
 
 management:
   endpoints:
     web:
       exposure:
+        # [部署期只读] Actuator 对外暴露的 Web 运维端点白名单（仅开放最小只读健康与信息端点）。
         include: health,info
 
+# ==============================================================================
+# CM Agent 自定义配置（顺序与结构对齐 docs/application-custom-reference.yml）
+# ==============================================================================
 cm-agent:
+  # ----------------------------------------------------------------------------
+  # 1. 顶层基础与运行时基线（CmAgentProperties）
+  # ----------------------------------------------------------------------------
+
+  # [部署期只读] 默认租户编码。
+  # 含义：未显式指定租户上下文时（例如初始化或默认租户解析）使用的租户编码标识。
+  # 默认值：default
+  default-tenant-code: default
+
+  # [部署期只读] 是否启用本地模拟运行时（FakeAgentRuntime）。
+  # 含义：开启后不调用真实外部大模型，仅用于本地/测试快速冒烟；
+  #       与 `cm-agent.agentscope.enabled=true` 严格互斥。
+  # 安全要求：生产 Profile（prod/production/supabase）强制禁止为 true，否则拒绝启动。
+  # 默认值：Starter 属性对象默认 true；Server 公共基线覆盖为 false。
+  fake-runtime-enabled: false
+
+  # 非生产内置 LOCAL 示例工具目录（echo / add）开关。
+  local-examples:
+    # [部署期只读] 是否装配内置 LOCAL 示例执行器与安装服务（需同时处于非生产 Profile 且 persistence.mode=jdbc）。
+    # 含义：仅面向固定示例租户提供演示用 `echo` / `add` 工具，与具体数据库方言（MySQL/PostgreSQL）无关。
+    # 安全要求：生产 Profile（prod/production/supabase）由 `@Profile` 强制禁止装配。
+    # 默认值：false
+    enabled: ${CM_AGENT_LOCAL_EXAMPLES_ENABLED:false}
+
+  # ----------------------------------------------------------------------------
+  # 2. 安全认证、JWT、OpenAPI 与 Bootstrap 管理员（BootstrapAdminProperties / SecurityConfig / JwtSecurityConfiguration）
+  # ----------------------------------------------------------------------------
   security:
-    jwt-secret: ${cm-agent.config.jwt-secret:}
-    bootstrap-admin-enabled: ${cm-agent.config.bootstrap-admin-enabled:false}
-    bootstrap-admin-username: ${cm-agent.config.bootstrap-admin-username:admin}
-    bootstrap-admin-password: ${cm-agent.config.bootstrap-admin-password:}
-    bootstrap-admin-display-name: ${cm-agent.config.bootstrap-admin-display-name:系统管理员}
-    public-api-docs-enabled: ${cm-agent.config.public-api-docs-enabled:true}
-  fake-runtime-enabled: ${cm-agent.config.fake-runtime-enabled:false}
-  agentscope:
-    enabled: ${cm-agent.config.agentscope-enabled:false}
-    model-timeout: ${cm-agent.config.agentscope-model-timeout:60s}
-    tool-timeout: ${cm-agent.config.agentscope-tool-timeout:30s}
-    model-max-attempts: ${cm-agent.config.agentscope-model-max-attempts:2}
-    permission-enabled: ${cm-agent.config.agentscope-permission-enabled:false}
-    approval-ttl: 15m
-    studio:
-      enabled: false
-      url: http://localhost:3000
-      project: cm-agent-local
-      run-name: cm-agent-local
-    execution-mode: ${cm-agent.config.agentscope-execution-mode:react}
+    # [安全红线] JWT HMAC 签名与验签密钥。
+    # 含义：用于签发和校验 Bearer JWT 及控制台 HttpOnly 会话 Cookie。
+    # 要求：建议至少 32 字节（256 位）以上高熵随机字符串；生产环境必须外部安全注入。
+    # 默认值：空字符串（未配置且未开启 dev fallback 时拒绝启动）
+    jwt-secret: ${CM_AGENT_JWT_SECRET:}
+
+    # [部署期只读] 是否开放 OpenAPI / Swagger UI（/swagger-ui/**、/v3/api-docs/**）免认证访问。
+    # 含义：便于本地开发查阅接口文档；生产 Profile 由安全过滤链强制收敛关闭公开访问。
+    # 默认值：true（生产 Profile 强制覆盖为 false）
+    public-api-docs-enabled: true
+
+    # [安全红线] 是否启用本地/测试内置 Bootstrap 初始管理员账号（/api/auth/login）。
+    # 含义：仅限 local/test 联调使用；生产环境必须依赖外部身份系统签发 JWT。
+    # 安全要求：生产 Profile（prod/production/supabase）启用时启动直接失败。
+    # 默认值：false
+    bootstrap-admin-enabled: false
+
+    # [部署期只读] Bootstrap 初始管理员登录用户名。
+    # 含义：仅在 bootstrap-admin-enabled=true 时生效。
+    # 默认值：admin
+    bootstrap-admin-username: admin
+
+    # [安全红线] Bootstrap 初始管理员登录密码。
+    # 含义：仅在 local/test 启用 bootstrap-admin-enabled=true 时必填；绝不用于生产。
+    # 默认值：空字符串（启用但为空时拒绝启动）
+    bootstrap-admin-password: ${CM_AGENT_BOOTSTRAP_ADMIN_PASSWORD:}
+
+    # [部署期只读] Bootstrap 初始管理员在控制台右上角与审计记录中的中文展示名称。
+    # 默认值：系统管理员
+    bootstrap-admin-display-name: 系统管理员
+
+  # ----------------------------------------------------------------------------
+  # 3. 持久化模式与数据库连接（CmAgentPersistenceProperties）
+  # ----------------------------------------------------------------------------
+  persistence:
+    # [部署期只读] 平台数据持久化模式。
+    # 含义：memory=进程内内存存储（重启全量丢失，仅限本地/测试）；
+    #       jdbc=关系型数据库持久化（PostgreSQL 16 / Supabase PostgreSQL / MySQL 8.4 + Flyway 自动迁移）。
+    # 安全要求：生产 Profile（prod/production/supabase）强制要求为 jdbc。
+    # 允许值：memory | jdbc；默认值：memory
+    mode: memory
+
+    jdbc:
+      # [安全红线] JDBC 数据库连接 URL。
+      # 含义：persistence.mode=jdbc 时必填；页面与诊断日志绝不回显完整连接串与参数。
+      # 示例：jdbc:postgresql://127.0.0.1:5432/cm_agent 或 jdbc:mysql://127.0.0.1:3306/cm_agent
+      # 默认值：空字符串
+      url: ${CM_AGENT_JDBC_URL:}
+
+      # [安全红线] JDBC 数据库登录用户名。
+      # 默认值：空字符串
+      username: ${CM_AGENT_JDBC_USERNAME:}
+
+      # [安全红线] JDBC 数据库登录密码。
+      # 默认值：空字符串
+      password: ${CM_AGENT_JDBC_PASSWORD:}
+
+      # [部署期只读] JDBC 驱动类名（留空时由 Spring Boot 根据 URL 自动推断）。
+      # 示例：org.postgresql.Driver 或 com.mysql.cj.jdbc.Driver
+      # 默认值：空字符串
+      driver-class-name: ${CM_AGENT_JDBC_DRIVER_CLASS_NAME:}
+
+  # ----------------------------------------------------------------------------
+  # 4. 模型凭据与运行检查点加密主密钥（ModelCredentialProperties）
+  # ----------------------------------------------------------------------------
   model-credentials:
-    # 仅用于加密数据库中的模型 API Key；模型 API Key 本身不从配置文件读取。
+    # [安全红线] AES-256-GCM 加密主密钥（Base64 编码的 32 字节原始随机密钥）。
+    # 含义：仅用于加密数据库中的模型 API Key、运行检查点密文与本地项目根信封；
+    #       模型 API Key 本身不从配置文件读取，主密钥绝不得写入数据库表或响应。
+    # 默认值：空字符串（启用模型加密/持久化凭据时必填，解码后长度必须严格为 32 字节）
     encryption-key: ${CM_AGENT_MODEL_CREDENTIAL_ENCRYPTION_KEY:}
-  local-client:
-    # 功能尚需显式启用；远端部署必须固定客户端实际访问的 HTTP/HTTPS 来源，不能以请求 Host 头作为设备签名受众。
-    enabled: ${cm-agent.config.local-client-enabled:false}
-    audience: ${CM_AGENT_LOCAL_CLIENT_AUDIENCE:http://127.0.0.1:8080}
-    pairing-ttl: 10m
-    challenge-ttl: 30s
-    run-grant-ttl: 2h
-    operation-timeout: 45s
-  client-projects:
-    # 已配对设备项目首版仍需显式开启；必须同时启用 local-client 和 JDBC local/test。
-    enabled: ${CM_AGENT_CLIENT_PROJECTS_ENABLED:false}
-    allow-non-loopback: ${CM_AGENT_CLIENT_PROJECTS_ALLOW_NON_LOOPBACK:false}
-    allowed-origins:
-      - http://127.0.0.1:8080
-      - http://localhost:8080
-    selection-ttl: 2m
-    query-ttl: 30s
-    status-retention: 10m
-    command-task-ttl: ${CM_AGENT_CLIENT_PROJECTS_COMMAND_TASK_TTL:35m}
-    command-barrier-timeout: ${CM_AGENT_CLIENT_PROJECTS_COMMAND_BARRIER_TIMEOUT:5m}
+
+  # ----------------------------------------------------------------------------
+  # 5. AgentScope 真实运行时、审批与 Studio 调试（AgentScopeRuntimeProperties / AgentScopeStudioProperties / ApprovalExpiryProperties）
+  # ----------------------------------------------------------------------------
+  agentscope:
+    # [部署期只读] 是否启用 AgentScope Java 2.0.2 真实运行时。
+    # 含义：与 `cm-agent.fake-runtime-enabled` 互斥；生产 Profile 必须为 true。
+    # 默认值：false
+    enabled: false
+
+    # [部署期只读] 全数据集执行策略模式。
+    # 含义：react=标准 ReActAgent 执行流；harness=受控 HarnessAgent 隔离执行流。
+    # 约束：仅允许 `react` 或 `harness`；切换模式前必须停机排空全部非终态 Run、TEST 与检查点
+    #       （Flyway V21 `runtime_execution_modes` 行锁门禁校验），严禁在线热切换。
+    # 默认值：react
+    execution-mode: react
+
+    # [热生效] 单次大模型调用超时时间。
+    # 含义：单次向外部模型供应商发起推理请求的最长等待时间；新建 Run 启动时冻结。
+    # 允许范围：正数时长，V3 在线硬限制 5s ～ 300s；默认值：60s
+    model-timeout: 60s
+
+    # [热生效] 单次工具调用超时时间。
+    # 含义：AgentScope 通过受治理桥接器调用单个工具的最长等待时间（工具固定单次尝试不自动重试）。
+    # 允许范围：正数时长，V3 在线硬限制 1s ～ 180s（建议大于技能沙箱 timeout）；默认值：30s
+    tool-timeout: 30s
+
+    # [热生效] 模型阶段最大尝试次数（含首次调用与可恢复瞬时失败重试）。
+    # 含义：设为 1 表示不重试；仅作用于模型调用阶段，绝不重试有副作用的工具调用。
+    # 允许范围：1 ～ 5；默认值：2
+    model-max-attempts: 2
+
+    # [热生效] 是否启用高风险（HIGH）工具人工逐调用审批引擎。
+    # 含义：开启后交互式会话调用 HIGH 工具暂停等待人工批准（ASK），无会话入口直接拒绝（DENY）；
+    #       开启服务端本地项目或配对设备项目时必须保持 true。
+    # 默认值：false
+    permission-enabled: false
+
+    # [热生效] 待审批请求与可恢复运行检查点共享的有效期。
+    # 含义：超过该期限未审批的等待任务将进入过期状态并清理对应加密检查点。
+    # 允许范围：1m ～ 24h；默认值：15m
+    approval-ttl: 15m
+
+    # AgentScope Studio 本地开发消息转发集成（仅限开发调试）
+    studio:
+      # [部署期只读] 是否启用 AgentScope Studio 调试转发。
+      # 安全要求：会转发 Agent 运行消息，生产 Profile（prod/production/supabase）强制禁止启用；
+      #           启用本地项目时亦要求保持关闭。
+      # 默认值：false
+      enabled: false
+
+      # [部署期只读] Studio HTTP/WebSocket 服务地址。
+      # 约束：必须是 HTTP(S) 绝对地址，不能包含用户信息、查询串或片段。
+      # 默认值：http://localhost:8000
+      url: http://localhost:3000
+
+      # [部署期只读] Studio 中归集当前服务实例的项目名（不能为空）。
+      # 默认值：cm-agent
+      project: cm-agent-local
+
+      # [部署期只读] Studio 中标识当前服务实例的 Run 名称（非单个 CM Agent runId，不能为空）。
+      # 默认值：cm-agent
+      run-name: cm-agent-local
+
+  # ----------------------------------------------------------------------------
+  # 6. 动态 HTTP 工具与模型目录发现（HttpToolProperties / ModelCatalogDiscoveryProperties）
+  # ----------------------------------------------------------------------------
   http-tools:
-    enabled: ${cm-agent.config.http-tools-enabled:false}
-    allow-http: ${cm-agent.config.http-tools-allow-http:false}
-    allowed-hosts: ${cm-agent.config.http-tools-allowed-hosts:}
-    min-timeout: ${cm-agent.config.http-tools-min-timeout:100ms}
-    max-timeout: ${cm-agent.config.http-tools-max-timeout:30s}
-    max-response-bytes: ${cm-agent.config.http-tools-max-response-bytes:256KB}
-    max-redirects: ${cm-agent.config.http-tools-max-redirects:3}
-  mcp:
-    enabled: ${cm-agent.config.mcp-enabled:false}
-    endpoint: ${cm-agent.config.mcp-endpoint:/mcp}
-    allowed-origins:
-      - https://mcp-client.example.test
-    allowed-hosts:
-      - localhost:8080
+    # [热生效] 是否允许执行动态 HTTP 工具的出站网络请求。
+    # 含义：关闭后阻止外部出站 HTTP 调用，保留工具元数据管理。
+    # 默认值：false
+    enabled: false
+
+    # [热生效 / 生产门禁锁定关闭] 动态 HTTP 工具是否允许明文 HTTP 协议。
+    # 含义：默认仅允许 HTTPS；生产 Profile（prod/production/supabase）强制锁定为 false，
+    #       启动校验与 V3 系统配置页均拒绝设为 true。
+    # 默认值：false
+    allow-http: false
+
+    # [热生效] 允许动态 HTTP 工具访问的精确目标主机名白名单（防 SSRF）。
+    # 含义：空列表拒绝所有出站请求；仅接受精确主机名（不支持通配符），同时内置拦截私网/回环/保留段 IP。
+    # 默认值：[]
+    allowed-hosts: []
+
+    # [热生效] 单个 HTTP 工具可配置的最小超时下限。
+    # 允许范围：100ms ～ 30s，且必须 <= max-timeout；默认值：100ms
+    min-timeout: 100ms
+
+    # [热生效] 单个 HTTP 工具可配置的最大总超时上限（请求、重定向与 Secret 解析共用）。
+    # 允许范围：100ms ～ 30s，且必须 >= min-timeout；默认值：30s
+    max-timeout: 30s
+
+    # [热生效] 单次 HTTP 工具响应允许读取的最大大小（脱敏前后均受约束，支持 B/KB/MB 或纯字节数字）。
+    # 允许范围：1B ～ 256KB（262144 字节）；默认值：256KB
+    max-response-bytes: 256KB
+
+    # [热生效] 允许的同源 HTTP 重定向最大跳数（每跳重新校验协议、白名单与 DNS 地址安全）。
+    # 允许范围：0 ～ 3；默认值：3
+    max-redirects: 3
+
+  # 模型目录发现独立出站网络策略（ModelCatalogDiscoveryProperties）
   model-catalog-discovery:
+    # [热生效] 允许携带模型凭据请求模型目录的精确供应商主机白名单。
+    # 含义：接入自建兼容网关前须将对应域名显式加入本列表。
+    # 默认值：[api.openai.com, dashscope.aliyuncs.com, dashscope-intl.aliyuncs.com]
     allowed-hosts:
       - api.openai.com
       - dashscope.aliyuncs.com
       - dashscope-intl.aliyuncs.com
       - opencode.ai
-  skills:
-    enabled: ${cm-agent.config.skills-enabled:false}
-    allowed-resource-types: ${cm-agent.config.skills-allowed-resource-types:.md,.txt,.json,.yaml,.yml,.csv,.html,.js,.cjs,.sh}
 
-  default-tenant-code: ${cm-agent.config.default-tenant-code:default}
-  persistence:
-    mode: ${cm-agent.config.persistence-mode:memory}
-    jdbc:
-      url: ${cm-agent.config.jdbc-url:}
-      username: ${cm-agent.config.jdbc-username:}
-      password: ${cm-agent.config.jdbc-password:}
-      driver-class-name: ${cm-agent.config.jdbc-driver-class-name:}
+  # ----------------------------------------------------------------------------
+  # 7. MCP Streamable HTTP 服务端发布（McpServerProperties）
+  # ----------------------------------------------------------------------------
+  mcp:
+    # [部署期只读] 是否注册无状态 MCP Streamable HTTP 端点（基于 MCP SDK 2.0.0）。
+    # 含义：启动期决定是否注册 Servlet；启用时 `allowed-origins` 与 `allowed-hosts` 均不可为空。
+    # 默认值：false
+    enabled: false
+
+    # [部署期只读] MCP 端点的单一绝对路径。
+    # 约束：必须以 `/` 开头、长度 >= 2、不以 `/` 结尾，且不能包含 `?`、`#`、`*`。
+    # 默认值：/mcp
+    endpoint: /mcp
+
+    # [热生效] 允许访问 MCP 端点的请求 Origin 白名单（防止跨站请求劫持）。
+    # 约束：MCP 启用时不能为空，不能包含逗号或换行符。
+    # 默认值：[]（基线示例提供 https://mcp-client.example.test）
+    allowed-origins:
+      - https://mcp-client.example.test
+
+    # [热生效] 允许访问 MCP 端点的 HTTP Host 头白名单（防止 DNS Rebinding）。
+    # 约束：MCP 启用时不能为空，不能包含逗号或换行符。
+    # 默认值：[]（基线示例提供 localhost:8080）
+    allowed-hosts:
+      - localhost:8080
+
+  # ----------------------------------------------------------------------------
+  # 8. 技能管理、脚本沙箱、远程 Docker 连接与文件产物（SkillProperties / SkillSandboxProperties / DockerConnectionProperties / SkillArtifactProperties）
+  # ----------------------------------------------------------------------------
+  skills:
+    # [热生效] 是否允许上传、更新、启停和绑定文本型 Skill。
+    # 含义：关闭后保留历史技能只读查询、停用与解绑，用于受控停写。
+    # 默认值：false
+    enabled: false
+
+    # [热生效] Skill ZIP 包中允许导入的文本资源扩展名白名单。
+    # 含义：每项必须以 `.` 开头；入口 `SKILL.md` 始终保留；当 `skills.sandbox.enabled=true` 时
+    #       运行时自动补充允许 `.py`。扩展名仅控制导入范围，不授予任意代码执行权限。
+    # 默认值：Java 默认 [.md, .txt, .json, .yaml, .yml, .csv]
+    allowed-resource-types:
+      - .md
+      - .txt
+      - .json
+      - .yaml
+      - .yml
+      - .csv
+      - .html
+      - .js
+      - .cjs
+      - .sh
+      - .xsd
+      - .xml
+
+    # 技能 Python 脚本隔离执行沙箱（SkillSandboxProperties，原 application-skill-sandbox.yml 已并入此处）
+    sandbox:
+      # [部署期只读] 是否启用技能脚本沙箱执行（`run_skill_script`）。
+      # 含义：管理员须预拉取可信镜像，生产建议使用 digest 与强化 runtime；启用时自动将 `.py` 纳入资源白名单。
+      # 默认值：false（生产 Profile 强制覆盖为 false）
+      enabled: ${CM_AGENT_SKILL_SANDBOX_ENABLED:false}
+
+      # [部署期只读] 部署注册的沙箱后端标识（不支持配置任意类名）。
+      # 当前仅支持：docker；默认值：docker
+      backend: docker
+
+      # [安全红线] 预拉取的可信 Python 容器镜像引用。
+      # 含义：服务端不自动联网拉取镜像；生产强烈建议以 `@sha256:...` digest 固定镜像内容。
+      # 默认值：python:3.12-alpine
+      image: ${CM_AGENT_SKILL_SANDBOX_IMAGE:python:3.12-alpine}
+
+      # [部署期只读] 可选的强化 OCI Runtime 名称（如 runsc / kata）。
+      # 含义：留空使用 Docker 默认 runtime；配置后若不可用则直接失败，不静默回退。
+      # 默认值：空字符串
+      runtime: ${CM_AGENT_SKILL_SANDBOX_RUNTIME:}
+
+      # [热生效] 单次沙箱容器启动、输入交付与脚本执行的整体超时预算。
+      # 允许范围：1s ～ 20s（应小于 `cm-agent.agentscope.tool-timeout`）；默认值：15s
+      timeout: 15s
+
+      # [热生效] 模型经 stdin 传入脚本的输入大小上限。
+      # 允许范围：1B ～ 32KB（32768 字节）；默认值：32KB
+      max-input-bytes: 32KB
+
+      # [热生效] 脚本 stdout + stderr 合计原始输出大小上限。
+      # 允许范围：1B ～ 32KB（32768 字节）；默认值：32KB
+      max-output-bytes: 32KB
+
+      # [部署期只读] 单个服务端实例最多同时持有的沙箱执行容器并发数（启动期初始化信号量）。
+      # 允许范围：1 ～ 2；默认值：2
+      max-concurrent: 2
+
+      # [热生效] 允许租户注册或使用的远程 Docker 端点精确 `host:port` 白名单。
+      # 含义：空列表拒绝所有远程端点连接。
+      # 默认值：[]
+      allowed-targets: ${CM_AGENT_SKILL_SANDBOX_ALLOWED_TARGETS:}
+
+      # [安全红线] 沙箱端点凭据独立 AES-256 主密钥（Base64 编码 32 字节）。
+      # 含义：用于加密数据库中的远程 Docker SSH 私钥/密码与 TLS 客户端私钥；严禁与模型主密钥复用。
+      # 默认值：空字符串（未配置时拒绝保存/测试远程端点凭据）
+      encryption-key: ${CM_AGENT_SKILL_SANDBOX_ENCRYPTION_KEY:}
+
+      # 技能沙箱部署级默认 Docker 连接（DockerConnectionProperties，仅部署者通过宿主文件引用配置）
+      connection:
+        # [部署期只读] 默认连接模式：留空保留历史本机 DOCKER_* 兼容；显式配置后不再继承全局环境。
+        # 允许值："" | LOCAL | SSH | TLS；默认值：""
+        mode: ${CM_AGENT_SKILL_SANDBOX_CONNECTION_MODE:}
+
+        # [部署期只读] 远程 Docker 执行主机地址（mode=SSH 或 TLS 时使用）。
+        # 默认值：空字符串
+        host: ${CM_AGENT_SKILL_SANDBOX_HOST:}
+
+        # [部署期只读] 远程 Docker 执行主机端口（0 表示未配置，SSH 常为 22，TLS 常为 2376）。
+        # 默认值：0
+        port: ${CM_AGENT_SKILL_SANDBOX_PORT:0}
+
+        # [部署期只读] 远程 SSH 登录用户名（mode=SSH 时使用）。
+        # 默认值：空字符串
+        username: ${CM_AGENT_SKILL_SANDBOX_USERNAME:}
+
+        # [部署期只读] 远程 SSH 认证方式（不自动回退尝试另一种认证）。
+        # 允许值：KEY | PASSWORD；默认值：KEY
+        ssh-auth-type: ${CM_AGENT_SKILL_SANDBOX_SSH_AUTH_TYPE:KEY}
+
+        # [安全红线] SSH 私钥在宿主机上的只读 Secret 文件绝对路径（ssh-auth-type=KEY 时使用）。
+        # 默认值：空字符串
+        private-key-file: ${CM_AGENT_SKILL_SANDBOX_PRIVATE_KEY_FILE:}
+
+        # [安全红线] SSH 密码在宿主机上的只读 Secret 文件绝对路径（ssh-auth-type=PASSWORD 时使用，不经 CLI 环境变量传递）。
+        # 默认值：空字符串
+        password-file: ${CM_AGENT_SKILL_SANDBOX_PASSWORD_FILE:}
+
+        # [安全红线] SSH 可信 known_hosts 宿主文件绝对路径（防中间人攻击，SSH 模式必须校验）。
+        # 默认值：空字符串
+        known-hosts-file: ${CM_AGENT_SKILL_SANDBOX_KNOWN_HOSTS_FILE:}
+
+        # [安全红线] 远程 Docker 双向 TLS 信任 CA 证书宿主文件路径（mode=TLS 时使用）。
+        # 默认值：空字符串
+        ca-certificate-file: ${CM_AGENT_SKILL_SANDBOX_CA_CERTIFICATE_FILE:}
+
+        # [安全红线] 远程 Docker 双向 TLS 客户端证书链宿主文件路径（mode=TLS 时使用）。
+        # 默认值：空字符串
+        client-certificate-file: ${CM_AGENT_SKILL_SANDBOX_CLIENT_CERTIFICATE_FILE:}
+
+      # 技能沙箱文件产物收集与加密存储（SkillArtifactProperties）
+      artifacts:
+        # [部署期只读] 是否启用沙箱输出文件产物收集与受控下载。
+        # 含义：独立开关，开启沙箱不会自动开启文件产物下载。
+        # 默认值：false
+        enabled: ${CM_AGENT_SKILL_ARTIFACTS_ENABLED:false}
+
+        # [部署期只读] 部署注册的文件产物存储后端标识。
+        # 当前仅支持：filesystem；默认值：filesystem
+        storage: filesystem
+
+        # [安全红线] 独立加密文件产物私有持久卷的宿主机绝对目录路径。
+        # 含义：必须位于应用目录、用户主目录及工作区目录之外并设置仅服务账号访问的私有 ACL。
+        # 默认值：空字符串（enabled=true 时必填）
+        root-directory: ${CM_AGENT_SKILL_ARTIFACTS_ROOT_DIRECTORY:}
+
+        # [安全红线] 文件产物加密卷独立 AES-256 主密钥（Base64 编码 32 字节）。
+        # 含义：不可与模型凭据主密钥或沙箱端点主密钥复用。
+        # 默认值：空字符串（enabled=true 时必填）
+        encryption-key: ${CM_AGENT_SKILL_ARTIFACTS_ENCRYPTION_KEY:}
+
+        # [部署期只读] 允许收集的产物文件扩展名子集。
+        # 约束：不能为空，且每项必须在固定允许全集 [.docx, .pptx, .pdf, .txt, .csv, .json] 内。
+        # 默认值：[.docx, .pptx, .pdf, .txt, .csv, .json]
+        allowed-types:
+          - .docx
+          - .pptx
+          - .pdf
+          - .txt
+          - .csv
+          - .json
+
+        # [部署期只读] 单次工具调用最多收集的文件个数上限。
+        # 允许范围：1 ～ 8；默认值：8
+        max-files-per-call: 8
+
+        # [部署期只读] 单个产物文件允许的最大明文大小。
+        # 允许范围：1B ～ 4MB（4194304 字节）；默认值：4MB
+        max-file-bytes: 4MB
+
+        # [部署期只读] 单次工具调用全部产物文件明文总大小上限。
+        # 允许范围：max-file-bytes ～ 8MB（8388608 字节）；默认值：8MB
+        max-total-bytes-per-call: 8MB
+
+        # [部署期只读] 单次 Run（含审批恢复）累计产物文件总大小上限。
+        # 允许范围：max-total-bytes-per-call ～ 32MB（33554432 字节）；默认值：32MB
+        max-total-bytes-per-run: 32MB
+
+        # [部署期只读] 单个租户暂存与已发布产物的累计存储总大小上限。
+        # 允许范围：max-total-bytes-per-run ～ 1GB（1073741824 字节）；默认值：256MB
+        max-stored-bytes-per-tenant: 256MB
+
+        # [部署期只读] 单次 Run 最多生成的产物文件总数上限。
+        # 允许范围：max-files-per-call ～ 64；默认值：64
+        max-files-per-run: 64
+
+        # [部署期只读] 单个租户允许保存的产物文件总数上限。
+        # 允许范围：max-files-per-run ～ 4096；默认值：4096
+        max-files-per-tenant: 4096
+
+        # [热生效] 已发布产物文件的保留有效期，到期后自动回收删除。
+        # 允许范围：1m ～ 30d（V3 热改按天配置 1d ～ 30d）；默认值：7d
+        retention: 7d
+
+        # [部署期只读] 故障残留补偿与过期产物定时清理周期。
+        # 允许范围：10s ～ 1h；默认值：5m
+        cleanup-interval: 5m
+
+        # [热生效] 单次沙箱执行结束后收集文件产物的额外超时预算。
+        # 允许范围：1s ～ 5s；默认值：5s
+        collection-timeout: 5s
+
+  # ----------------------------------------------------------------------------
+  # 9. 只读工作区参考资料与本机资料上传导入（WorkspaceContextProperties / WorkspaceImportProperties）
+  # ----------------------------------------------------------------------------
   workspace-context:
-    enabled: ${cm-agent.config.workspace-context-enabled:false}
-    # Server 上的登记资料根，与下面的导入存储根分开
+    # [部署期只读] 是否显式启用只读工作区参考资料能力。
+    # 含义：关闭时运行链路不附加任何参考资料输入或检查点状态。
+    # 默认值：false
+    enabled: false
+
+    # [安全红线] 服务器端只读参考资料的私有根目录（宿主机绝对路径）。
+    # 含义：Server 上的登记资料根，与下方导入存储根分开；必须位于应用仓库、用户主目录及其祖先之外，
+    #       并限定仅服务账号可读的私有 ACL，禁止网络共享卷。
+    # 默认值：空字符串（enabled=true 时必填）
     root-directory: ${CM_AGENT_WORKSPACE_REFERENCE_ROOT:}
+
+    # [热生效] 单次 Run 最多可注入模型上下文的参考文件数量。
+    # 允许范围：1 ～ 16；默认值：4
     max-files: 4
+
+    # [热生效] 单个只读参考文件允许读取的最大 UTF-8 大小。
+    # 允许范围：1B ～ 256KB（262144 字节），且必须 <= max-total-bytes；默认值：16KB
     max-file-bytes: 16KB
+
+    # [热生效] 单次 Run 全部参考文件累计读取的总 UTF-8 大小上限。
+    # 允许范围：max-file-bytes ～ 512KB（524288 字节）；默认值：32KB
     max-total-bytes: 32KB
+
+    # [热生效] 本地参考文件读取与 Windows ACL 校验的协作超时预算。
+    # 允许范围：10ms ～ 10s；默认值：2s
     read-timeout: 2s
+
+    # [安全红线] 可供会话用户在控制台显式选择的服务器端登记参考目录清单（最多 128 项）。
+    # 含义：由部署者静态登记，前端仅按逻辑 ID 选择，不暴露宿主机绝对路径。
+    # 默认值：[]
+    catalog: []
+
+    # 用户电脑只读资料受控上传导入策略（WorkspaceImportProperties）
     imports:
-      enabled: ${cm-agent.config.workspace-imports-enabled:false}
-      # Server 保存上传资料密文的位置，不是用户电脑所选目录
+      # [热生效] 是否允许用户从浏览器显式确认并上传本机只读参考文件。
+      # 约束：仅当顶层 `workspace-context.enabled=true` 且已配置私有导入卷与加密密钥时才允许设为 true；
+      #       关闭后已存在的导入批次仍保留查询、撤销与到期清理生命周期。
+      # 默认值：false
+      enabled: false
+
+      # [安全红线] 保存上传资料密文的独立私有持久卷根目录（宿主机绝对路径）。
+      # 含义：Server 保存上传资料密文的位置，不是用户电脑所选目录；
+      #       必须与 `workspace-context.root-directory` 及技能产物目录完全分离，不得互为父子目录。
+      # 默认值：空字符串
       root-directory: ${CM_AGENT_WORKSPACE_IMPORT_ROOT:}
+
+      # [安全红线] 本机资料导入密文卷独立 AES-256 主密钥（Base64 编码 32 字节）。
+      # 约束：只要配置了 `imports.root-directory` 即必须提供有效密钥（即使 `imports.enabled=false`）。
+      # 默认值：空字符串
       encryption-key: ${CM_AGENT_WORKSPACE_IMPORT_KEY:}
+
+      # [热生效] 单个主体跨 Agent 尚未物理清理的导入批次数配额上限。
+      # 允许范围：1 ～ 128，且必须 <= max-imports-per-tenant；默认值：8
       max-imports-per-owner: 8
+
+      # [热生效] 单个租户尚未物理清理的导入批次总数配额上限。
+      # 允许范围：max-imports-per-owner ～ 1024；默认值：64
       max-imports-per-tenant: 64
+
+      # [热生效] 单个主体尚未物理清理的上传明文累计大小配额上限。
+      # 允许范围：max-total-bytes ～ 16MB（16777216 字节），且必须 <= max-bytes-per-tenant；默认值：256KB
       max-bytes-per-owner: 256KB
+
+      # [热生效] 单个租户尚未物理清理的上传明文累计大小配额上限。
+      # 允许范围：max-bytes-per-owner ～ 256MB（268435456 字节）；默认值：2MB
       max-bytes-per-tenant: 2MB
 
+      # [热生效] 导入草稿批次（尚未最终提交）的最长存活期限（不随上传续期）。
+      # 允许范围：1m ～ 1h（V3 热改按分钟配置 1m ～ 60m）；默认值：1h
       draft-ttl: 1h
+
+      # [热生效] 已就绪（READY）导入批次的固定保留期限，到期自动物理清理。
+      # 允许范围：1m ～ 90d（V3 热改按天配置 1d ～ 90d）；默认值：30d
       ready-ttl: 30d
+
+      # [部署期只读] 导入故障补偿与到期密文清理定时任务间隔。
+      # 允许范围：10s ～ 1h；默认值：5m
       cleanup-interval: 5m
+
+  # ----------------------------------------------------------------------------
+  # 10. 本机客户端、服务端本地项目与配对设备项目（LocalClientProperties / LocalProjectProperties / LocalProjectCommandProperties / ClientProjectProperties）
+  # ----------------------------------------------------------------------------
+
+  # 通用本机客户端配对与签名任务通道（LocalClientProperties）
+  local-client:
+    # [部署期只读] 是否启用本机客户端配对和签名任务通道。
+    # 含义：功能需显式启用；关闭时不注册客户端协议接口，也不向任何 Run 注入本机设备工具。
+    # 默认值：false
+    enabled: false
+
+    # [部署期只读] 客户端访问本服务端时使用的规范 HTTP/HTTPS 来源（设备签名受众 Audience）。
+    # 含义：远端部署必须由部署显式固定客户端实际访问的 HTTP/HTTPS 来源，严禁由请求 Host 头推断；
+    #       不能含用户信息、查询串或片段。
+    # 默认值：http://127.0.0.1:8080
+    audience: ${CM_AGENT_LOCAL_CLIENT_AUDIENCE:http://127.0.0.1:8080}
+
+    # [热生效] 浏览器确认设备配对包的最长有效时限。
+    # 允许范围：1m ～ 30m；默认值：10m
+    pairing-ttl: 10m
+
+    # [热生效] 客户端每次签到签名的防重放挑战（Challenge）有效期。
+    # 允许范围：5s ～ 2m（120s）；默认值：30s
+    challenge-ttl: 30s
+
+    # [热生效] 单轮 Run 授予已配对本机客户端访问授权的最长有效期。
+    # 允许范围：1h ～ 24h；默认值：2h
+    run-grant-ttl: 2h
+
+    # [热生效] 服务端同步等待本机客户端回传单次操作结果的最长时限。
+    # 允许范围：5s ～ 5m（300s）；默认值：45s
+    operation-timeout: 45s
+
+  # 服务端本机项目开发工作区（LocalProjectProperties，仅限 Windows local/test + JDBC + 审批开启）
   local-projects:
-    enabled: ${cm-agent.config.local-projects-enabled:false}
-    # 默认只允许回环访问；仅在受控局域网调试时显式开启，并同时收紧 allowed-origins 与防火墙。
+    # [部署期只读] 是否启用服务端本机项目工作区能力。
+    # 前置要求：仅支持 Windows 非生产环境（禁止 prod/production/supabase）、persistence.mode=jdbc、
+    #           server.forward-headers-strategy=none、agentscope.enabled=true、permission-enabled=true 且 studio 关闭。
+    # 默认值：false
+    enabled: false
+
+    # [部署期只读] 持久化的本机节点身份标识。
+    # 含义：匹配 `[A-Za-z0-9][A-Za-z0-9_.-]{0,79}`；用于固定项目根与加密根信封归属，不可随意更换。
+    # 默认值：空字符串（enabled=true 时必填）
+    node-id: ${CM_AGENT_LOCAL_PROJECTS_NODE_ID:}
+
+    # [安全红线] 本机项目私有状态卷目录（宿主机绝对路径，禁止应用目录与用户项目目录）。
+    # 含义：用于存放节点独占锁、变更快照与受控临时目录，由部署者预先创建并限定私有 ACL。
+    # 默认值：空字符串（enabled=true 时必填）
+    state-directory: ${CM_AGENT_LOCAL_PROJECTS_STATE_DIRECTORY:}
+
+    # [安全红线] 是否允许非回环地址来源访问本机项目接口。
+    # 含义：默认只允许回环访问（127.0.0.1 / localhost / ::1）；
+    #       仅在受控局域网调试时显式开启，并同时收紧 allowed-origins 与防火墙。
+    # 默认值：false
     allow-non-loopback: ${CM_AGENT_LOCAL_PROJECTS_ALLOW_NON_LOOPBACK:false}
-    node-id: ${cm-agent.config.local-projects-node-id:}
-    state-directory: ${cm-agent.config.local-projects-state-directory:}
+
+    # [部署期只读] 允许访问本机项目接口的精确浏览器来源列表（1 ～ 8 项）。
+    # 含义：不支持通配符、路径、查询串或片段；allow-non-loopback=false 时仅允许字面回环主机。
+    # 默认值：[]（基线示例为 http://127.0.0.1:8080 与 http://localhost:8080）
     allowed-origins:
       - http://127.0.0.1:8080
       - http://localhost:8080
+
+    # [热生效] 原生系统文件夹选择弹窗与单次目录票据的固定有效期（不随轮询续期）。
+    # 允许范围：1m ～ 5m（源码校验 1s～5m，V3 热改按分钟配置 1m～5m）；默认值：2m
     selection-ttl: 2m
+
+    # [安全红线] 非生产本机 Bootstrap 管理员显式追加的项目权限白名单。
+    # 含义：默认为空，不自动扩大既有角色授权；仅允许以下四项且不可重复：
+    #       `project:read`、`project:write`、`project:execute`、`project:manage`。
+    # 默认值：[]
+    bootstrap-permissions: []
+
+    # 服务端本机受控命令工具链（LocalProjectCommandProperties）
     commands:
+      # [安全红线] 部署管理员显式登记的受控命令工具链映射（最多 32 个，不自动扫描 PATH）。
+      # 含义：模型或用户仅能引用工具链 ID；可执行文件必须为宿主机真实存在的 .exe 绝对路径，
+      #       子进程不继承 Server 全量环境变量，TEMP/TMP 固定指向私有临时目录且禁止覆盖。
+      # 默认值：{}
       tools: {}
+
+  # 已配对远端设备项目工作区（ClientProjectProperties）
+  client-projects:
+    # [部署期只读] 是否启用已配对设备项目能力。
+    # 前置要求：必须同时开启 `cm-agent.local-client.enabled=true` 且处于 JDBC local/test 模式与完整审批运行时。
+    # 默认值：false
+    enabled: ${CM_AGENT_CLIENT_PROJECTS_ENABLED:false}
+
+    # [安全红线] 是否允许非回环浏览器来源访问设备项目页面。
+    # 含义：即使开启，非回环浏览器来源也强制要求使用 HTTPS（永不接受非回环明文 HTTP）。
+    # 默认值：false
+    allow-non-loopback: ${CM_AGENT_CLIENT_PROJECTS_ALLOW_NON_LOOPBACK:false}
+
+    # [部署期只读] 允许访问设备项目接口的精确浏览器来源列表（1 ～ 8 项）。
+    # 默认值：[]（基线示例为 http://127.0.0.1:8080 与 http://localhost:8080）
+    allowed-origins:
+      - http://127.0.0.1:8080
+      - http://localhost:8080
+
+    # [热生效] 用户在目标配对设备上确认项目根目录的最长时限。
+    # 允许范围：1m ～ 5m；默认值：2m
+    selection-ttl: 2m
+
+    # [热生效] 设备项目只读文件/目录/搜索任务的最长完成时限。
+    # 允许范围：5s ～ 2m（120s）；默认值：30s
+    query-ttl: 30s
+
+    # [热生效] 浏览器轮询设备任务结果状态的最长保留期限。
+    # 允许范围：1m ～ 60m；默认值：10m
+    status-retention: 10m
+
+    # [热生效] 单条设备项目命令计划、启动、状态和停止任务的领取/完成期限。
+    # 允许范围：1m ～ 40m；默认值：35m
+    command-task-ttl: ${CM_AGENT_CLIENT_PROJECTS_COMMAND_TASK_TTL:35m}
+
+    # [热生效] 模型回答结束后等待已派发设备命令收敛的独立屏障超时（不占用 Web 请求线程）。
+    # 允许范围：1m ～ 30m；默认值：5m
+    command-barrier-timeout: ${CM_AGENT_CLIENT_PROJECTS_COMMAND_BARRIER_TIMEOUT:5m}

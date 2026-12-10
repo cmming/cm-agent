@@ -1,18 +1,64 @@
-# Local development/debug profile only. This file defines variables only.
+# 本地开发 / 局域网联调 Profile（仅限非生产环境使用）。
+# 数据库连接串、密钥、本机私有目录与局域网来源统一由仓库根目录 `.env` 或环境变量注入；
+# 切换 MySQL / PostgreSQL 只需修改 `.env` 中的 `CM_AGENT_JDBC_*`，无需切换 Profile。
+
+spring:
+  config:
+    # 仅在 local 开发环境自动引入仓库根目录可选 `.env`（兼容仓库根目录与模块目录启动，OS 环境变量与外部配置优先级更高）。
+    # 放置在 application-local.yml 而非公共 application.yml，避免本地 `.env` 意外污染 test/production/supabase 环境；
+    # 通过占位符允许自动化测试在隔离 `.env` 的条件下确定性校验本文件内置基线。
+    import:
+      - "optional:file:${CM_AGENT_LOCAL_ENV_PARENT:../.env}[.properties]"
+      - "optional:file:${CM_AGENT_LOCAL_ENV_FILE:.env}[.properties]"
+
+server:
+  # 默认仅监听回环地址；局域网控制台调试时在 `.env` 中设置 `CM_AGENT_SERVER_ADDRESS=0.0.0.0`。
+  address: ${CM_AGENT_SERVER_ADDRESS:127.0.0.1}
 
 cm-agent:
-  config:
-    jwt-secret: ${CM_AGENT_JWT_SECRET:}
+  fake-runtime-enabled: false
+  local-examples:
+    # 开启固定租户内置 LOCAL 示例工具（echo / add），要求同时启用 JDBC 持久化。
+    enabled: ${CM_AGENT_LOCAL_EXAMPLES_ENABLED:true}
+  security:
     bootstrap-admin-enabled: true
-    bootstrap-admin-username: admin
     bootstrap-admin-password: ${CM_AGENT_BOOTSTRAP_ADMIN_PASSWORD:}
-    bootstrap-admin-display-name: 本地管理员
-    persistence-mode: memory
-    fake-runtime-enabled: true
+    bootstrap-admin-settings-permissions:
+      - settings:read
+      - settings:write
+  persistence:
+    mode: ${CM_AGENT_PERSISTENCE_MODE:jdbc}
   agentscope:
-    studio:
-      # Studio 是本地调试工具；启动 Studio 后再显式把此开关设为 true。
-      enabled: false
-      url: ${CM_AGENT_STUDIO_URL:http://localhost:8000}
-      project: cm-agent-local
-      run-name: cm-agent-local
+    enabled: true
+    execution-mode: harness
+    permission-enabled: true
+  http-tools:
+    enabled: true
+    allow-http: true
+    allowed-hosts:
+      - www.mocklib.com
+  mcp:
+    enabled: true
+  skills:
+    enabled: true
+    sandbox:
+      enabled: ${CM_AGENT_SKILL_SANDBOX_ENABLED:true}
+  workspace-context:
+    # 依赖宿主机私有资料根，默认关闭；本地已配置 `.env` 中私有路径时由 `CM_AGENT_WORKSPACE_CONTEXT_ENABLED=true` 开启。
+    enabled: ${CM_AGENT_WORKSPACE_CONTEXT_ENABLED:false}
+    imports:
+      enabled: ${CM_AGENT_WORKSPACE_IMPORTS_ENABLED:false}
+  local-client:
+    enabled: true
+  local-projects:
+    # 依赖 Windows 本机私有状态卷目录，默认关闭；本地已在 `.env` 配置节点与目录时显式开启。
+    enabled: ${CM_AGENT_LOCAL_PROJECTS_ENABLED:false}
+    node-id: ${CM_AGENT_LOCAL_PROJECTS_NODE_ID:}
+    state-directory: ${CM_AGENT_LOCAL_PROJECTS_STATE_DIRECTORY:}
+    allow-non-loopback: ${CM_AGENT_LOCAL_PROJECTS_ALLOW_NON_LOOPBACK:false}
+    allowed-origins: ${CM_AGENT_LOCAL_PROJECTS_ALLOWED_ORIGINS:http://127.0.0.1:8080,http://localhost:8080}
+    bootstrap-permissions:
+      - project:read
+      - project:write
+      - project:execute
+      - project:manage

@@ -88,6 +88,8 @@ class ConfigurationMetadataCompletenessTest {
                 .isEqualTo(SecurityConfig.class.getName());
         assertThat(propertiesByName.get("cm-agent.security.allow-dev-jwt-fallback").path("sourceType").asText())
                 .isEqualTo(ProfileSafetyValidator.class.getName());
+        assertThat(propertiesByName.get("cm-agent.local-examples.enabled").path("defaultValue").asBoolean())
+                .isFalse();
 
         // 4. Skill 大小(DataSize)与 Duration 默认值均按带单位字符串提取，且内部只读方法不暴露为可配置属性。
         assertThat(propertiesByName.get("cm-agent.http-tools.max-response-bytes").path("defaultValue").asText()).isEqualTo("256KB");
@@ -126,10 +128,17 @@ class ConfigurationMetadataCompletenessTest {
         allMetadata.putAll(indexByName(readModuleMetadata(CmAgentServerApplication.class).path("properties")));
 
         Set<String> yamlKeys = new LinkedHashSet<>();
-        collectCmAgentYamlKeys("/application.yml", allMetadata, yamlKeys);
-        collectCmAgentYamlKeys("/application-skill-sandbox.yml", allMetadata, yamlKeys);
+        for (String resource : List.of(
+                "/application.yml",
+                "/application-local.yml",
+                "/application-production.yml",
+                "/application-test.yml")) {
+            collectCmAgentYamlKeys(resource, allMetadata, yamlKeys);
+        }
 
         assertThat(yamlKeys).isNotEmpty();
+        // 已彻底移除历史 cm-agent.config.* 桥接变量，所有内置 YAML 必须使用受元数据覆盖的规范键。
+        assertThat(yamlKeys).noneMatch(key -> key.equals("cm-agent.config") || key.startsWith("cm-agent.config."));
         assertThat(allMetadata.keySet()).containsAll(yamlKeys);
     }
 
@@ -180,10 +189,6 @@ class ConfigurationMetadataCompletenessTest {
                                     Set<String> out) {
         for (Map.Entry<String, Object> entry : node.entrySet()) {
             String key = prefix + "." + entry.getKey();
-            // cm-agent.config.* 仅作多 profile YAML 占位符中转变量，不直接绑定 Java 配置类。
-            if (key.equals("cm-agent.config") || key.startsWith("cm-agent.config.")) {
-                continue;
-            }
             Object value = entry.getValue();
             // Map 类型的配置属性（例如 tools、secrets）在元数据中记录到 Map 字段本身，不再展开动态键名。
             if (metadata.containsKey(key) && metadata.get(key).path("type").asText().startsWith("java.util.Map<")) {

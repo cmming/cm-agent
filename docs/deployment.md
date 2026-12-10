@@ -71,16 +71,19 @@ docker compose ps redis
 
 ```yaml
 cm-agent:
-  config:
+  fake-runtime-enabled: false
+  security:
     jwt-secret: <secret-manager-jwt-secret>
-    persistence-mode: jdbc
-    jdbc-url: jdbc:postgresql://<db-host>:5432/<database-name>
-    jdbc-username: <least-privilege-db-user>
-    jdbc-password: <secret-manager-db-password>
-    jdbc-driver-class-name: org.postgresql.Driver
     bootstrap-admin-enabled: false
-    fake-runtime-enabled: false
-    agentscope-enabled: true
+  persistence:
+    mode: jdbc
+    jdbc:
+      url: jdbc:postgresql://<db-host>:5432/<database-name>
+      username: <least-privilege-db-user>
+      password: <secret-manager-db-password>
+      driver-class-name: org.postgresql.Driver
+  agentscope:
+    enabled: true
   model-credentials:
     encryption-key: ${CM_AGENT_MODEL_CREDENTIAL_ENCRYPTION_KEY}
 ```

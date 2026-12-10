@@ -28,7 +28,8 @@ import java.util.Set;
  * 否则在桌面版（{@code local} + 内嵌 PostgreSQL）、{@code test}、{@code memory} 或生产 profile 下，
  * 控制台发出的 {@code GET /api/tools/local-examples} 会落入 {@link ToolController} 的
  * {@code PUT/DELETE /api/tools/{id}} 路径映射并触发 HTTP 405。真正的示例查询、安装与执行器注册仍由
- * {@link MysqlLocalExampleService} 及注册配置严格限制在非生产 {@code mysql + jdbc} 环境。</p>
+ * {@link MysqlLocalExampleService} 及注册配置严格限制在非生产环境且显式启用
+ * {@code cm-agent.local-examples.enabled=true} 与 {@code jdbc} 持久化的场景。</p>
  */
 @RestController
 @RequestMapping("/api/tools/local-examples")
@@ -42,7 +43,7 @@ public class LocalToolExampleController {
      *
      * @param permissionEvaluator 执行主体权限判断的组件。
      * @param auditAppender 负责追加安全审计事件的组件。
-     * @param serviceProvider 本地工具示例服务提供者，仅在非生产 {@code mysql + jdbc} 环境下可用
+     * @param serviceProvider 本地工具示例服务提供者，仅在非生产且启用 {@code cm-agent.local-examples.enabled=true} 与 {@code jdbc} 时可用
      */
     public LocalToolExampleController(
             PermissionEvaluator permissionEvaluator,

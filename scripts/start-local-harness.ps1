@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 在本机前台运行已核验的 Harness 候选包，沿用现有 mysql 开发配置。
 .DESCRIPTION
@@ -74,10 +74,10 @@ $previousJson = [Environment]::GetEnvironmentVariable('SPRING_APPLICATION_JSON',
 try {
     [Environment]::SetEnvironmentVariable($masterKeyName, $masterKey, 'Process')
     $localJdbc = 'jdbc:mysql://' + '127.0.0.1' + ':' + $TunnelPort + '/' + 'cm_agent' + '?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC'
-    $settings = @{ 'cm-agent.config.jdbc-url' = $localJdbc; 'cm-agent.persistence.jdbc.url' = $localJdbc }
+    $settings = @{ 'cm-agent.persistence.jdbc.url' = $localJdbc }
     [Environment]::SetEnvironmentVariable('SPRING_APPLICATION_JSON', ($settings | ConvertTo-Json -Compress), 'Process')
     Write-Output "前台启动 Harness：登录入口 http://127.0.0.1:$Port/console/v2/login.html；日志 $logPath"
-    & $javaFile -jar $jarFile '--spring.profiles.active=mysql' "--spring.config.additional-location=file:$configDirectory/" `
+    & $javaFile -jar $jarFile '--spring.profiles.active=local' "--spring.config.additional-location=file:$configDirectory/" `
         '--cm-agent.agentscope.execution-mode=harness' '--cm-agent.fake-runtime-enabled=false' `
         '--cm-agent.agentscope.enabled=true' '--cm-agent.agentscope.studio.enabled=false' `
         '--server.address=127.0.0.1' "--server.port=$Port" '--spring.application.admin.enabled=true' `

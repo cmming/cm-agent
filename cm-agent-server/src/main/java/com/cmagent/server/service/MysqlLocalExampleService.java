@@ -9,8 +9,10 @@ import com.cmagent.server.runtime.local.MysqlLocalExampleCatalog;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.springframework.context.annotation.Profile;
+import org.springframework.boot.autoconfigure.condition.AllNestedConditions;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Conditional;
+import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -20,11 +22,38 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.List;
 import java.util.Objects;
 
-/** 编排内置 LOCAL 示例的查询、安装、审计和事务一致性。 */
+/**
+ * 编排内置 LOCAL 示例的查询、安装、审计和事务一致性。
+ *
+ * <p>装配受三重条件保护：必须处于非生产 profile（禁止 {@code prod}/{@code production}/{@code supabase}），
+ * 且同时显式启用 {@code cm-agent.local-examples.enabled=true} 与 {@code cm-agent.persistence.mode=jdbc}，
+ * 与具体数据库方言（MySQL/PostgreSQL）解耦。</p>
+ */
 @Service
-@Profile("mysql & !prod & !production & !supabase")
-@ConditionalOnProperty(prefix = "cm-agent.persistence", name = "mode", havingValue = "jdbc")
+@Profile("!prod & !production & !supabase")
+@Conditional(MysqlLocalExampleService.LocalExamplesJdbcCondition.class)
 public class MysqlLocalExampleService {
+
+    /**
+     * 组合判定内置示例开关与 JDBC 持久化模式同时启用。
+     *
+     * <p>Spring Boot 的 {@link ConditionalOnProperty} 不支持重复标注在同一类型上，
+     * 因此通过 {@link AllNestedConditions} 在配置解析阶段显式要求两项属性同时满足。</p>
+     */
+    static final class LocalExamplesJdbcCondition extends AllNestedConditions {
+
+        LocalExamplesJdbcCondition() {
+            super(ConfigurationPhase.PARSE_CONFIGURATION);
+        }
+
+        @ConditionalOnProperty(prefix = "cm-agent.local-examples", name = "enabled", havingValue = "true")
+        static final class ExamplesEnabled {
+        }
+
+        @ConditionalOnProperty(prefix = "cm-agent.persistence", name = "mode", havingValue = "jdbc")
+        static final class JdbcModeEnabled {
+        }
+    }
     private final ToolDefinitionRepository toolRepository;
     private final TransactionOperations transactionOperations;
     private final AuditAppender auditAppender;

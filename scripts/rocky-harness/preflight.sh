@@ -12,8 +12,8 @@ chronyc waitsync 6 0.1 0 5 >/dev/null || fail '主机时钟尚未同步'
 docker image inspect maven:3.9.9-eclipse-temurin-21 >/dev/null 2>&1 || fail 'JDK21运行镜像不可用'
 docker image inspect python:3.12-alpine >/dev/null 2>&1 || fail '固定Python镜像不可用'
 [[ -S /var/run/docker.sock ]] || fail 'Docker本地连接不可用'
-required=(cm-agent.config.external-jwt-secret cm-agent.config.external-jdbc-url
- cm-agent.config.external-jdbc-username cm-agent.config.external-jdbc-password
+required=(cm-agent.security.jwt-secret cm-agent.persistence.jdbc.url
+ cm-agent.persistence.jdbc.username cm-agent.persistence.jdbc.password
  cm-agent.model-credentials.encryption-key cm-agent.skills.sandbox.encryption-key
  cm-agent.skills.sandbox.artifacts.encryption-key)
 missing=0
@@ -33,9 +33,9 @@ try:
     if any(not value or value!=value.strip() for value in material.values()):
         raise ValueError()
     keys=[base64.b64decode(material[n],validate=True) for n in names]
-    jwt=material['cm-agent.config.external-jwt-secret']
-    username=material['cm-agent.config.external-jdbc-username']
-    password=material['cm-agent.config.external-jdbc-password']
+    jwt=material['cm-agent.security.jwt-secret']
+    username=material['cm-agent.persistence.jdbc.username']
+    password=material['cm-agent.persistence.jdbc.password']
     if any(len(k)!=32 for k in keys) or len(set(keys))!=3 or len(jwt.encode())<32 or 'dev' in jwt.lower():
         raise ValueError()
     if username.lower()=='root' or len(password.encode())<20:

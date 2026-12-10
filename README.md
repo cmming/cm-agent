@@ -42,7 +42,7 @@ Server 中的 Agent 按模型配置 ID 绑定模型。修改配置中的模型�
 结果；不接受任意命令、在线安装依赖或宿主路径。当前解释器为 Python 3，其他语言只作为文本资源。
 
 Linux 执行主机需要可用 Docker CLI 与 daemon，提前运行 `docker pull python:3.12-alpine`。
-配置可以直接写入部署设置，或与环境 profile 一起加载 `application-skill-sandbox.yml`：
+技能沙箱配置已直接整合在 `application.yml` 的 `cm-agent.skills.sandbox` 下，可直接通过外部配置或环境变量（如 `CM_AGENT_SKILL_SANDBOX_ENABLED`）覆盖：
 
 ```yaml
 cm-agent:
@@ -52,12 +52,12 @@ cm-agent:
       image: python:3.12-alpine
       runtime: ""
       timeout: 15s
-      max-input-bytes: 32768
-      max-output-bytes: 32768
+      max-input-bytes: 32KB
+      max-output-bytes: 32KB
       max-concurrent: 2
 ```
 
-使用可选 profile 时仍需设置 `CM_AGENT_SKILL_SANDBOX_ENABLED=true`；仅选择 profile 不会开放执行。
+生产 Profile 默认强制关闭脚本沙箱与文件产物，需在外部受控部署配置中显式开启。
 可通过 `/api/skills/capabilities` 查询公开策略；接口不返回镜像、runtime、daemon 地址或凭据。
 
 沙箱默认无网络、非 root、只读根文件系统，无宿主挂载，CPU 0.5 核、内存 128 MiB、PID 32；私有
@@ -167,14 +167,14 @@ V3 登录后默认打开「会话聊天」。左栏按参考工作区分为「�
 
 删除需要 `tool:delete` 权限并经过确认。只要工具仍被同租户任一 Agent 引用，删除就会返回明确的 `409 Conflict` 且不产生副作用；需先在 Agent 详情中确认解除关联（需要 `tool:grant`），随后才能删除。工具一旦产生调用历史，也会返回另一条明确的 `409 Conflict`，并保留工具定义、运行历史、调用记录和审计链路；这种冲突不能通过解除 Agent 关联来消除，控制台不会将其误提示为关联冲突。成功删除会立即从管理、授权、调试和 MCP 查询中隐藏工具，但 JDBC 会保留不可见的工具墓碑，确保删除前已经开始、删除后才落库的 ToolCall 仍能通过外键校验并进入运行历史；墓碑不会占用原工具名称。
 
-在非生产 `mysql` profile 下，工具治理页只会向固定 bootstrap 示例租户 `00000000-0000-0000-0000-000000000001` 中具有 `tool:read` 权限的认证主体展示固定的 `echo`、`add` 内置 LOCAL 示例目录。这是 MySQL 调试的隔离演示边界，不是面向所有 tenant 的工具安装能力：其他 tenant 的目录为空，安装请求返回 `404`。该示例租户中具有 `tool:grant` 权限的主体点击“添加示例工具”后，定义才会写入 MySQL；安装成功后页面会自动填入示例输入，并可由具有 `tool:debug` 权限的主体通过现有调试入口调用。服务启动只注册固定 Java 执行器，不会自动写入数据库。
+在非生产环境且启用 `cm-agent.local-examples.enabled=true` 与 `jdbc` 持久化时，工具治理页只会向固定 bootstrap 示例租户 `00000000-0000-0000-0000-000000000001` 中具有 `tool:read` 权限的认证主体展示固定的 `echo`、`add` 内置 LOCAL 示例目录。这是非生产联调的隔离演示边界（与具体数据库方言 MySQL/PostgreSQL 解耦），不是面向所有 tenant 的工具安装能力：其他 tenant 的目录为空，安装请求返回 `404`。该示例租户中具有 `tool:grant` 权限的主体点击“添加示例工具”后，定义才会写入数据库；安装成功后页面会自动填入示例输入，并可由具有 `tool:debug` 权限的主体通过现有调试入口调用。服务启动只注册固定 Java 执行器，不会自动写入数据库。
 
 该入口不支持上传或编写执行代码。正式业务 LOCAL 工具仍需在同一 Server JVM 中实现并注册 `ToolExecutor`；页面中的“运行时已就绪”只表示当前注册快照，实际调用仍会重新执行治理校验。
 
 临时覆盖本地配置时，请使用占位符并确保只在本地调试范围内生效：
 
 ```powershell
-mvn -pl cm-agent-server -am spring-boot:run "-Dspring-boot.run.arguments=--cm-agent.config.jwt-secret=<local-dev-only-jwt-secret> --cm-agent.config.bootstrap-admin-enabled=true --cm-agent.config.bootstrap-admin-password=<local-dev-only-password>"
+mvn -pl cm-agent-server -am spring-boot:run "-Dspring-boot.run.arguments=--cm-agent.security.jwt-secret=<local-dev-only-jwt-secret> --cm-agent.security.bootstrap-admin-enabled=true --cm-agent.security.bootstrap-admin-password=<local-dev-only-password>"
 ```
 
 真实 Runtime 支持 AgentScope 2.0.2 的 OpenAI Compatible 与 DashScope Provider。启用时必须同时关闭 fake runtime；模型 API Key 由模型配置管理接口加密写入数据库，运行时按 `tenantId + modelConfigId` 读取：
@@ -209,7 +209,7 @@ cm-agent:
 Studio 是 AgentScope 的开发期可视化工具。先按 [Studio 官方说明](https://github.com/agentscope-ai/agentscope-studio) 启动本地服务，再在非生产 profile 显式打开开关：
 
 ```powershell
-mvn -pl cm-agent-server -am spring-boot:run "-Dspring-boot.run.arguments=--spring.profiles.active=postgres --cm-agent.agentscope.studio.enabled=true"
+mvn -pl cm-agent-server -am spring-boot:run "-Dspring-boot.run.arguments=--spring.profiles.active=local --cm-agent.agentscope.studio.enabled=true"
 ```
 
 `cm-agent.agentscope.studio.url`、`project` 和 `run-name` 可分别覆盖 Studio 地址、项目与当前服务实例名称。Studio 使用 AgentScope 的进程级全局 Hook：一个服务进程对应一个 Studio Run，多次 CM Agent 运行会汇集在该 Run 中；CM Agent 自身的 Run 查询、租户隔离、审计与持久化语义不变。`production`、`prod`、`supabase` profile 会拒绝此开关，避免将调试消息转发到外部 Studio。
