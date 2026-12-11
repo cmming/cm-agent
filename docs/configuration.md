@@ -145,9 +145,9 @@ cm-agent:
   3. MCP 校验白名单：`cm-agent.mcp.{allowed-origins,allowed-hosts}`；
   4. 技能容量、沙箱超时与产物保留期：`cm-agent.skills.{enabled,allowed-resource-types,max-*}`、`cm-agent.skills.sandbox.{timeout,max-input-bytes,max-output-bytes,allowed-targets}`、`cm-agent.skills.sandbox.artifacts.{retention,collection-timeout}`；
   5. 工作区与本机导入预算/配额/TTL：`cm-agent.workspace-context.{max-files,max-file-bytes,max-total-bytes,read-timeout}`、`cm-agent.workspace-context.imports.{enabled,max-*,draft-ttl,ready-ttl}`；
-  6. 本机客户端与项目 TTL/超时：`cm-agent.local-client.{pairing-ttl,challenge-ttl,run-grant-ttl,operation-timeout}`、`cm-agent.local-projects.selection-ttl`、`cm-agent.client-projects.{selection-ttl,query-ttl,status-retention,command-task-ttl,command-barrier-timeout}`。
+  6. 本机客户端与项目 TTL/超时及轨迹透出：`cm-agent.local-client.{pairing-ttl,challenge-ttl,run-grant-ttl,operation-timeout}`、`cm-agent.local-projects.{selection-ttl,expose-tool-trace-payload}`、`cm-agent.client-projects.{selection-ttl,expose-tool-trace-payload,query-ttl,status-retention,command-task-ttl,command-barrier-timeout}`。
 - **单轮冻结原则**：已开始的 Run 保持其启动时冻结的运行时选项与预算，在线修改仅作用于后续新建 Run 或新发起的出站/导入/选择请求。
-- **严格生产 Profile 门禁**：处于 `prod` / `production` / `supabase` 时，严禁在线将 `cm-agent.http-tools.allow-http` 或 `cm-agent.model-catalog-discovery.allow-http` 设为 `true`（返回 `403 SYSTEM_SETTINGS_FORBIDDEN_BY_PROFILE`）；即便数据库中残留历史覆盖也会在启动加载与多实例刷新时被忽略并强制保持关闭。
+- **严格生产 Profile 门禁**：处于 `prod` / `production` / `supabase` 时，严禁在线将 `cm-agent.http-tools.allow-http` 或 `cm-agent.model-catalog-discovery.allow-http` 设为 `true`（返回 `403 SYSTEM_SETTINGS_FORBIDDEN_BY_PROFILE`）；即便数据库中残留历史覆盖也会在启动加载与多实例刷新时被忽略并强制保持关闭。而 `cm-agent.local-projects.expose-tool-trace-payload` 与 `cm-agent.client-projects.expose-tool-trace-payload` 不受此 Profile 限制，任意环境均可随时热切换开启或关闭。
 - **严禁在线修改的只读红线项**：JWT 密钥、Bootstrap 管理员密码、全部 AES-256 主密钥、数据库 JDBC 连接凭据、宿主机私有目录/状态卷路径、本机命令 `.exe` 工具链、Profile 与监听端口、`cm-agent.agentscope.execution-mode`（页面仅提供只读排空计数诊断，切换仍必须停机排空后改外部部署配置重启）。
 - **持久化与多实例同步**：JDBC 模式通过 Flyway `V36`（`platform_settings_meta`、`platform_setting_overrides` 及 `permissions` 字典）保存热覆盖并使用全局单调版本号乐观锁（并发冲突返回 `409 SYSTEM_SETTINGS_CONFLICT`）；接口响应附带 `Cache-Control: no-store`，绝不回显任何密钥、密码、完整 JDBC URL 或宿主机绝对路径。
 
@@ -695,6 +695,7 @@ cm-agent:
     allowed-origins:
       - http://127.0.0.1:8080
     selection-ttl: 2m
+    expose-tool-trace-payload: true
     bootstrap-permissions: []
     commands:
       tools:
@@ -788,6 +789,8 @@ Flyway V34 为 MySQL 与 PostgreSQL 保存本轮执行范围。服务端本机�
 本机客户端提示设备不可用时，先检查设备是否撤销以及服务端功能是否开放；已执行操作若无法回报，结果可能未知，不应自动重试。单轮本机确认方式只影响本机客户端固定工具，不改变普通业务工具的原审批要求。
 
 本机客户端空闲时两秒轮询一次；仅挑战请求返回 429 且任务尚未领取时延迟后重新申请挑战。结果回报失败仍可能已产生副作用，不自动重试。网络审批目标在摘要中显示 `<已脱敏>`，不得为空，原始 URL 只在当前 Run 交给模型并用于实际派发，不进入持久化消息、审批摘要、进度或日志。因此，显式选择本机客户端时，本轮当前输入会发送给配置的模型提供方；普通运行仍使用脱敏输入。
+
+`cm-agent.local-projects.expose-tool-trace-payload` 与 `cm-agent.client-projects.expose-tool-trace-payload` 均默认 **`true`**（在聊天页工具调用卡片与运行记录中直接展示项目工具真实入参与返回 JSON，不再折叠为固定占位提示）。如需临时隐藏或恢复占位保护，可在任意环境的 V3 控制台「系统配置 → 本机客户端与项目」在线随时热切换关闭或重新开启，或在 `local` Profile 下设置环境变量 `CM_AGENT_LOCAL_PROJECTS_EXPOSE_TOOL_TRACE_PAYLOAD=false`（桌面版亦可在数据目录 `desktop-override.properties` 中设置 `cm-agent.local-projects.expose-tool-trace-payload=false`）。展示仍保留 `SensitiveDataRedactor` 基础密钥/Bearer/URL 脱敏与 12,000 字符截断，HIGH 审批摘要仍仅公开定位字段。
 
 ### 已配对设备项目（文件变更与命令纵切）
 

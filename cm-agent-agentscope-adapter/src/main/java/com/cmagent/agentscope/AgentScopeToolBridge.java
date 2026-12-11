@@ -225,7 +225,7 @@ public class AgentScopeToolBridge extends ToolBase {
         String inputSummary = "输入无法序列化";
         try {
             String inputJson = objectMapper.writeValueAsString(input);
-            inputSummary = protectedInput() ? protectedInputSummary(input, invocationToolName)
+            inputSummary = hideProtectedInput() ? protectedInputSummary(input, invocationToolName)
                     : displayPayload(inputJson);
             progressConsumer.accept(AgentProgressEvent.toolCallStarted(
                     null, toolCallId, tool.name(), inputSummary));
@@ -303,6 +303,12 @@ public class AgentScopeToolBridge extends ToolBase {
                     exception.getClass().getName(), safeExceptionStack(exception));
             return ToolResultBlock.error(UNEXPECTED_ERROR_MESSAGE).withState(ToolResultState.ERROR);
         }
+    }
+
+    // 仅当未显式开启项目工具轨迹载荷透出时，才将工具调用入参折叠为受保护占位提示；
+    // HIGH 审批暂停摘要仍由 AgentScopeReActExecutor 保持原有定位字段约束。
+    private boolean hideProtectedInput() {
+        return protectedInput() && !request.projectContext().exposeToolTracePayload();
     }
 
     /** 精确工具ID集合由宿主固定且AgentRunRequest校验归属，模型自报名称不能扩大或关闭保护。 */

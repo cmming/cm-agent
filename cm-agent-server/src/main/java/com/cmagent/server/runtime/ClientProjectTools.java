@@ -226,8 +226,11 @@ public final class ClientProjectTools {
                     && !deviceActive(request, binding)) {
                 return ToolInvocationResult.deniedProtected("设备不存在或已撤销");
             }
-            return ToolInvocationResult.succeededProtected(json.writeValueAsString(output),
-                    "设备项目工具已完成，请在项目面板查看结果");
+            String payload = json.writeValueAsString(output);
+            String displayOutput = properties.isExposeToolTracePayload()
+                    ? payload
+                    : "设备项目工具已完成，请在项目面板查看结果";
+            return ToolInvocationResult.succeededProtected(payload, displayOutput);
         } catch (LocalProjectAccessException failure) {
             return ToolInvocationResult.failedProtected(failure.getMessage() + "（"
                     + failure.errorCode() + "，错误编号：" + failure.errorId() + "）");

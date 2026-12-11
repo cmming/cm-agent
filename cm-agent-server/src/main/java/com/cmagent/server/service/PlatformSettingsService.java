@@ -854,6 +854,14 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
                 localProjectProperties::getSelectionTtl,
                 localProjectProperties::setSelectionTtl
         ));
+        register(HotSettingDescriptor.bool(
+                "cm-agent.local-projects.expose-tool-trace-payload", "clients", "本地项目工具调用轨迹展示入参与返回值",
+                "控制是否在工具调用轨迹中展示本地项目工具的入参与返回 JSON（默认开启，仍经基础敏感凭据脱敏与 12,000 字符截断）；关闭后折叠为受保护占位提示。",
+                "支持随时在线热切换开启或关闭", false,
+                () -> true, "",
+                localProjectProperties::isExposeToolTracePayload,
+                localProjectProperties::setExposeToolTracePayload
+        ));
         register(HotSettingDescriptor.durationMinutes(
                 "cm-agent.client-projects.selection-ttl", "clients", "设备项目根目录确认有效期",
                 "用户在配对设备端确认项目根目录的最长时限。",
@@ -861,6 +869,14 @@ public class PlatformSettingsService implements SmartInitializingSingleton {
                 () -> true, "",
                 clientProjectProperties::getSelectionTtl,
                 clientProjectProperties::setSelectionTtl
+        ));
+        register(HotSettingDescriptor.bool(
+                "cm-agent.client-projects.expose-tool-trace-payload", "clients", "设备项目工具调用轨迹展示入参与返回值",
+                "控制是否在工具调用轨迹中展示设备项目工具的入参与返回 JSON（默认开启，仍经基础敏感凭据脱敏与 12,000 字符截断）；关闭后折叠为受保护占位提示。",
+                "支持随时在线热切换开启或关闭", false,
+                () -> true, "",
+                clientProjectProperties::isExposeToolTracePayload,
+                clientProjectProperties::setExposeToolTracePayload
         ));
         register(HotSettingDescriptor.durationSeconds(
                 "cm-agent.client-projects.query-ttl", "clients", "设备项目只读查询任务超时",

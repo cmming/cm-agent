@@ -211,7 +211,8 @@ public class ClientProjectConfiguration {
                 ClientProjectRuntimeIdentity identity, ClientProjectProperties properties) {
             return new ClientProjectRunService(runs, projects, bindings, agents, conversations,
                     grants, catalog, permissions, audit, transaction, Clock.systemUTC(),
-                    snapshots, ownership, identity, properties.getOwnershipLease());
+                    snapshots, ownership, identity, properties.getOwnershipLease(),
+                    properties::isExposeToolTracePayload);
         }
     }
 }

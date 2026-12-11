@@ -26,21 +26,30 @@ final class LocalProjectRunService {
     /** 可信固定期限，不随轮询或恢复续期。 */ private final Clock clock;
     private final Duration ttl;
     /** 生产固定首次文件版本；旧手工合同测试不装配时只验证工具快照。 */ private final LocalProjectReadSnapshots reads;
+    /** 按运行配置决定是否在运行轨迹中透出受保护工具返回值，使用 supplier 支持热生效切换。 */
+    private final java.util.function.BooleanSupplier exposeToolTracePayload;
 
     LocalProjectRunService(RunRepository runs, LocalProjectBindingRepository bindings, LocalProjectRepository projects,
             LocalProjectResourceAccess resources, LocalProjectAccessService access, LocalProjectOperationRepository operations,
             LocalProjectToolCatalog catalog, ModelCredentialCipher cipher, ObjectMapper json, RuntimeCheckpointRepository checkpoints,
             Clock clock, Duration ttl) {
-        this(runs,bindings,projects,resources,access,operations,catalog,cipher,json,checkpoints,clock,ttl,null);
+        this(runs,bindings,projects,resources,access,operations,catalog,cipher,json,checkpoints,clock,ttl,null,() -> false);
     }
     LocalProjectRunService(RunRepository runs, LocalProjectBindingRepository bindings, LocalProjectRepository projects,
             LocalProjectResourceAccess resources, LocalProjectAccessService access, LocalProjectOperationRepository operations,
             LocalProjectToolCatalog catalog, ModelCredentialCipher cipher, ObjectMapper json, RuntimeCheckpointRepository checkpoints,
             Clock clock, Duration ttl,LocalProjectReadSnapshots reads) {
+        this(runs,bindings,projects,resources,access,operations,catalog,cipher,json,checkpoints,clock,ttl,reads,() -> false);
+    }
+    LocalProjectRunService(RunRepository runs, LocalProjectBindingRepository bindings, LocalProjectRepository projects,
+            LocalProjectResourceAccess resources, LocalProjectAccessService access, LocalProjectOperationRepository operations,
+            LocalProjectToolCatalog catalog, ModelCredentialCipher cipher, ObjectMapper json, RuntimeCheckpointRepository checkpoints,
+            Clock clock, Duration ttl,LocalProjectReadSnapshots reads, java.util.function.BooleanSupplier exposeToolTracePayload) {
         this.runs = runs; this.bindings = bindings; this.projects = projects; this.resources = resources; this.access = access;
         this.operations = operations; this.catalog = catalog; this.cipher = cipher; this.json = json; this.checkpoints = checkpoints;
         this.clock = clock; this.ttl = ttl;
         this.reads=reads;
+        this.exposeToolTracePayload = exposeToolTracePayload == null ? () -> false : exposeToolTracePayload;
     }
 
     /** 旧入口在事务外核对本机根，继续使用会话原 Agent 和目录。 */
@@ -154,7 +163,8 @@ final class LocalProjectRunService {
                     throw new IllegalStateException("项目运行授权方式不一致");
                 if(reads!=null)reads.verify(principal,binding);
             }
-            return new ProjectRuntimeContext(binding, snapshot.toolIds(), snapshot.authorizationMode());
+            return new ProjectRuntimeContext(binding, snapshot.toolIds(), snapshot.authorizationMode(),
+                    exposeToolTracePayload.getAsBoolean());
         } catch (LocalProjectAccessException failure) { throw failure; }
         catch (Exception failure) { throw access.infrastructure(principal, run.id(), "PROJECT_RUN_PREPARE", failure); }
     }

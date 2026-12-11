@@ -221,6 +221,24 @@ class LocalProjectToolsTest {
         assertInstanceOf(LocalProjectAccessException.class,failure.getCause());assertTrue(failure.getMessage().contains("fatal-error"));assertFalse(failure.toString().contains("fixture"));
     }
 
+    @Test void 开启轨迹载荷开关时允许透出本地项目工具返回JSON而默认关闭时保持固定占位() {
+        var definition = definition(LocalProjectToolCatalog.Kind.READ);
+        when(reads.read(eq(owner), any(), eq("a.txt"), eq(0), eq(65536), isNull()))
+                .thenReturn(new LocalProjectService.Text("a.txt", "0".repeat(64), 4, 0, 4, false, false, "私有正文"));
+        var transaction = mock(TransactionTemplate.class);
+        var exposedTools = new LocalProjectTools(runs, operations, approvals, catalog, runtime, access, projects,
+                changes, commands, mock(LocalProjectStateLock.class), json, new SensitiveDataRedactor(), transaction,
+                Clock.fixed(now, ZoneOffset.UTC), mock(ObjectProvider.class), reads, () -> true);
+
+        var result = exposedTools.invoke(request(definition, "{\"path\":\"a.txt\"}"), definition);
+
+        assertTrue(result.success());
+        assertTrue(result.protectedPayload());
+        assertTrue(result.displayOutput().contains("私有正文"));
+        assertTrue(result.displayOutput().contains("a.txt"));
+        assertFalse(result.toString().contains("私有正文"));
+    }
+
     private String input(){return "{\"operationId\":\""+operationId+"\",\"version\":1,\"digest\":\""+proposed.digest()+"\"}";}
     private String hashInput()throws Exception{return LocalProjectRootCipher.digest(json.copy().configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS,true).writeValueAsString(json.readValue(input(),Map.class)));}
     private ToolDefinition definition(LocalProjectToolCatalog.Kind kind){return new ToolDefinition(LocalProjectToolCatalog.id(tenant,kind),tenant,kind.toolName(),"固定工具",ToolType.LOCAL,"{}",kind==LocalProjectToolCatalog.Kind.APPLY_CHANGE?ToolRiskLevel.HIGH:ToolRiskLevel.LOW,true,null,"system","system");}

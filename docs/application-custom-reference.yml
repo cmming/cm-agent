@@ -728,6 +728,13 @@ cm-agent:
     # 允许范围：1m ～ 5m（源码校验 1s～5m，V3 热改按分钟配置 1m～5m）；默认值：2m
     selection-ttl: 2m
 
+    # [热生效] 是否在工具调用轨迹（SSE 与运行记录）展示本地项目工具的入参与返回 JSON。
+    # 含义：默认开启（直接展示入参与返回 JSON，仍经基础密钥/Bearer/URL 脱敏与 12,000 字符截断）；
+    #       可随时通过配置、环境变量或 V3「系统配置」在线关闭（关闭后折叠为受保护占位提示）或重新开启。
+    # 环境变量：CM_AGENT_LOCAL_PROJECTS_EXPOSE_TOOL_TRACE_PAYLOAD（local Profile）
+    # 默认值：true
+    expose-tool-trace-payload: true
+
     # [安全红线] 非生产本机 Bootstrap 管理员显式追加的项目权限白名单。
     # 含义：默认为空，不自动扩大既有角色授权；仅允许以下四项且不可重复：
     #       `project:read`、`project:write`、`project:execute`、`project:manage`。
@@ -776,6 +783,11 @@ cm-agent:
     # [热生效] 用户在目标配对设备上确认项目根目录的最长时限。
     # 允许范围：1m ～ 5m；默认值：2m
     selection-ttl: 2m
+
+    # [热生效] 是否在工具调用轨迹（SSE 与运行记录）展示设备项目工具的入参与返回 JSON。
+    # 含义：默认开启（仍经基础密钥/Bearer/URL 脱敏与 12,000 字符截断），支持随时在线或通过配置关闭/开启。
+    # 默认值：true
+    expose-tool-trace-payload: true
 
     # [热生效] 设备项目只读文件/目录/搜索任务的最长完成时限。
     # 允许范围：5s ～ 2m（120s）；默认值：30s

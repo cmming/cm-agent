@@ -385,7 +385,50 @@ class PlatformSettingsServiceTest {
         );
         service.ensureInitialized();
         return new Fixture(environment, store, repository, service, persistenceProperties, modelCredentialProperties,
-                agentScopeProperties, httpToolProperties, mcpProperties, skillProperties, workspaceProperties);
+                agentScopeProperties, httpToolProperties, mcpProperties, skillProperties, workspaceProperties,
+                localProjectProperties, clientProjectProperties);
+    }
+
+    @Test
+    void 任意Profile下默认开启项目工具轨迹载荷并可随时热切换关闭与开启() {
+        for (String profile : List.of("local", "production")) {
+            Fixture f = createFixture(profile, false);
+            PlatformSettingsView initial = f.service.getView(true);
+            for (String key : List.of(
+                    "cm-agent.local-projects.expose-tool-trace-payload",
+                    "cm-agent.client-projects.expose-tool-trace-payload")) {
+                SettingItemView item = initial.items().stream()
+                        .filter(entry -> entry.key().equals(key))
+                        .findFirst().orElseThrow();
+                assertThat(item.lockedByProfile()).isFalse();
+                assertThat(item.editable()).isTrue();
+                assertThat(item.effectiveValue()).isEqualTo(Boolean.TRUE);
+            }
+            assertThat(f.localProjectProperties.isExposeToolTracePayload()).isTrue();
+            assertThat(f.clientProjectProperties.isExposeToolTracePayload()).isTrue();
+
+            PlatformSettingsView disabled = f.service.updateSettings(WRITER, new UpdateCommand(
+                    0L, "关闭项目工具轨迹透出",
+                    Map.of(
+                            "cm-agent.local-projects.expose-tool-trace-payload", false,
+                            "cm-agent.client-projects.expose-tool-trace-payload", false
+                    ),
+                    Set.of()));
+            assertThat(disabled.overriddenCount()).isEqualTo(2);
+            assertThat(f.localProjectProperties.isExposeToolTracePayload()).isFalse();
+            assertThat(f.clientProjectProperties.isExposeToolTracePayload()).isFalse();
+
+            PlatformSettingsView reEnabled = f.service.updateSettings(WRITER, new UpdateCommand(
+                    1L, "重新开启项目工具轨迹透出",
+                    Map.of(
+                            "cm-agent.local-projects.expose-tool-trace-payload", true,
+                            "cm-agent.client-projects.expose-tool-trace-payload", true
+                    ),
+                    Set.of()));
+            assertThat(reEnabled.overriddenCount()).isZero();
+            assertThat(f.localProjectProperties.isExposeToolTracePayload()).isTrue();
+            assertThat(f.clientProjectProperties.isExposeToolTracePayload()).isTrue();
+        }
     }
 
     private static <T> ObjectProvider<T> providerOf(T value) {
@@ -428,7 +471,9 @@ class PlatformSettingsServiceTest {
             HttpToolProperties httpToolProperties,
             McpServerProperties mcpProperties,
             SkillProperties skillProperties,
-            WorkspaceContextProperties workspaceProperties
+            WorkspaceContextProperties workspaceProperties,
+            LocalProjectProperties localProjectProperties,
+            ClientProjectProperties clientProjectProperties
     ) {
     }
 }

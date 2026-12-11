@@ -32,15 +32,26 @@ public final class LocalProjectTools {
     /** 批准推进和审计共享短事务，真实文件/命令副作用在事务外。 */ private final TransactionTemplate transaction;
     /** 可信期限依据。 */ private final Clock clock;
     /** 延迟读取当前Run控制句柄，避免Runtime装配循环。 */ private final ObjectProvider<RunExecutionService> executions;
+    /** 按运行配置决定是否透出工具返回值 JSON 到运行轨迹，支持 V3 热生效切换。 */
+    private final java.util.function.BooleanSupplier exposeToolTracePayload;
 
     LocalProjectTools(RunRepository runs, LocalProjectOperationRepository operations, ToolApprovalRepository approvals,
             LocalProjectToolCatalog catalog, LocalProjectRunService runtime, LocalProjectAccessService access, LocalProjectService projects,
             LocalProjectChangeService changes, LocalProjectCommandService commands, LocalProjectStateLock state, ObjectMapper json,
             SensitiveDataRedactor redactor, TransactionTemplate transaction, Clock clock, ObjectProvider<RunExecutionService> executions,LocalProjectReadSnapshots reads) {
+        this(runs,operations,approvals,catalog,runtime,access,projects,changes,commands,state,json,redactor,transaction,clock,executions,reads,() -> false);
+    }
+
+    LocalProjectTools(RunRepository runs, LocalProjectOperationRepository operations, ToolApprovalRepository approvals,
+            LocalProjectToolCatalog catalog, LocalProjectRunService runtime, LocalProjectAccessService access, LocalProjectService projects,
+            LocalProjectChangeService changes, LocalProjectCommandService commands, LocalProjectStateLock state, ObjectMapper json,
+            SensitiveDataRedactor redactor, TransactionTemplate transaction, Clock clock, ObjectProvider<RunExecutionService> executions,LocalProjectReadSnapshots reads,
+            java.util.function.BooleanSupplier exposeToolTracePayload) {
         this.runs=runs;this.operations=operations;this.approvals=approvals;this.catalog=catalog;this.runtime=runtime;this.access=access;
         this.projects=projects;this.changes=changes;this.commands=commands;this.state=state;this.json=json;this.redactor=redactor;
         this.transaction=transaction;this.clock=clock;this.executions=executions;
         this.reads=reads;
+        this.exposeToolTracePayload = exposeToolTracePayload == null ? () -> false : exposeToolTracePayload;
     }
 
     boolean handles(ToolInvocationRequest request) { return LocalProjectToolCatalog.managed(request.tenantId(),request.toolId()); }
@@ -105,8 +116,12 @@ public final class LocalProjectTools {
                     yield commands.cancel(request.principal(),scope.binding(),id(input,"operationId"));
                 }
             };
-            // 模型得到显式结果，普通ToolCall/消息轨迹只记录固定摘要，绝不从正文自动截取。
-            return ToolInvocationResult.succeededProtected(json.writeValueAsString(result),"本地项目工具已完成，请在项目面板查看操作状态");
+            // 模型始终得到显式结果；开启 exposeToolTracePayload 时将返回 JSON 透出至运行轨迹（仍经 RunExecutionService 基础脱敏与限长），关闭时保留固定占位提示。
+            String payload = json.writeValueAsString(result);
+            String displayOutput = exposeToolTracePayload.getAsBoolean()
+                    ? payload
+                    : "本地项目工具已完成，请在项目面板查看操作状态";
+            return ToolInvocationResult.succeededProtected(payload, displayOutput);
         } catch(LocalProjectAccessException failure) {
             if(failure.status()>=500)throw new ToolInvocationInfrastructureException("本地项目基础设施不可用，错误编号："+failure.errorId(),failure);
             return ToolInvocationResult.failedProtected(failure.getMessage()+"（"+failure.errorCode()+"，错误编号："+failure.errorId()+"）");

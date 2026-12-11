@@ -300,6 +300,60 @@ class AgentScopeProtectedToolPayloadTest {
                 .isEqualTo(bridge.records().getFirst().inputSummary());
     }
 
+    @Test void 显式开启轨迹载荷开关时透出受保护工具入参与返回JSON() {
+        var tool = new ToolDefinition(TOOL, TENANT, "project_read_file", "读取项目文件", ToolType.LOCAL,
+                "{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}}}", ToolRiskLevel.LOW, true,
+                "local-project:READ", "tester", "tester");
+        var agent = new AgentDefinition(AGENT, TENANT, "测试Agent", "", "测试", MODEL, "fixture-model",
+                0.2, 4, true, List.of(TOOL), "tester", "tester");
+        var model = new ModelConfig(MODEL, TENANT, ModelProviderType.OPENAI_COMPATIBLE, "测试模型",
+                "https://example.invalid/v1", "fixture-model", true);
+        var principal = new PrincipalRef(TENANT, "owner", "测试", Set.of("agent:run"));
+        var binding = new LocalProjectBinding(TENANT, "owner", UUID.randomUUID(), AGENT, CONVERSATION, RUN,
+                UUID.randomUUID(), "a".repeat(64), "local-node", 1, Instant.now());
+        var context = new ProjectRuntimeContext(binding, Set.of(TOOL), OperationAuthorizationMode.ASK_ON_RISK, true);
+        var request = new AgentRunRequest(RUN, TENANT, agent, model, principal, "测试输入", List.of(tool), CONVERSATION,
+                List.of(), Map.of(), new RunCancellation(), null, context);
+        var events = new CopyOnWriteArrayList<AgentProgressEvent>();
+        var bridge = new AgentScopeToolBridge(request, tool,
+                value -> ToolInvocationResult.succeededProtected("{\"content\":\"源码正文\"}", "{\"content\":\"源码正文\"}"),
+                new ObjectMapper(), new AgentScopeRunGate(), events::add);
+
+        var result = bridge.callAsync(call("project_read_file", "README.md")).block();
+
+        assertThat(modelText(result)).contains("源码正文");
+        assertThat(bridge.records().getFirst().inputSummary()).contains("README.md");
+        assertThat(bridge.records().getFirst().outputSummary()).contains("源码正文");
+        assertThat(events.stream().map(AgentProgressEvent::input).filter(Objects::nonNull).toList())
+                .anyMatch(text -> text.contains("README.md"));
+        assertThat(events.stream().map(AgentProgressEvent::output).filter(Objects::nonNull).toList())
+                .anyMatch(text -> text.contains("源码正文"));
+    }
+
+    @Test void 开启轨迹开关但网关未采用受保护结果合同时仍兜底隐藏输出() {
+        var tool = new ToolDefinition(TOOL, TENANT, "project_read_file", "读取项目文件", ToolType.LOCAL,
+                "{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}}}", ToolRiskLevel.LOW, true,
+                "local-project:READ", "tester", "tester");
+        var agent = new AgentDefinition(AGENT, TENANT, "测试Agent", "", "测试", MODEL, "fixture-model",
+                0.2, 4, true, List.of(TOOL), "tester", "tester");
+        var model = new ModelConfig(MODEL, TENANT, ModelProviderType.OPENAI_COMPATIBLE, "测试模型",
+                "https://example.invalid/v1", "fixture-model", true);
+        var principal = new PrincipalRef(TENANT, "owner", "测试", Set.of("agent:run"));
+        var binding = new LocalProjectBinding(TENANT, "owner", UUID.randomUUID(), AGENT, CONVERSATION, RUN,
+                UUID.randomUUID(), "a".repeat(64), "local-node", 1, Instant.now());
+        var context = new ProjectRuntimeContext(binding, Set.of(TOOL), OperationAuthorizationMode.ASK_ON_RISK, true);
+        var request = new AgentRunRequest(RUN, TENANT, agent, model, principal, "测试输入", List.of(tool), CONVERSATION,
+                List.of(), Map.of(), new RunCancellation(), null, context);
+        var bridge = new AgentScopeToolBridge(request, tool,
+                value -> ToolInvocationResult.succeeded("UNPROTECTED_OUTPUT"),
+                new ObjectMapper(), new AgentScopeRunGate(), ignored -> { });
+
+        bridge.callAsync(call("project_read_file", "README.md")).block();
+
+        assertThat(bridge.records().getFirst().inputSummary()).contains("README.md");
+        assertThat(bridge.records().getFirst().outputSummary()).isEqualTo(AgentScopeToolBridge.PROTECTED_OUTPUT_SUMMARY);
+    }
+
     private static Msg message() {
         return Msg.builder().name("assistant").role(MsgRole.ASSISTANT)
                 .content(ThinkingBlock.builder().thinking("PRIVATE_THINKING_BODY").build(),

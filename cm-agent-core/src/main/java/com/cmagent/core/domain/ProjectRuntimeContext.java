@@ -14,25 +14,45 @@ import java.util.UUID;
  * @param clientBinding 已配对设备项目来源；Server 本机项目为空
  * @param protectedToolIds 服务端本次允许的项目工具精确标识，决定输入输出摘要保护
  * @param authorizationMode 本轮项目文件与命令使用的授权方式
+ * @param exposeToolTracePayload 是否在运行轨迹中透出受保护项目工具的入参与返回 JSON；可由运行配置或热设置随时开启或关闭
  */
 public record ProjectRuntimeContext(LocalProjectBinding binding, ClientProjectBinding clientBinding,
                                     Set<UUID> protectedToolIds,
-                                    OperationAuthorizationMode authorizationMode) {
-    /** 兼容旧调用；未显式提交模式时保持原有的高风险逐次确认行为。 */
+                                    OperationAuthorizationMode authorizationMode,
+                                    boolean exposeToolTracePayload) {
+    /** 兼容旧调用；未显式提交模式时保持原有的高风险逐次确认行为，且默认不透出项目工具轨迹载荷。 */
     public ProjectRuntimeContext(LocalProjectBinding binding, Set<UUID> protectedToolIds) {
-        this(binding, null, protectedToolIds, OperationAuthorizationMode.ASK_ON_RISK);
+        this(binding, null, protectedToolIds, OperationAuthorizationMode.ASK_ON_RISK, false);
     }
 
-    /** 保留 Server 本机项目显式授权方式构造。 */
+    /** 保留 Server 本机项目显式授权方式构造，默认不透出项目工具轨迹载荷。 */
     public ProjectRuntimeContext(LocalProjectBinding binding, Set<UUID> protectedToolIds,
             OperationAuthorizationMode authorizationMode) {
-        this(binding, null, protectedToolIds, authorizationMode);
+        this(binding, null, protectedToolIds, authorizationMode, false);
     }
 
-    /** 创建已配对设备项目上下文。 */
+    /** 创建显式控制轨迹载荷透出的 Server 本机项目上下文。 */
+    public ProjectRuntimeContext(LocalProjectBinding binding, Set<UUID> protectedToolIds,
+            OperationAuthorizationMode authorizationMode, boolean exposeToolTracePayload) {
+        this(binding, null, protectedToolIds, authorizationMode, exposeToolTracePayload);
+    }
+
+    /** 创建已配对设备项目上下文，默认不透出项目工具轨迹载荷。 */
     public ProjectRuntimeContext(ClientProjectBinding clientBinding, Set<UUID> protectedToolIds,
             OperationAuthorizationMode authorizationMode) {
-        this(null, clientBinding, protectedToolIds, authorizationMode);
+        this(null, clientBinding, protectedToolIds, authorizationMode, false);
+    }
+
+    /** 创建显式控制轨迹载荷透出的已配对设备项目上下文。 */
+    public ProjectRuntimeContext(ClientProjectBinding clientBinding, Set<UUID> protectedToolIds,
+            OperationAuthorizationMode authorizationMode, boolean exposeToolTracePayload) {
+        this(null, clientBinding, protectedToolIds, authorizationMode, exposeToolTracePayload);
+    }
+
+    /** 保留四参数全量构造兼容性，默认不透出项目工具轨迹载荷。 */
+    public ProjectRuntimeContext(LocalProjectBinding binding, ClientProjectBinding clientBinding,
+            Set<UUID> protectedToolIds, OperationAuthorizationMode authorizationMode) {
+        this(binding, clientBinding, protectedToolIds, authorizationMode, false);
     }
 
     public ProjectRuntimeContext {

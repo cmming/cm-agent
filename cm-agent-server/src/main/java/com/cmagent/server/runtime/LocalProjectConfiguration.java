@@ -124,9 +124,9 @@ public class LocalProjectConfiguration {
         @Bean LocalProjectRunService localProjectRunService(RunRepository runs, LocalProjectBindingRepository bindings, JdbcLocalProjectRepository projects,
                 LocalProjectResourceAccess resources, LocalProjectAccessService access, LocalProjectOperationRepository operations,
                 LocalProjectToolCatalog catalog, ModelCredentialCipher cipher, ObjectMapper json, RuntimeCheckpointRepository checkpoints,
-                AgentScopeRuntimeProperties runtime,LocalProjectReadSnapshots reads) {
+                AgentScopeRuntimeProperties runtime, LocalProjectReadSnapshots reads, LocalProjectProperties properties) {
             return new LocalProjectRunService(runs, bindings, projects, resources, access, operations, catalog, cipher, json,
-                    checkpoints, Clock.systemUTC(), runtime.getApprovalTtl(),reads);
+                    checkpoints, Clock.systemUTC(), runtime.getApprovalTtl(), reads, properties::isExposeToolTracePayload);
         }
         /** @return 本轮首次读取的有界加密全文，恢复不重新加载外部新正文 */
         @Bean LocalProjectReadSnapshots localProjectReadSnapshots(LocalProjectFiles files,ModelCredentialCipher cipher,ObjectMapper json,RuntimeCheckpointRepository checkpoints,
@@ -152,8 +152,10 @@ public class LocalProjectConfiguration {
         @Bean LocalProjectTools localProjectTools(RunRepository runs,LocalProjectOperationRepository operations,ToolApprovalRepository approvals,
                 LocalProjectToolCatalog catalog,LocalProjectRunService runtime,LocalProjectAccessService access,LocalProjectService projects,
                 LocalProjectChangeService changes,LocalProjectCommandService commands,LocalProjectStateLock state,ObjectMapper json,
-                SensitiveDataRedactor redactor,TransactionTemplate transaction,org.springframework.beans.factory.ObjectProvider<RunExecutionService> executions,LocalProjectReadSnapshots reads) {
-            return new LocalProjectTools(runs,operations,approvals,catalog,runtime,access,projects,changes,commands,state,json,redactor,transaction,Clock.systemUTC(),executions,reads);
+                SensitiveDataRedactor redactor,TransactionTemplate transaction,org.springframework.beans.factory.ObjectProvider<RunExecutionService> executions,LocalProjectReadSnapshots reads,
+                LocalProjectProperties properties) {
+            return new LocalProjectTools(runs,operations,approvals,catalog,runtime,access,projects,changes,commands,state,json,redactor,transaction,Clock.systemUTC(),executions,reads,
+                    properties::isExposeToolTracePayload);
         }
         /** @return 无正文解密和本机副作用能力的操作历史与人工未知意图终结入口 */
         @Bean LocalProjectOperationMaintenance localProjectOperationMaintenance(LocalProjectOperationRepository operations,LocalProjectBindingRepository bindings,

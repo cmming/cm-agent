@@ -4,6 +4,7 @@
 
 ## 2026-12-11（未发布）：GitHub Actions 双端客户端产物构建与自动 Release
 
+- **新增项目工具调用轨迹载荷显式开关**：新增可热生效配置 `cm-agent.local-projects.expose-tool-trace-payload` 与 `cm-agent.client-projects.expose-tool-trace-payload`（均默认 **`true`**，即默认不隐藏项目工具入参与返回 JSON；`local` Profile 支持环境变量 `CM_AGENT_LOCAL_PROJECTS_EXPOSE_TOOL_TRACE_PAYLOAD`；V3「系统配置 → 本机客户端与项目」在任意 Profile 下均支持随时在线热切换关闭或开启）。展示时仍经 `SensitiveDataRedactor` 基础脱敏与 12,000 字符截断，HIGH 审批摘要维持原有定位字段边界。实施与验证详情见[实施账本](superpowers/progress/2026-12-11-project-tool-trace-payload-switch-ledger.md)。
 - **新增双端客户端构建与发布工作流**：新增 [`.github/workflows/client-release.yml`](../.github/workflows/client-release.yml)，支持 **手动触发（`workflow_dispatch`）** 与 **推送 `v*` 标签自动发布 GitHub Release**，同时产出 `cm-agent-local-client-<version>-all.jar`（经单元测试与主类 `MANIFEST.MF` 校验）及 `cm-agent-desktop-<version>-win-x64-standalone.zip`（默认内嵌经 SHA-256 校验的 EDB PostgreSQL `16.16-3` Windows x64 运行时，也支持手动开关改为外置数据库包 `*-external-db.zip`），并在 Release 汇总发布 `SHA256SUMS.txt`。完整实施与验证限制见[实施账本](superpowers/progress/2026-12-11-github-client-artifacts-workflow-ledger.md)。
 
 ## 2026-12-10（未发布）：服务端配置与 Profile 分层收敛、DataSize 单位支持

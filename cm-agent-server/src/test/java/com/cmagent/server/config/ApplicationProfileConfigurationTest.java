@@ -683,6 +683,7 @@ class ApplicationProfileConfigurationTest {
         assertThat(environment.getProperty("cm-agent.local-examples.enabled", Boolean.class)).isTrue();
         assertThat(environment.getProperty("cm-agent.persistence.mode")).isEqualTo("jdbc");
         assertThat(environment.getProperty("cm-agent.local-projects.enabled", Boolean.class)).isFalse();
+        assertThat(environment.getProperty("cm-agent.local-projects.expose-tool-trace-payload", Boolean.class)).isTrue();
         assertThat(environment.getProperty("cm-agent.workspace-context.enabled", Boolean.class)).isFalse();
     }
 
@@ -703,6 +704,34 @@ class ApplicationProfileConfigurationTest {
         assertThat(environment.getProperty("cm-agent.fake-runtime-enabled", Boolean.class)).isTrue();
         assertThat(environment.getProperty("cm-agent.http-tools.enabled", Boolean.class)).isFalse();
         assertThat(environment.getProperty("cm-agent.http-tools.allow-http", Boolean.class)).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"production", "prod", "supabase"})
+    /** 验证严格生产 Profile 允许项目工具调用轨迹载荷开关按需开启或关闭（不限制）。 */
+    void strictProfileAllowsExposeToolTracePayloadToggle(String profile) {
+        productionGuardContextRunner
+                .withPropertyValues(externalConfigProperties("spring.profiles.active=" + profile))
+                .withPropertyValues("cm-agent.local-projects.expose-tool-trace-payload=true")
+                .withPropertyValues("cm-agent.client-projects.expose-tool-trace-payload=true")
+                .run(context -> assertThat(context).hasNotFailed());
+
+        productionGuardContextRunner
+                .withPropertyValues(externalConfigProperties("spring.profiles.active=" + profile))
+                .withPropertyValues("cm-agent.local-projects.expose-tool-trace-payload=false")
+                .withPropertyValues("cm-agent.client-projects.expose-tool-trace-payload=false")
+                .run(context -> assertThat(context).hasNotFailed());
+    }
+
+    @Test
+    /** 验证 local Profile 默认开启并支持通过环境变量随时关闭本地项目工具调用轨迹载荷透出。 */
+    void localProfileSupportsExposeToolTracePayloadViaEnv() {
+        contextRunner
+                .withPropertyValues(
+                        "spring.profiles.active=local",
+                        "CM_AGENT_LOCAL_PROJECTS_EXPOSE_TOOL_TRACE_PAYLOAD=false")
+                .run(context -> assertThat(context.getEnvironment()
+                        .getProperty("cm-agent.local-projects.expose-tool-trace-payload", Boolean.class)).isFalse());
     }
 
     @Configuration(proxyBeanMethods = false)

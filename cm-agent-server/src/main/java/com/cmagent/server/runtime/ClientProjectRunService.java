@@ -39,6 +39,8 @@ public final class ClientProjectRunService {
     private final ClientProjectRunOwnershipRepository ownership;
     private final ClientProjectRuntimeIdentity runtimeIdentity;
     private final Duration ownershipLease;
+    /** 按运行配置决定是否在运行轨迹中透出受保护工具载荷，使用 supplier 支持 V3 热生效切换。 */
+    private final java.util.function.BooleanSupplier exposeToolTracePayload;
     /** HTTP 派生入口同样要求精确来源和专用行动头；内部异步调用仍只使用持久来源与可信主体。 */
     private ClientProjectRequestBoundary boundary;
 
@@ -54,7 +56,7 @@ public final class ClientProjectRunService {
             AuditAppender audit, TransactionTemplate transaction, Clock clock,
             ClientProjectReadSnapshots snapshots) {
         this(runs, projects, bindings, agents, conversations, grants, catalog, permissions,
-                audit, transaction, clock, snapshots, null, null, null);
+                audit, transaction, clock, snapshots, null, null, null, () -> false);
     }
 
     /**
@@ -71,6 +73,21 @@ public final class ClientProjectRunService {
             AuditAppender audit, TransactionTemplate transaction, Clock clock,
             ClientProjectReadSnapshots snapshots, ClientProjectRunOwnershipRepository ownership,
             ClientProjectRuntimeIdentity runtimeIdentity, Duration ownershipLease) {
+        this(runs, projects, bindings, agents, conversations, grants, catalog, permissions,
+                audit, transaction, clock, snapshots, ownership, runtimeIdentity, ownershipLease, () -> false);
+    }
+
+    /**
+     * 生产构造器固定当前实例、租期及轨迹载荷透出策略，使协议 5 Run 来源与首代归属不可分离。
+     */
+    ClientProjectRunService(RunRepository runs, ClientProjectRepository projects,
+            ClientProjectBindingRepository bindings, AgentDefinitionRepository agents,
+            ConversationRepository conversations, ToolGrantRepository grants,
+            ClientProjectToolCatalog catalog, PermissionEvaluator permissions,
+            AuditAppender audit, TransactionTemplate transaction, Clock clock,
+            ClientProjectReadSnapshots snapshots, ClientProjectRunOwnershipRepository ownership,
+            ClientProjectRuntimeIdentity runtimeIdentity, Duration ownershipLease,
+            java.util.function.BooleanSupplier exposeToolTracePayload) {
         this.runs = runs;
         this.projects = projects;
         this.bindings = bindings;
@@ -86,6 +103,7 @@ public final class ClientProjectRunService {
         this.ownership = ownership;
         this.runtimeIdentity = runtimeIdentity;
         this.ownershipLease = ownershipLease;
+        this.exposeToolTracePayload = exposeToolTracePayload == null ? () -> false : exposeToolTracePayload;
     }
 
     /** 在短事务外验证会话来源；返回带当前 Run 的固定绑定。 */
@@ -264,7 +282,8 @@ public final class ClientProjectRunService {
         snapshots.initialize(principal, binding);
         return new ProjectRuntimeContext(binding,
                 allowed.stream().map(ToolDefinition::id).collect(java.util.stream.Collectors.toSet()),
-                OperationAuthorizationMode.ASK_ON_EFFECT);
+                OperationAuthorizationMode.ASK_ON_EFFECT,
+                exposeToolTracePayload.getAsBoolean());
     }
 
     /** @return 当前Run是否仍持有精确设备项目只读工具 */

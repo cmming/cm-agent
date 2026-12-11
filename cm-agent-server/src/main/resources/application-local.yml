@@ -57,6 +57,7 @@ cm-agent:
     state-directory: ${CM_AGENT_LOCAL_PROJECTS_STATE_DIRECTORY:}
     allow-non-loopback: ${CM_AGENT_LOCAL_PROJECTS_ALLOW_NON_LOOPBACK:false}
     allowed-origins: ${CM_AGENT_LOCAL_PROJECTS_ALLOWED_ORIGINS:http://127.0.0.1:8080,http://localhost:8080}
+    expose-tool-trace-payload: ${CM_AGENT_LOCAL_PROJECTS_EXPOSE_TOOL_TRACE_PAYLOAD:true}
     bootstrap-permissions:
       - project:read
       - project:write

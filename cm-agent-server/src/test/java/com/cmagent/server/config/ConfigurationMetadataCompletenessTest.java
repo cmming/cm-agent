@@ -90,6 +90,10 @@ class ConfigurationMetadataCompletenessTest {
                 .isEqualTo(ProfileSafetyValidator.class.getName());
         assertThat(propertiesByName.get("cm-agent.local-examples.enabled").path("defaultValue").asBoolean())
                 .isFalse();
+        assertThat(propertiesByName.get("cm-agent.local-projects.expose-tool-trace-payload").path("defaultValue").asBoolean())
+                .isTrue();
+        assertThat(propertiesByName.get("cm-agent.client-projects.expose-tool-trace-payload").path("defaultValue").asBoolean())
+                .isTrue();
 
         // 4. Skill 大小(DataSize)与 Duration 默认值均按带单位字符串提取，且内部只读方法不暴露为可配置属性。
         assertThat(propertiesByName.get("cm-agent.http-tools.max-response-bytes").path("defaultValue").asText()).isEqualTo("256KB");

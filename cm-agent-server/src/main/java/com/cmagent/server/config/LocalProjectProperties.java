@@ -24,6 +24,8 @@ public final class LocalProjectProperties {
     private volatile Duration selectionTtl = Duration.ofMinutes(2);
     /** 本机bootstrap主体显式追加的项目权限，默认空，不自动扩大已有角色或通用工具授权。 */
     private List<String> bootstrapPermissions = List.of();
+    /** 是否在工具调用轨迹（SSE 与运行记录）中展示本地项目工具的入参与返回 JSON（仍经基础脱敏与限长）；默认开启，可随时通过配置或 V3 系统配置热切换关闭或开启。 */
+    private volatile boolean exposeToolTracePayload = true;
     /** 只允许本功能四项明细，不接受通配符或任意平台权限扩展。 */
     private static final Set<String> BOOTSTRAP_PERMISSION_CODES=Set.of("project:read","project:write","project:execute","project:manage");
 
@@ -41,6 +43,8 @@ public final class LocalProjectProperties {
     public void setSelectionTtl(Duration value) { selectionTtl = value; }
     public List<String> getBootstrapPermissions() { return bootstrapPermissions; }
     public void setBootstrapPermissions(List<String> value) { bootstrapPermissions=value==null?List.of():List.copyOf(value); }
+    public boolean isExposeToolTracePayload() { return exposeToolTracePayload; }
+    public void setExposeToolTracePayload(boolean value) { exposeToolTracePayload = value; }
 
     /** 登录和启动共同复核固定白名单；不能由JWT请求、客户端身份或其他权限名扩展授权。 */
     public void validateBootstrapPermissions() {

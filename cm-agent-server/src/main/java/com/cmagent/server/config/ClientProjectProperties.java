@@ -33,6 +33,8 @@ public final class ClientProjectProperties {
     private Duration ownershipLease = Duration.ofSeconds(30);
     /** 租约心跳、过期接管和恢复确认扫描间隔。 */
     private Duration recoveryScanInterval = Duration.ofSeconds(5);
+    /** 是否在工具调用轨迹（SSE 与运行记录）中展示设备项目工具的入参与返回 JSON（仍经基础脱敏与限长）；默认开启，可随时通过配置或 V3 系统配置热切换关闭或开启。 */
+    private volatile boolean exposeToolTracePayload = true;
 
     public boolean isEnabled() { return enabled; }
     public void setEnabled(boolean enabled) { this.enabled = enabled; }
@@ -56,6 +58,8 @@ public final class ClientProjectProperties {
     public void setOwnershipLease(Duration value) { ownershipLease = value; }
     public Duration getRecoveryScanInterval() { return recoveryScanInterval; }
     public void setRecoveryScanInterval(Duration value) { recoveryScanInterval = value; }
+    public boolean isExposeToolTracePayload() { return exposeToolTracePayload; }
+    public void setExposeToolTracePayload(boolean value) { exposeToolTracePayload = value; }
 
     /**
      * 在功能启用时验证精确来源和短期期限；失败信息不包含客户端目录或凭据。
