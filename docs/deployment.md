@@ -1,6 +1,8 @@
 # 部署指南
 
-本文档说明当前版本构建、AgentScope 2.0.2 真实 Runtime、JDBC/Flyway 迁移、运行持久化和 Rocky VM 容器验证方式。能力边界最后核验于 2026-11-13；生产环境不使用本机 Docker Desktop 作为容器验证环境。
+本文档说明当前版本构建、AgentScope 2.0.2 真实 Runtime、JDBC/Flyway 迁移、运行持久化和 Rocky VM 容器验证方式。能力边界最后核验于 2026-12-11；生产环境不使用本机 Docker Desktop 作为容器验证环境。
+
+> 快速导航：[前置条件](#前置条件) · [构建](#构建) · [Rocky VM 容器验证](#rocky-vm-容器验证) · [生产配置注入](#生产配置注入) · [动态 HTTP 工具与 MCP 部署](#动态-http-工具与-mcp-部署) · [Flyway 与数据库迁移](#flyway-与数据库迁移) · [两段式运行持久化](#两段式运行持久化) · [启动与健康检查](#启动与健康检查)
 
 ## 前置条件
 
@@ -14,7 +16,7 @@
 
 ## 构建
 
-代码可以在开发机上完成静态文档检查和 Maven 构建：
+在开发机上进行常规编译校验可使用：
 
 ```powershell
 java -version
@@ -22,7 +24,14 @@ mvn -v
 mvn -q "-DskipTests" package
 ```
 
-上述命令不代表已经完成容器或数据库验证。容器验证必须在 Rocky VM 执行。
+> **生成可执行部署 JAR 的关键步骤**：`cm-agent-server/pom.xml` 未将 `repackage` 自动绑定到普通 `package` 阶段；直接对普通 `package` 产物执行 `java -jar` 会因缺少 `Main-Class` 报 `no main manifest attribute`。构建可直接运行的 Spring Boot 胖包须执行：
+>
+> ```powershell
+> mvn -B -DskipTests install
+> mvn -B -pl cm-agent-server -DskipTests -Dmaven.jar.forceCreation=true package spring-boot:repackage
+> ```
+
+上述命令不代表已经完成容器或数据库验证。容器与数据库集成验证必须在 Rocky VM 执行。如需打包 Windows x64 离线单机桌面版（Electron 独立窗口 + 内嵌 PostgreSQL 16）或试装包，请见 [Windows x64 桌面版与试装](operations.md#windows-x64-桌面版与试装)。
 
 ## Rocky VM 容器验证
 
@@ -67,7 +76,7 @@ docker compose ps redis
 
 ## 生产配置注入
 
-生产配置应通过部署平台挂载的外部 YAML 或 secret manager 生成文件加载，例如：
+生产配置应通过部署平台挂载的外部 YAML 或 secret manager 生成文件加载，全量规范键名与保守默认值参考 [全量自定义配置参考](application-custom-reference.yml)。最小核心结构示例如下：
 
 ```yaml
 cm-agent:
@@ -105,7 +114,7 @@ cm-agent:
       - api.example.test
     min-timeout: 100ms
     max-timeout: 30s
-    max-response-bytes: 262144
+    max-response-bytes: 256KB # 支持 Spring DataSize 单位（如 256KB）并兼容纯字节数 262144
     max-redirects: 3
 ```
 
@@ -127,11 +136,11 @@ java -jar cm-agent-server/target/cm-agent-server-0.1.0-SNAPSHOT.jar \
 
 生产认证使用外部身份系统或受控认证服务签发的 Bearer JWT；服务从受控外部配置取得 JWT 验证密钥，不在应用内生成生产登录凭据。`/api/auth/login` 的 bootstrap admin 入口仅允许在明确启用并配置凭据的 `local`/`test` 环境使用；`prod`、`production`、`supabase` profile 必须拒绝该能力，生产调用方必须携带外部签发的 Bearer JWT。
 
-JWT 验证密钥、数据库凭据和模型 API Key 不得写入 Git、镜像层、命令历史、日志、审计消息或 API 响应。`postgres`、`mysql` profile 只用于 Rocky VM 联调，不能作为生产凭据来源；这些 profile 的敏感值也必须由外部配置提供。
+JWT 验证密钥、数据库凭据和模型 API Key 不得写入 Git、镜像层、命令历史、日志、审计消息或 API 响应。内置 Profile 已收敛为 `local`、`test` 与 `production`（`prod`/`supabase` 经 `spring.profiles.group` 复用生产安全基线），已移除历史 `postgres`/`mysql` 独立 Profile 文件；数据库方言统一通过受控外部配置或 `CM_AGENT_JDBC_*` 决定。
 
 ## Flyway 与数据库迁移
 
-截至 2026-11-13，仓库迁移头为 V31。公共迁移位于 `cm-agent-persistence/src/main/resources/db/migration` 根部，方言迁移位于 `postgresql/` 和 `mysql/`；`CmAgentFlyway` 同时加载公共脚本与当前数据库方言，不递归加载另一数据库目录。部署前必须直接核对迁移目录和 `flyway_schema_history`，本指南不复制会快速变化的逐版本脚本正文。
+截至 2026-12-11，仓库迁移头为 **V37**（单方言共 **37 个迁移脚本**：根目录公共迁移 **8 个** + `postgresql/` 或 `mysql/` 方言迁移 **29 个**）。`CmAgentFlyway` 同时加载公共脚本与当前数据库方言，不递归加载另一数据库目录。部署前必须直接核对迁移目录和 `flyway_schema_history`，本指南不复制会快速变化的逐版本脚本正文。
 
 当前迁移按职责分为：
 
@@ -143,6 +152,10 @@ JWT 验证密钥、数据库凭据和模型 API Key 不得写入 Git、镜像层
 - V21：ReAct/Harness 全数据集执行模式门禁。
 - V22–V25：只读参考工作区、受控导入、请求关联和协议见证。
 - V26–V31：本地项目、本机客户端、设备项目任务、Run 归属和任务栅栏。
+- V32–V34：V3 项目聊天配置、多来源支持与会话按轮执行范围。
+- V35：会话软删除、Run Token 用量统计与相关索引。
+- V36：V3 平台级白名单热生效系统配置（`platform_settings_meta`、`platform_setting_overrides` 与 `settings:*` 权限）。
+- V37：全层统一放宽工作区与本机导入上限（16 文件 / 256 KB 单文件 / 512 KB 累计 / 90d）。
 
 Flyway 在 JDBC 应用启动时按版本执行。发布前应备份数据库并记录当前版本，确认 `flyway_schema_history`，避免绕过迁移工具手工改表。生产可将 DDL 迁移账号与运行账号分离，由发布流程先应用迁移，再使用运行账号启动服务。
 
@@ -162,7 +175,7 @@ V5 为 `tool_definitions` 增加 `deleted_at`、`deleted_name` 和 `(tenant_id, 
 - 管理面只读取 `deleted_at IS NULL` 的活动工具。删除时不物理移除定义，而是把原名称保存到 `deleted_name`，将活动 `name` 替换为内部唯一墓碑名并禁用工具。
 - 原名称在删除事务提交后即可由同租户的新工具复用；运维查询活动工具数量时必须显式过滤 `deleted_at IS NULL`，不能把墓碑计为可调用工具。
 - 墓碑继续保留原工具 ID 和租户复合键，作为 `tool_calls` 等历史记录的外键锚点。不得手工删除墓碑、重写历史引用，也不得通过修改 V5 迁移绕过该约束。
-- 非生产 MySQL 固定目录中的内置 LOCAL 示例可在删除后重新安装。该流程仅对目录审核过的固定租户、固定 ID、原名称和 `LOCAL` 类型执行原位恢复，并与安装审计共享事务；普通工具创建仍使用 INSERT，不能复活任意墓碑。
+- 非生产 JDBC 环境下显式开启 `cm-agent.local-examples.enabled=true` 时，固定目录中的内置 LOCAL 示例（`echo`/`add`，同时兼容 MySQL 与 PostgreSQL）可在删除后重新安装。该流程仅对目录审核过的固定租户、固定 ID、原名称和 `LOCAL` 类型执行原位恢复，并与安装审计共享事务；普通工具创建仍使用 INSERT，不能复活任意墓碑。
 
 受控恢复复用同一物理行，因此不会替换主键或破坏既有历史外键。若原名称已被其他活动工具复用，恢复会按租户名称唯一约束返回冲突，运维人员不应手工改名或删除历史记录来强制恢复。
 
@@ -185,6 +198,6 @@ GET http://<service-host>:8080/actuator/health
 
 启动失败、Flyway 失败、JWT 验证密钥缺失、模型凭据缺失、数据库连接失败和审计写入失败都应阻止流量切入。`local`/`test` 才允许显式启用 fake runtime；生产 profile 固定为 `fake-runtime-enabled=false`、`agentscope-enabled=true`。
 
-当前提供 ReAct/Harness、多轮会话、会话 SSE、显式停止本轮、在线 HIGH 工具逐调用审批和只读审批历史，不提供消息编辑/删除、会话归档、附件与多模态、自动摘要、写请求幂等重放、独立审批中心、长期预授权规则或跨实例自动接管。显式停止会等待运行时确认工具退出，但不能证明外部副作用已回滚。工具恢复时会重新授权，endpoint 元数据不会被自动执行；具有外部副作用的工具仍须由下游支持幂等键并自行保障一致性。
+当前默认控制台入口已切换至 V3（`/console/v3/`，含白名单热生效系统配置页与双栏运行记录页，保留 V2/V1 兼容入口）。服务端提供 ReAct/Harness、多轮会话（含会话软删除与 Run Token 用量统计）、会话 SSE、显式停止本轮、在线 HIGH 工具逐调用审批和只读审批历史，不提供消息编辑/删除、会话归档、附件与多模态、自动摘要、写请求幂等重放、独立审批中心、长期预授权规则或跨实例自动接管。显式停止会等待运行时确认工具退出，但不能证明外部副作用已回滚。工具恢复时会重新授权，endpoint 元数据不会被自动执行；具有外部副作用的工具仍须由下游支持幂等键并自行保障一致性。
 
 HTTP/MCP、Skill 与脚本沙箱、文件产物、参考工作区、受控导入、本机客户端和本地项目分别受功能开关及发布边界约束；部分能力处于未公开发布状态，属性初始值或提交基线不保证实际部署配置关闭。启用前应逐项核对[配置说明](configuration.md)和[运维说明](operations.md)，不能用单个 capability 接口或单元测试替代生产验收。

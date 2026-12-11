@@ -1,17 +1,35 @@
 # 发布说明
 
-## 未发布：修复非 MySQL 环境下工具治理页 `/api/tools/local-examples` 405 报错
+> 本文件按时间倒序记录尚未正式发版的变更（顶部）与历史基线版本（中部 `0.1.0-SNAPSHOT` 阶段 3 里程碑及底部早期增量归档）。各条目保留形成时范围与验证边界，不能替代实时配置核查或生产验收。
 
-- 恢复 `LocalToolExampleController` 常驻装配并通过 `ObjectProvider<MysqlLocalExampleService>` 延迟判定服务可用性，修复桌面客户端（`local` + 内嵌 PostgreSQL 16）、`test`、`memory` 及生产类 profile 打开工具治理页时因端点缺失落入 `ToolController` `PUT/DELETE /api/tools/{id}` 而返回 `405 Method Not Allowed` 的问题。
-- 认证、权限校验（`tool:read`、`tool:grant`）与拒绝审计维持前置；非 `mysql + jdbc` 或生产类 profile 继续不装配 `MysqlLocalExampleService` 与内置执行器，查询返回 `200 []`、安装返回统一脱敏 `404`。详细变更与验证记录见[实施账本](superpowers/progress/2026-12-09-local-examples-non-mysql-405-fix-ledger.md)。
+## 2026-12-10（未发布）：服务端配置与 Profile 分层收敛、DataSize 单位支持
 
-## 未发布：V3 系统配置页面（白名单热生效 + 只读诊断）
+- **Profile 与配置文件收敛（`1a7fee7`）**：服务端内置 YAML 收敛为 `application.yml`（已并入技能沙箱配置，默认通过 `${CM_AGENT_PROFILE:local}` 激活 `local`）、`application-local.yml`（自动可选加载仓库根目录 `.env`，切换 MySQL/PostgreSQL 仅改 `CM_AGENT_JDBC_*`）、`application-test.yml` 与 `application-production.yml`（`prod`/`supabase` 经 `spring.profiles.group` 映射）。彻底移除冗余的 `mysql`/`postgres`/`supabase`/`skill-sandbox` 独立 Profile 文件及历史 `cm-agent.config.*` 桥接变量；非生产内置 LOCAL 示例工具改为由 `cm-agent.local-examples.enabled` 控制并兼容 MySQL 与 PostgreSQL。
+- **Spring `DataSize` 单位统一（`9220b1d`）**：7 个配置类的大小类属性统一支持 `16KB`、`256KB`、`4MB`、`1GB`（1024 进制）写法并向下兼容纯字节数；V3 系统配置页同步优化文件大小数值与单位编辑体验。
 
-- 新增默认 V3 控制台「系统配置」页面（`/console/v3/settings.html` 及短路径 `/console/v3/settings`）与后端接口 `GET/PUT /api/system-settings`；V1/V2 不新增入口。
-- 支持 6 大配置域白名单运行策略（AgentScope 超时/重试/审批、HTTP 工具与模型目录发现出站策略、MCP 来源/主机白名单、技能容量/扩展名/沙箱预算、工作区参考资料与导入预算/配额/TTL、本机客户端与项目超时/TTL）在线热修改与一键恢复部署默认值；在途 Run 冻结原策略，变更立即作用于后续新建请求与运行。
-- 提供 8 大分组的脱敏只读诊断与独立只读 `cm-agent.agentscope.execution-mode` 排空计数卡（非终态 Run / TEST / 检查点聚合计数）；JWT 密钥、全部 AES-256 主密钥、JDBC 凭据、宿主机私有路径与命令工具链绝不在页面回显或开放编辑，严格生产 Profile 强制锁定明文 HTTP 开关。
-- 引入独立平台级权限 `settings:read` 与 `settings:write`；`local`/`test` 环境新增可选白名单属性 `cm-agent.security.bootstrap-admin-settings-permissions`（默认空列表，生产 Profile 禁止配置）。每次在线保存均要求原生 `<dialog>` 差异复核、必填变更原因、乐观锁校验（409 冲突引导刷新）与严格审计同事务协同（审计失败绝不污染配置状态）。
-- 新增 Flyway `V36` 的 PostgreSQL 16 与 MySQL 8.4 双库迁移（`platform_settings_meta`、`platform_setting_overrides` 及权限字典项），并修复 `WorkspaceImportConfiguration` 对空 `root-directory` 占位符的误匹配问题。详细变更与验证范围见[实施账本](superpowers/progress/2026-12-01-v3-system-settings-page-ledger.md)。
+## 2026-12-09（未发布）：V3 双栏运行记录工作台、本机项目工具分级授权与 Windows 离线单机桌面版
+
+- **V3 运行记录双栏排障工作台（`eb31f7f`）**：将 `/console/v3/runs.html` 精简为左侧筛选列表 + 右侧排障详情双栏布局，集中呈现错误诊断、Run Token 用量、工具调用及项目上下文操作对账。
+- **本机项目工具能力分级授权（`6ad6513`）**：新增 `GET/PUT /api/projects/tools/agents/{agentId}` 分级授权接口（`NONE`/`READ_ONLY`/`READ_WRITE`/`FULL`），V3 聊天页支持一键为所选 Agent 开启本机项目工具能力，并同步优化工具治理页布局。
+- **Windows 离线单机桌面版与 Electron 独立窗口外壳（`541bdc2`）**：新增 `cm-agent-desktop`（Electron 35 + Java 21 + 内嵌 PostgreSQL 16）与 `scripts/package-windows-desktop.ps1`；支持免外部数据库配置自动 `initdb` 并执行全部 Flyway 迁移、Windows 凭据管理器自动管理随机主密钥与初始密码、一次性回环免密登录直达 V3 控制台与优雅停机，同时保留兼容既有外部 JDBC 的试装模式。
+- **修复非 MySQL 环境下工具治理页 `/api/tools/local-examples` 405 报错（`01a22b8`）**：恢复 `LocalToolExampleController` 常驻装配并通过 `ObjectProvider<MysqlLocalExampleService>` 延迟判定服务可用性，修复桌面客户端（`local` + 内嵌 PostgreSQL 16）、`test`、`memory` 及生产类 profile 打开工具治理页时因端点缺失落入 `ToolController` `PUT/DELETE /api/tools/{id}` 而返回 `405 Method Not Allowed` 的问题。认证、权限校验（`tool:read`、`tool:grant`）与拒绝审计维持前置；非启用或生产类 profile 返回 `200 []`、安装返回统一脱敏 `404`。详细变更与验证记录见[实施账本](superpowers/progress/2026-12-09-local-examples-non-mysql-405-fix-ledger.md)。
+
+## 2026-12-02（未发布）：V37 工作区与本机导入上限统一、配置元数据补齐与全量参考文档
+
+- **配置元数据完整性与参考模板（`ef47b50`）**：修复 Spring Boot 配置元数据生成并补齐完整性测试（`ConfigurationMetadataCompletenessTest`），新增全量中文注释配置参考模板 [docs/application-custom-reference.yml](application-custom-reference.yml)。
+- **V37 全层统一放宽工作区与本机导入硬上限（`191abd5`）**：PostgreSQL 16 与 MySQL 8.4 新增 Flyway `V37`，由 `WorkspaceImportLimits` 全层统一放宽上限至 16 文件 / `256KB` 单文件 / `512KB` 累计、`read-timeout` 最高 `10s`、主体配额 `128` 批 / `16MB`、租户配额 `1024` 批 / `256MB`、`ready-ttl` 最长 `90d`。
+
+## 2026-12-01（未发布）：V3 下线独立项目管理页、文件工作台三期与 V3 系统配置页面
+
+- **下线 V3 独立项目管理页并全量能力归位（`9f8512b` / `429f275`）**：删除 `/console/v3/projects.html`（旧书签 `/console/v3/projects(.html)` 由后端白名单校验 UUID 后兼容 302 跳转至 `/console/v3/chat.html`），项目管理、脱敏正文搜索、受控操作对账与固定 `project_*` 工具目录登记分别归位至侧栏项目菜单、聊天右侧工作台、运行记录页与工具治理页；详见[实施账本](superpowers/progress/2026-12-01-v3-retire-projects-page-ledger.md)。
+- **V3 聊天文件工作台增强与本机单/多文件直选及中途补绑（`c1eee02` / `e4f4bb6` / `4ff2bea` / `7b9b5aa`）**：支持普通与项目会话只读预览参考资料、项目文件 `@path` 定位引用（不粘贴正文）、本机单文件与多文件直接选择导入，以及项目会话在未附加参考资料时开放一次中途延迟补绑并锁定；详见[第三期账本](superpowers/progress/2026-12-01-v3-chat-files-panel-phase3-ledger.md)。
+- **会话软删除与 Run Token 用量（V35，`c059c2f`）**：新增 Flyway `V35` 支持会话软删除与 Run Token 用量持久化统计。
+- **V3 系统配置页面（白名单热生效 + 只读诊断，`2d79236`）**：
+  - 新增默认 V3 控制台「系统配置」页面（`/console/v3/settings.html` 及短路径 `/console/v3/settings`）与后端接口 `GET/PUT /api/system-settings`；V1/V2 不新增入口。
+  - 支持 6 大配置域白名单运行策略（AgentScope 超时/重试/审批、HTTP 工具与模型目录发现出站策略、MCP 来源/主机白名单、技能容量/扩展名/沙箱预算、工作区参考资料与导入预算/配额/TTL、本机客户端与项目超时/TTL）在线热修改与一键恢复部署默认值；在途 Run 冻结原策略，变更立即作用于后续新建请求与运行。
+  - 提供 8 大分组的脱敏只读诊断与独立只读 `cm-agent.agentscope.execution-mode` 排空计数卡（非终态 Run / TEST / 检查点聚合计数）；JWT 密钥、全部 AES-256 主密钥、JDBC 凭据、宿主机私有路径与命令工具链绝不在页面回显或开放编辑，严格生产 Profile 强制锁定明文 HTTP 开关。
+  - 引入独立平台级权限 `settings:read` 与 `settings:write`；非生产环境新增可选白名单属性 `cm-agent.security.bootstrap-admin-settings-permissions`（生产 Profile 禁止配置）。每次在线保存均要求原生 `<dialog>` 差异复核、必填变更原因、乐观锁校验（409 冲突引导刷新）与严格审计同事务协同。
+  - 新增 Flyway `V36` 的 PostgreSQL 16 与 MySQL 8.4 双库迁移（`platform_settings_meta`、`platform_setting_overrides` 及权限字典项），并修复 `WorkspaceImportConfiguration` 对空 `root-directory` 占位符的误匹配问题。详细变更与验证范围见[实施账本](superpowers/progress/2026-12-01-v3-system-settings-page-ledger.md)。
 
 ## 未发布：会话按轮选择 Agent
 
@@ -433,6 +451,7 @@
 - 新增IMPORTED协议及不可变导入清单、DRAFT/READY/REVOKED/EXPIRED、memory/JDBC原子配额、上传/共享读取/GC租约和崩溃补偿清理。
 - 新增独立AES-256/GCM私有输入卷，复核相对路径、文本、长度和摘要；不接受本机绝对路径，正文不进入普通元数据表。V23无损扩展V22来源约束，新增两库同语义表和中文原生注释。
 - 本阶段未开放上传API、原生文件夹窗口或IMPORTED运行绑定；提前提交新来源会明确拒绝，不能回退DEFAULT。T10–T14及完整R1发布门禁仍待完成。实际命令与边界见[当前R1账本](superpowers/progress/2026-10-27-workspace-directory-selection-implementation-ledger.md)。
+
 ## 2026-10-28 本机资料导入API与所有者隔离（R1 T10，未发布）
 
 - 新增capabilities、明确确认后的manifest创建、服务端fileId原始正文上传、complete、GET及撤销；增加requestId与GET by-request核对未知创建结果，拒绝重复创建/覆盖，新增双库V24，历史V22/V23不改。
@@ -462,12 +481,13 @@
 - 补齐真实登录授权入口：新增默认空的 `cm-agent.local-projects.bootstrap-permissions`，仅允许四项项目权限明细，明确启用的 `local`/`test` bootstrap 登录才追加，不自动扩大旧角色或 Agent grant；工具登记改用既有 `tool:grant` 并保留 `project:manage` 要求。固定工具端点改为非空 `local-project:KIND` 逻辑标识，满足既有工具表约束，不提供地址执行能力，不新增迁移。
 - Rocky PostgreSQL 16/MySQL 8.4 持久化完整套件 92 项通过；Windows 夹具、服务合同、SDK 回环和前端模拟 API 验证的证据分别记录，真实 Provider、原生窗口、JDBC 与完整页面组合验收仍未完成。原 YAML 和既有 8080 服务未改，未提交、未部署。启用与运行边界见[配置](configuration.md#本地项目开发工作区)、[运维](operations.md#本地项目开发工作区运维)及[项目页账本](superpowers/progress/2026-11-03-projects-page-ledger.md)。
 
-- 本机客户端开发验证：补充设备不可用和结果回报未知提示；单轮本机确认方式不再放宽普通高风险工具审批。该功能仍默认关闭，完整跨平台与真实设备联合验收未完成。
+### 本机客户端早期开发验证补充
 
+- 本机客户端开发验证：补充设备不可用和结果回报未知提示；单轮本机确认方式不再放宽普通高风险工具审批。该功能仍默认关闭，完整跨平台与真实设备联合验收未完成。
 - 本机客户端开发验证：降低空闲轮询频率，并在领取前挑战限流时延迟重试；网络审批目标仍需实现可安全核对的展示。
 
 ## 2026-11-03 项目会话工具自动准备与真实读取验收（未发布）
 
 - `projects.html` 新建项目会话时自动安装固定项目工具目录，并为所选 Agent 补齐缺失 grant；仍需 `project:manage`、`tool:grant`、`agent:run`，已有授权不重复覆盖。
 - 项目 Run 系统提示明确列出本轮 `project_*` 工具，说明 Harness 原生文件和 Shell 禁用及相对路径、权威失败、禁止要求粘贴的边界。
-- Windows 浏览器、MySQL 8.4、真实 DashScope `qwen-plus` 已实测从 `F:\java\cm-jl` 的 `HELP.md` 读取 1224 字节并返回稳定 SHA256；Run 成功，工具调用与授权撤销审计成对。证据见项目工作包账本。
+- Windows 浏览器、MySQL 8.4、真实 DashScope `qwen-plus` 已实测从 `<本地测试项目目录>`（原路径已于 2026-12-11 脱敏）的 `HELP.md` 读取 1224 字节并返回稳定 SHA256；Run 成功，工具调用与授权撤销审计成对。证据见项目工作包账本。

@@ -1,6 +1,6 @@
 # Harness 模块设计与接入说明
 
-整合日期：2026-10-13；文档修订：R0。适用仓库：CM Agent，AgentScope Java 2.0.2。
+整合日期：2026-10-13；文档修订：R1（2026-12-11 同步配置上限、Profile 收敛与 V3 系统配置热生效衔接）。适用仓库：CM Agent，AgentScope Java 2.0.2。
 
 本文按模块职责整合原架构分析、兼容实验、入口收紧、T2–T6实施及部署接续文档。阅读当前功能、边界和接入方式以本文为入口；阶段原文保留在 `docs/superpowers`，用于追溯当时的决定、失败和验收证据。本文中的验收结果来自已记录的阶段验证，文档整合本身没有重新执行这些测试。
 
@@ -13,7 +13,7 @@ CM Agent 已完成首批受控 Harness 的代码接入及 T2–T6 验收。它�
 | 依赖版本 | Core、Harness、Provider、Studio等 `io.agentscope` 构件统一2.0.2 | 2.0.4候选与早期实验保留为历史，不是正式运行版本 |
 | 策略初始值 | 属性初始值为 `react`；部署配置可选择 `harness` | 实际以合并配置及数据集模式记录为准，不按 Agent、租户或 HTTP 请求动态切换 |
 | 功能接入 | 执行器、隔离、审批/状态/停止、Skill/沙箱/产物、只读上下文已实现并有阶段验收 | 不开放Harness全部原生能力 |
-| 本机启用 | 2026-10-13接续账本记录Windows、JDK21、`mysql`开发profile、真实Harness；数据库为Rocky MySQL | 登录和现有DeepSeek无工具Run成功；是该次运行记录，不是持续健康保证 |
+| 本机启用 | 2026-10-13 历史接续账本记录 Windows、JDK21、当时 `mysql` 开发 profile（现已收敛至 `local` + `.env`）、真实 Harness | 登录和当时 DeepSeek 无工具 Run 成功；仅为历史运行记录，不是持续健康保证 |
 | Rocky生产部署 | 装配及旧产物密文副本已准备，正式部署未完成 | 七个生产Secret、真实认证恢复和正式入口等条件仍未闭合 |
 | 后续能力 | T7上下文压缩；T8长期记忆、子Agent、计划、持续工作区 | 首批范围外，尚未实施，需独立定义权限和验收 |
 
@@ -29,7 +29,7 @@ CM Agent 已完成首批受控 Harness 的代码接入及 T2–T6 验收。它�
 | `cm-agent-spring-boot-starter` | 通用注册、安全策略及条件化默认Runtime，保留用户自定义Bean优先 | `CmAgentAutoConfiguration`；正式Harness装配由Server承担 |
 | `cm-agent-server` | 策略装配、模式核对、凭据解密、运行/审批/停止、Skill/沙箱/产物和资料治理 | `AgentScopeRuntimeConfiguration`、`RunExecutionService`、`ToolApprovalService` |
 | `cm-agent-persistence` | JDBC运行历史、加密检查点、V21全数据集模式及事务门禁 | `JdbcRuntimeExecutionModeRepository`、`CmAgentFlyway` |
-| `cm-agent-console` | 沿用中文控制台、会话与运行详情、审批/停止、Skill TEST及文件下载 | 既有HTTP/SSE；没有新增Harness专属管理页 |
+| `cm-agent-console` | 沿用中文控制台（默认 V3、兼容 V2/V1）、会话与运行详情、审批/停止、Skill TEST 及文件下载；V3 `/console/v3/settings.html` 提供 `execution-mode` 只读排空计数卡与超时/审批参数白名单热生效 | 既有 HTTP/SSE；`execution-mode` 本身仍禁止在线切换，须停机排空 |
 | `cm-agent-examples` | 保持现有嵌入/HTTP/MCP示例的依赖与边界 | 示例Redis状态不代表生产Server改用Redis |
 
 ```mermaid
@@ -130,7 +130,7 @@ Adapter按Run创建原生SkillBox，关闭自动上传及原生代码执行，�
 
 该能力由 `cm-agent.workspace-context` 控制，属性初始值为关闭；公共或外部部署配置可以覆盖。部署管理员配置tenant/Agent、私有根、相对目录和逐项文件；HTTP请求和模型不能提供宿主路径。内置ReAct/Harness共享输入合同，旧自定义Runtime未声明支持时拒绝开启。
 
-只读取UTF-8 `.md/.txt/.json/.csv`。默认4文件、单文件16KiB、累计32KiB，硬上限8文件/32KiB/64KiB；读取预算默认2秒，范围10ms–5s，是协作检查预算，不保证强制终止操作系统阻塞I/O。
+只读取 UTF-8 `.md/.txt/.json/.csv`。默认 4 文件、单文件 `16KB`、累计 `32KB`；经 Flyway V37 与 `WorkspaceImportLimits` 统一放宽后，硬上限为 **16 文件 / `256KB` 单文件 / `512KB` 累计**（支持 Spring `DataSize` 单位）；读取预算默认 `2s`，范围 **`10ms`–`10s`**，是协作检查预算，不保证强制终止操作系统阻塞 I/O。最新配置与上限规则以 [配置说明](configuration.md#显式只读工作区参考资料) 为准。
 
 根须位于应用仓库、用户主目录及其祖先之外，并具有所有者私有权限。禁止网络共享、路径逃逸、符号链接、目录联接/重解析和路径/挂载别名；Unix拒绝硬链接，Windows依赖私有ACL及可信管理员，不保证识别所有硬链接。Linux使用安全目录句柄；Windows同时复核最终路径和读取前后身份，不能称为同等原子保护。服务账号及部署管理员属于可信写入者，父目录和挂载来源同样需要治理。
 
@@ -156,7 +156,7 @@ T6实际旧包回退仅证明已排空、无检查点、全部测试实例退出
 
 ## 8. 控制台与接口合同
 
-沿用中文控制台现有信息架构及HTTP/SSE，无新增Harness专属页面、Agent模式字段或独立会话历史。聊天、运行、审批、停止、Skill TEST与下载仍经现有权限入口。
+沿用中文控制台（默认 V3、兼容 V2/V1）现有信息架构及 HTTP/SSE，不增加 Agent 级模式字段或独立会话历史。V3「系统配置」页（`/console/v3/settings.html`）已提供 `execution-mode` 只读排空计数诊断（非终态 Run / TEST / 检查点计数）及 `model-timeout`/`tool-timeout`/`model-max-attempts`/`permission-enabled` 白名单在线热生效（在途 Run 冻结原快照）；执行模式切换本身仍严禁在线修改。聊天、运行、审批、停止、Skill TEST 与下载仍经现有权限入口。
 
 审批完成后以服务端Run终态更新提示：拒绝、停止、失败、成功和再次等待审批分别显示，完整拒绝不能继续显示“运行已暂停”。迟到结果需复核原主体和会话，保留一次写入门控；页面错误使用安全中文原因及同一运行/错误编号。
 
@@ -172,10 +172,10 @@ T6真实浏览器覆盖Harness续聊、消息/审批SSE、HIGH审批恢复、停
 | AgentScope | `io.agentscope`统一2.0.2；仅Adapter声明optional，Server显式装配 |
 | MCP | Server2.0.0；MCP示例客户端0.17.0，不能统一覆盖为Server版本 |
 | `cm-agent.agentscope.enabled` | 真实Runtime启用开关 |
-| `cm-agent.agentscope.execution-mode` | `react` 或 `harness`，属性初始值为 react，未知值启动失败 |
-| `cm-agent.fake-runtime-enabled` | 本次真实运行为false；生产禁止fake |
-| `cm-agent.agentscope.permission-enabled` | 属性初始值为 false；开启后按可信会话及风险决定 ASK/DENY，仍有网关二次授权 |
-| `cm-agent.agentscope.model-timeout` / `tool-timeout` | 默认60s/30s；工具单次尝试，不因基础设施故障自动重放 |
+| `cm-agent.agentscope.execution-mode` | `react` 或 `harness`，属性初始值为 `react`（`application-local.yml` 默认 `harness`），未知值启动失败，不可在线热改 |
+| `cm-agent.fake-runtime-enabled` | 真实运行必须为 `false`；生产禁止 fake |
+| `cm-agent.agentscope.permission-enabled` | 属性初始值为 `false`；开启后按可信会话及风险决定 ASK/DENY，支持 V3 白名单热改（在途 Run 冻结），仍有网关二次授权 |
+| `cm-agent.agentscope.model-timeout` / `tool-timeout` | 默认 `60s`/`30s`（支持 V3 白名单热改，范围 `1s`–`600s` / `1s`–`300s`）；工具单次尝试，不因基础设施故障自动重放 |
 | `cm-agent.workspace-context.enabled` | 属性初始值为 false，管理员显式配置资料映射 |
 | `cm-agent.skills.sandbox.enabled` | 默认关闭，固定Python及部署受控端点 |
 | `cm-agent.skills.sandbox.artifacts.enabled` | 独立开启，需原产物主密钥和私有持久卷 |
@@ -183,11 +183,11 @@ T6真实浏览器覆盖Harness续聊、消息/审批SSE、HIGH审批恢复、停
 
 DashScope 原生客户端会自行追加 API 路径，不要重复填写 `/api/v1`；原生与兼容协议的地址见[模型配置管理](configuration.md#模型配置管理)。该说明来自本项目 T6 客户端验证，不代表任意第三方网关均已通过。
 
-上述属性初始值不等于实例实际生效值；工作树配置快照和完整配置及密钥来源规则见[配置说明](configuration.md)，固定执行主机与凭据管理见[沙箱端点说明](skill-sandbox-endpoints.md)，停机/排空/回退和时钟核查见[运维说明](operations.md)。
+上述属性初始值不等于实例实际生效值；内置配置层次、全量配置与密钥来源规则见 [配置说明](configuration.md#内置配置层次与单位约定)，固定执行主机与凭据管理见 [沙箱端点说明](skill-sandbox-endpoints.md)，停机/排空/回退和时钟核查见 [运维说明](operations.md)。
 
 ### 9.2 本机Windows开发运行
 
-2026-10-13 的本机开发环境使用 JDK 21、`mysql` profile、真实 AgentScope 和 `harness`，通过独立 SSH 转发连接 Rocky MySQL；该记录不能推断当前工作树、运行实例或数据集状态。当时使用的候选包 SHA-256 为 `b456c963113a403d3907988404eb3761a82a81b4afc2df73525646d607959f12`，脚本不安装系统常驻服务。源码变化后必须重新构建并验证，不能将旧包证据推广到新源码。
+当前开发运行已统一收敛至 `local` Profile（`application-local.yml` 默认 `jdbc` + `harness` 并自动加载根目录 `.env`；原历史 `mysql` profile 已移除）。下述为 2026-10-13 历史验证记录（仅保留追溯，不能推断当前工作树或实例状态）：当时使用 JDK 21、历史 `mysql` profile、真实 AgentScope 与 `harness`，候选包 SHA-256 为 `b456c963113a403d3907988404eb3761a82a81b4afc2df73525646d607959f12`。源码变化后必须重新构建并验证，不能将旧包证据推广到新源码。
 
 先检查当前进程，已有实例运行时不启动第二实例；使用不同运行模式前须按门禁统一排空切换。历史环境、启动与停止顺序及其限制见[本机 Windows 开发运行](operations.md#本机-windows-的-harness-开发运行)，阶段验收范围见 [T6 账本](superpowers/progress/2026-10-12-harness-t6-ledger.md)。
 
@@ -196,6 +196,8 @@ DashScope 原生客户端会自行追加 API 路径，不要重复填写 `/api/v
 现有[生产装配](../scripts/rocky-harness/README.md)与旧密文副本保留，当前生产路径已随用户选择移出本轮范围。历史缺口为七个Secret：JWT验证密钥、JDBC连接/最小权限账号/密码、模型主密钥、沙箱凭据主密钥、产物主密钥；此外仍需真实密文认证恢复、全部实例停机及正式入口验证。
 
 本机mysql/bootstrap开发配置不能作为生产配置。密码、JWT、API Key及完整生产连接串不能进入聊天、日志、Git或参数。数据库备份还原、密文头/文件摘要不等于旧主密钥及密文卷的成套恢复。
+
+> **以下第 10–12 节为历史冻结快照（形成于 2026-10-13 至 2026-10-14）**，按文档治理 ADR 0001 保留原阶段验收数字、证据索引与整合记录，不随后续迭代重跑或改写。
 
 ## 10. 验收证据与限制
 

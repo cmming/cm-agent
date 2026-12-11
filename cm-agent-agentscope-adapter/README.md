@@ -60,17 +60,23 @@ flowchart LR
 - `agentscope-extensions-model-openai:2.0.2`：OpenAI Compatible 模型实现。
 - `agentscope-extensions-model-dashscope:2.0.2`：DashScope 原生模型实现。
 - `jackson-databind`：工具输入 Schema 解析和调用参数序列化。
+- `slf4j-api`：结构化脱敏诊断日志门面（具体日志实现由宿主应用提供）。
 - Reactor：由 AgentScope 提供，用于模型事件流和异步工具结果。
 
 四个 AgentScope 依赖在本模块 POM 中声明为 `optional`。嵌入式使用者需要在最终运行应用中显式提供所需的 AgentScope Core、Provider 扩展及所选 Harness 策略依赖；`cm-agent-server` 已承担这项运行时装配职责。
 
-### 3.1 执行模式与隔离
+### 3.1 执行模式、动态策略与隔离
 
-七参数 `AgentScopeRuntimeAdapter.create(..., stateStore, skillGateway, AgentScopeExecutionMode.HARNESS)` 显式选择 Harness；全部旧重载默认 ReAct。两种策略共享治理循环、审批检查点、固定 Skill 桥接和停止信号；取消能力通过策略显式声明，旧 Lambda 默认不声明取消支持。
+`AgentScopeRuntimeAdapter.create(...)` 的静态工厂支持：
+- 传入固定 `AgentScopeRuntimeOptions` 或动态 `Supplier<AgentScopeRuntimeOptions>`（供 V3 系统配置页在线热生效超时、重试与审批开关；单次 Run 启动时读取一次并冻结本轮配置）。
+- 显式传入 `AgentScopeExecutionMode.HARNESS` 与隔离配置切换至受控 Harness（全部旧重载默认 `REACT`）；`RuntimeExecutionProfile` 封装执行模式、模型能力与项目片段审查边界。
+- 每次调用解析凭据后可结合凭据指纹核验（审批恢复阶段校验凭据版本一致性）。
+
+两种策略共享治理循环、审批检查点、固定 Skill 桥接和停止信号；取消、只读工作区与本地项目能力均通过 `AgentRuntime` 能力方法显式声明。
 
 Harness 每次运行/恢复创建独占的私有空目录和生产隔离对象。文件系统仅合成 `AGENTS.md` 不存在，消息总线仅提供空 `inboxDrain`，异步登记仅提供空 `findStale`；其他能力调用记录持续失败，即使框架捕获也不能交付成功。关闭只删除自有目录，不跟随符号链接。构建后只保留 CM Agent 本次业务工具、固定 Skill 读取/脚本桥接并核对实例身份，移除默认残留 `wait_async_results`。
 
-Server 使用 `cm-agent.agentscope.execution-mode=react|harness`，默认 `react`；未知值启动失败。嵌入式宿主自行提供模式切换排空门禁；Server 的 JDBC 部署使用 V21 持久化全数据集模式，并在每次凭据解析前核对，不做副作用后自动重跑。T2–T6阶段验收已完成，包含受控审批/Skill、只读上下文、真实Provider、浏览器与排空旧包回退；最新范围及历史来源见 [Harness 模块说明](../docs/harness-module.md)。实际生产部署仍须单独满足身份、原密钥/密文恢复、全部实例排空及正式入口条件，不能用阶段测试代替生产准入。
+Server 使用 `cm-agent.agentscope.execution-mode=react|harness`，属性初始值为 `react`（`application-local.yml` 为 `harness`）；未知值启动失败。嵌入式宿主自行提供模式切换排空门禁；Server 的 JDBC 部署使用 V21 持久化全数据集模式，并在每次凭据解析前核对，不做副作用后自动重跑。T2–T6阶段验收已完成，包含受控审批/Skill、只读上下文、真实Provider、浏览器与排空旧包回退；最新范围及历史来源见 [Harness 模块说明](../docs/harness-module.md)。实际生产部署仍须单独满足身份、原密钥/密文恢复、全部实例排空及正式入口条件，不能用阶段测试代替生产准入。
 
 ## 4. 核心类型
 
@@ -131,15 +137,22 @@ OpenCode Go 兼容规则：`OPENAI_COMPATIBLE` 的基础地址主机精确为 `o
 
 ### 4.5 `AgentScopeRuntimeOptions`
 
-[`AgentScopeRuntimeOptions`](src/main/java/com/cmagent/agentscope/AgentScopeRuntimeOptions.java) 保存三项运行策略：
+[`AgentScopeRuntimeOptions`](src/main/java/com/cmagent/agentscope/AgentScopeRuntimeOptions.java) 保存四项运行策略（在 Server 中可由 `Supplier<AgentScopeRuntimeOptions>` 动态提供以支持 V3 白名单热生效，单轮 Run 启动时冻结）：
 
 | 选项 | 默认值（Server） | 作用 |
 | --- | --- | --- |
 | `modelTimeout` | `60s` | 单次模型执行超时 |
 | `toolTimeout` | `30s` | 单次 AgentScope 工具执行超时 |
-| `modelMaxAttempts` | `2` | AgentScope 模型最大尝试次数，允许范围为 1 到 5 |
+| `modelMaxAttempts` | `2` | AgentScope 模型最大尝试次数，允许范围为 `1` 到 `5` |
+| `permissionEnabled` | `false` | 是否开启 HIGH 风险工具审批门控（持久化会话 `ASK`、非交互 Run/TEST 显式 `DENY`） |
 
 工具执行的 `maxAttempts` 在执行器中固定为 `1`。工具可能产生外部副作用，适配器不会让 AgentScope 隐式重试；如果某类工具允许重试，应在受治理网关或具体执行器中基于幂等策略显式实现。
+
+此外，适配器还通过以下辅助类承载运行期安全治理：
+- **`ProjectDisclosureModel` / `ProjectModelDisclosureState`**：按 [ADR 0003](../docs/adr/0003-desktop-project-model-disclosure.md) 包装在线模型调用，在包含项目片段的 Run 发送前按本轮授权模式拦截并触发人工确认或受控放行。
+- **`ProviderSessionHeaderHttpTransport`**：为 `opencode.ai` 端点按本次运行 `runId` 附加 `x-opencode-session` 请求头，不泄露到其他网关。
+- **`ModelFailureSummary`**：将底层 HTTP/Provider 异常提炼为脱敏的状态码与结构化原因摘要。
+- **`AgentScopeHarnessExecutor` / `AgentScopeHarnessIsolation` / `AgentScopeSkillSession`**：分别承担受控 Harness 包装、宿主能力隔离与固定 Skill 只读盒桥接。
 
 `permissionEnabled` 默认 `false`，保留兼容放行策略；设为 `true` 后，持久化会话中的 HIGH 工具使用显式 ASK，无会话 Run/TEST 的 HIGH 工具使用显式 DENY。AgentScope 2.0.2 的 `DONT_ASK` 只影响默认决策，不能覆盖显式 ASK。审批能力只取当前可信运行请求；LOW/MEDIUM 和关闭此开关的工具仍经过 `ToolInvocationGateway` 二次授权。
 
@@ -232,11 +245,11 @@ AgentScope 2.0.2 的工具超时不能只依赖通用取消信号判断。执行
 
 ### 4.9 `AgentScopeExecutionResult`
 
-[`AgentScopeExecutionResult`](src/main/java/com/cmagent/agentscope/AgentScopeExecutionResult.java) 是适配器内部终态快照，包含状态、输出、工具记录和安全错误说明。
+[`AgentScopeExecutionResult`](src/main/java/com/cmagent/agentscope/AgentScopeExecutionResult.java) 是适配器内部执行快照，包含状态（含 `WAITING_APPROVAL` 审批暂停与各终态）、输出、工具记录、Token 用量聚合（`promptTokens` / `completionTokens` / `totalTokens`）与安全错误说明。
 
 - 不允许使用 `RUNNING`，因为它只表示上层持久化流程的中间状态。
 - 工具记录通过 `List.copyOf` 防御性复制。
-- 成功、失败和拒绝通过命名工厂创建。
+- 成功、等待审批、失败、取消和拒绝均通过命名工厂创建。
 - 工具授权拒绝优先于最终模型消息，避免模型在拒绝后生成说明文本时把 Run 误判为成功。
 
 ## 5. 一次完整运行的执行顺序
@@ -288,20 +301,22 @@ sequenceDiagram
 
 ## 6. 事件与流式输出
 
-执行器只处理和转发明确需要的 AgentScope 事件：
+执行器只处理和转发明确需要的 AgentScope 事件，并严格区分最终正文增量通道（`deltaConsumer`）与运行进度通道（`progressConsumer`）：
 
-| 事件 | 用途 | 是否向上层输出 |
+| 事件 | 用途 | 输出通道 |
 | --- | --- | --- |
-| `TextBlockDeltaEvent` | 最终回答文本增量 | 是，非空时传给消费者 |
-| `ToolResultTextDeltaEvent` | 聚合工具结果文本、识别框架超时 | 否 |
-| `ToolResultEndEvent` | 判断工具结果是否由桥接器完成 | 否 |
-| `AgentResultEvent` | 保存最终 `Msg` | 否，最终通过 `AgentRunResult` 返回 |
+| `TextBlockDeltaEvent` | 最终回答文本增量 | `deltaConsumer`（非空时输出） |
+| `ThinkingBlockStartEvent` / `DeltaEvent` / `EndEvent` | 模型受控思考过程事件 | 仅 `progressConsumer`（`AgentProgressEvent`），不混入最终正文 `deltaConsumer` |
+| `ToolResultTextDeltaEvent` / `ToolResultEndEvent` | 聚合工具结果文本、识别框架超时与桥接完成状态 | 仅内部治理与受控进度摘要，不经正文通道发送原始输出 |
+| `RequireUserConfirmEvent` | HIGH 风险工具或项目片段外发暂停等待人工确认 | 触发 `WAITING_APPROVAL` 快照与审批事件 |
+| `ModelCallEndEvent` | 累加本次 Run 的 Prompt / Completion / Total Token 用量 | 汇总至 `AgentScopeExecutionResult` |
+| `AgentResultEvent` | 保存最终 `Msg` | 汇总至 `AgentRunResult` |
 
-思考过程、工具参数和工具原始输出不会通过文本增量通道发送给控制台。
+工具原始参数与未脱敏工具输出不会通过正文增量通道发送给控制台。
 
-适配器支持文本增量回调，但不实现 HTTP。Server 的 `/api/agents/{agentId}/runs/stream` 使用 SSE 将增量发送给浏览器；浏览器断开只停止发送，不代表 AgentScope 运行被取消，后端仍会完成运行、持久化和审计收口。
+适配器支持文本增量与进度回调，但不实现 HTTP。Server 通过会话或运行 SSE 将事件推送给浏览器；浏览器断开只停止推送，不代表后台运行被取消，显式停止须通过取消 API 触发。
 
-## 只读工作区参考快照
+### 6.1 只读工作区参考快照
 
 `AgentRunRequest.workspaceContext`为可选的可信`WorkspaceContextSnapshot`，身份必须匹配tenant、Agent、原Run与原主体，正文是有界UTF8资料。旧7–11参数构造器默认不携带；record组件新增后，使用record pattern的SDK调用方需调整匹配。内置ReAct/Harness明确声明`supportsWorkspaceContext()`，旧Runtime/策略默认false，Server显式启用而能力缺失时拒绝启动。
 
@@ -412,14 +427,12 @@ AgentRuntime runtime = AgentScopeRuntimeAdapter.create(
 
 ## 11. 测试结构
 
-模块测试分为四组：
+本模块全部测试基于 JUnit 5、AssertJ 与本地受控 HTTP Stub，无需真实模型 API Key 或公网访问，按主题覆盖：
 
-| 测试类 | 主要覆盖内容 |
-| --- | --- |
-| `AgentScopeModelFactoryTest` | 两种 Provider、模型名回退、运行选项校验 |
-| `AgentScopeRuntimeAdapterTest` | 请求映射、成功/拒绝/超时、凭据脱敏、未知异常传播 |
-| `AgentScopeToolBridgeTest` | Schema、调用上下文、成功/失败/拒绝、并发、取消、迟到结果、基础设施失败 |
-| `AgentScopeRuntimeContractTest` | 本地 OpenAI Compatible Stub、真实 ReActAgent 与 Toolkit、流式文本、并发隔离、超时中断、关闭与异常优先级 |
+- **模型工厂与选项策略**：OpenAI Compatible / DashScope 映射、OpenCode Go 兼容格式化与会话头、动态 `Supplier<AgentScopeRuntimeOptions>` 热生效、模型名回退与凭据脱敏。
+- **ReAct 与受控 Harness 隔离**：`AgentScopeHarnessIsolation` 宿主能力拦截、工具白名单、并发运行隔离、事件流与 Token 用量统计、超时中断与异常优先级。
+- **工具治理与权限审批**：`AgentScopeToolBridge` Schema/上下文/迟到抑制、HIGH 审批暂停（`WAITING_APPROVAL`）与恢复、非交互显式 `DENY`、外部停止信号。
+- **Skill、工作区与项目片段出站**：固定 Skill 只读盒与脚本桥接、只读工作区快照注入、`ProjectDisclosureModel` 出站审查拦截。
 
 运行模块及其上游测试：
 
@@ -428,30 +441,25 @@ $env:JAVA_HOME = '<JDK-21>'
 mvn -pl cm-agent-agentscope-adapter -am test
 ```
 
-合同测试使用本地 HTTP Stub，不需要真实模型 API Key，也不会访问公网模型服务。
-
 ## 12. 当前能力边界
 
 当前适配器提供：
 
-- AgentScope Java 2.0.2 同步单轮 ReAct 运行。
-- OpenAI Compatible 和 DashScope Native Provider。
-- 最终回答文本增量回调。
-- 受治理工具调用、工具记录和授权拒绝映射。
-- 模型超时、工具超时、Provider 故障与基础设施失败区分。
-- 并发运行隔离、工具调用串行门控和迟到结果抑制。
+- AgentScope Java 2.0.2 的 **ReAct** 与 **受控 Harness** 双执行策略及宿主能力严格隔离。
+- OpenAI Compatible 与 DashScope Native Provider（含 OpenCode Go 兼容协议与会话头）。
+- 正文文本增量（`deltaConsumer`）、思考/工具进度（`progressConsumer`）与 Run Token 用量统计。
+- 受治理工具桥接、固定 Skill 只读/脚本桥接、只读工作区参考快照注入与项目片段出站审查（`ProjectDisclosureModel`）。
+- HIGH 工具与项目片段人工逐调用审批暂停/恢复（依赖宿主持有的加密短期检查点）及显式取消信号（等待实际在途工具退出后再收口）。
+- 动态运行时选项热生效（单轮冻结）、并发运行隔离、迟到结果抑制与模型/工具/基础设施故障分层映射。
 
 当前不提供：
 
-- 多轮会话持久化。
-- 长期 Memory、跨 Run 的 AgentScope 会话状态复用或通用任务恢复。
-- AgentScope Meta Tool、Task List、内置文件/Shell 工具。
-- 根据工具 endpoint 自动执行 MCP、A2A 或 HTTP 请求。
-- 对外 HTTP、SSE、认证、持久化或审计实现。
+- 多轮会话持久化、长期 Memory 或跨 Run 的 AgentScope 状态复用。
+- AgentScope 原生文件工具、Shell、Meta Tool、Task List、动态 Skill 或上下文自动压缩。
+- 根据工具 `endpoint` 元数据自动发起 MCP、A2A 或 HTTP 网络请求。
+- 对外 HTTP/SSE 路由、认证授权、数据库持久化、严格审计存储或跨实例自动接管。
 
-超时或中断只能停止本地执行链继续接受结果，不能证明外部工具副作用已经回滚。具有副作用的工具必须使用 `runId`、`toolCallId` 或业务幂等键完成去重和补偿设计。
-
-受控 HIGH 审批恢复和显式停止已由 Server T3 合同接入：宿主持有加密短期 AgentStateStore，只有正常 ASK 保留原 Run 状态；恢复必须核对原主体和原槽，不重新拼接会话历史。适配器提供取消能力，实际工具退出后才完成停止，通用任务恢复和跨实例自动接管仍不提供。真实协议、控制台及旧包回退证据见 [T6 账本](../docs/superpowers/progress/2026-10-12-harness-t6-ledger.md)。
+超时或中断只能停止本地执行链继续接受结果，不能证明外部工具副作用已经回滚。具有副作用的工具必须使用 `runId`、`toolCallId` 或业务幂等键完成去重和补偿设计。阶段验收与旧包回退证据见 [Harness 模块说明](../docs/harness-module.md)。
 
 ## 13. 扩展注意事项
 

@@ -1,6 +1,6 @@
 # CM Agent 技术路线与实现逻辑
 
-本文面向参与开发、部署和运维 CM Agent 的人员，说明当前代码已实现的技术路线、模块职责、关键运行链路和生产边界。当前事实最后核验于 2026-11-13；具体配置值和操作步骤仍以[配置说明](configuration.md)、[运维说明](operations.md)和当前代码为准。
+本文面向参与开发、部署和运维 CM Agent 的人员，说明当前代码已实现的技术路线、模块职责、关键运行链路和生产边界。当前事实最后核验于 2026-12-11；具体配置值和操作步骤仍以[配置说明](configuration.md)、[运维说明](operations.md)和当前代码为准。
 
 ## 1. 项目定位与技术路线
 
@@ -28,20 +28,22 @@ CM Agent 是基于 AgentScope Java 的企业级智能体底座。当前路线不
 | `cm-agent-spring-boot-starter` | 配置属性和可覆盖的默认 Bean | 生产环境专有编排 |
 | `cm-agent-agentscope-adapter` | AgentScope 与核心 `AgentRuntime`、工具网关之间的适配 | 租户身份来源和 HTTP 路由 |
 | `cm-agent-local-client` | 设备配对、签名挑战、受治理本机操作和客户端项目任务领取 | Server 权限决策和跨实例自动接管 |
-| `cm-agent-server` | HTTP API、安全、审计、运行编排、Repository/Runtime 装配 | 在 Controller 中直接写 SQL |
-| `cm-agent-console` | 轻量管理控制台的静态资源与界面 | 绕过服务端授权 |
-| `cm-agent-examples` | Starter 接入示例 | 生产运行依赖 |
+| `cm-agent-server` | HTTP/SSE API、安全、审计、运行编排、V3 系统配置热生效、离线桌面启动桥接与装配 | 在 Controller 中直接写 SQL |
+| `cm-agent-console` | 多版本轻量控制台（默认 V3、兼容 V2/V1）的静态资源、界面与前端单测 | 绕过服务端授权 |
+| `cm-agent-desktop` | 非 Maven 的 Windows 离线单机桌面应用外壳（Electron 35 + Java 21 + 内嵌 PG 16） | 承担服务端业务编排或替代后端权限校验 |
+| `cm-agent-examples` | 嵌入式 Starter、动态 HTTP 工具客户端与 DashScope MCP 接入示例 | 生产运行依赖 |
 
-依赖方向保持由外向内：`server → starter/persistence/console/agentscope-adapter → core → api`。其中 Adapter 对 AgentScope 依赖标记为 optional，Server 在真实运行场景中再显式引入 Provider 扩展。
+依赖方向保持由外向内：`server → starter/persistence/console/agentscope-adapter → core → api`。其中 Adapter 对 AgentScope 依赖标记为 optional，Server 在真实运行场景中再显式引入 Provider 扩展；`cm-agent-local-client` 通过签名 HTTP 协议与服务端协作，`cm-agent-desktop` 以子进程及标准输入管道管理本地 Server 与内嵌 PostgreSQL 16 生命周期。
 
 ## 3. 核心领域与治理模型
 
-核心领域对象以 Java `record` 表达，构造器负责非空、范围和集合防御性复制等不变量。关键对象包括：
+核心领域对象以 Java `record` 表达，构造器负责非空、范围和集合防御性复制等不变量。主要领域分组包括：
 
 - **AgentDefinition**：智能体提示词、模型配置引用、最大迭代数、启用状态等。
 - **ModelConfig**：Provider、Base URL、模型名和启用状态等模型元数据。API Key 与领域对象分离，以数据库密文保存且不作为 API 返回值。
-- **ToolDefinition / ToolGrant**：工具 Schema、风险级别、启用状态，以及工具到 Agent 的授权关系。
-- **RunRecord / RunToolCall**：一次运行及其工具调用的持久化事实；状态包括运行中、成功、失败和拒绝等。
+- **ToolDefinition / ToolGrant / HttpToolConfig / McpToolPublication**：工具 Schema、风险级别、启用状态、动态 HTTP 参数树、MCP 发布记录以及工具到 Agent 的授权关系。
+- **Conversation / ConversationMessage / RunRecord / RunToolCall / ToolApproval**：消息一等公民的持久化会话（含会话软删除）、运行记录（含 Run Token 用量与来源标记）、工具调用与多轮人工审批记录。
+- **Skill / WorkspaceContext / LocalProject / ClientProject / PlatformSettings**：Skill 版本与加密产物元数据、只读参考与受控导入批次、本地/配对设备项目绑定与操作状态，以及 V3 平台级白名单热生效配置覆盖。
 - **AuditEvent**：不可变审计记录，保留主体、资源、结果与时间，用于追溯管理及运行行为。
 
 仓储接口位于 `core.repository`，所有读写都显式带 tenant 条件。服务端从 JWT 认证主体取得 tenant 和权限，客户端输入不能覆盖当前主体的 tenant。权限判断分为普通资源访问的 `PermissionEvaluator` 与工具调用的 `ToolAuthorizationPolicy`；两者均是可替换的核心策略。
@@ -95,13 +97,13 @@ Bearer JWT
 - Controller 负责请求校验、认证主体解析、权限入口和响应状态；不直接连接数据源或拼接 SQL。
 - 拒绝访问和运行状态变化需要审计；审计不可用采用严格失败语义。
 - JWT 验证密钥、数据库密码和模型凭据加密主密钥只能由受控外部配置或 Secret Manager 注入。模型 API Key 仅通过受权限保护的接口以加密密文写入数据库，禁止写入 Git、镜像、日志、审计或 API 响应。
-- `local`/`test` 可以显式启用 bootstrap admin 与 Fake Runtime；`prod`、`production`、`supabase` 必须关闭 bootstrap admin 和开发 JWT fallback，使用 JDBC 与真实 AgentScope Runtime。
+- 内置 Profile 已收敛为 `local`（默认激活，自动加载根目录可选 `.env`）、`test` 与 `production`（分组别名 `prod`、`supabase`）。`local`/`test` 可按需启用 bootstrap admin 与 Fake Runtime；`production`/`prod`/`supabase` 强制关闭 bootstrap admin、开发 JWT fallback、公开 API 文档与明文 HTTP，必须使用 JDBC 与真实 AgentScope Runtime。配置生效优先级为：硬编码安全上限 > 严格生产 Profile 门禁 > V3 持久化热覆盖（Flyway V36） > 外部 YAML / 环境变量 > 属性默认值。
 
 生产认证由外部身份系统或受控认证服务签发 Bearer JWT。仅在本地/测试明确启用时才开放 bootstrap 登录入口；生产调用方必须携带外部签发的令牌。
 
 ## 7. 数据库、Flyway 与部署
 
-JDBC 模式由 `JdbcPersistenceConfiguration` 创建数据源并在启动时执行 Flyway。公共迁移与 PostgreSQL、MySQL 方言迁移分开存放，`CmAgentFlyway` 只加载公共脚本和当前数据库方言目录。版本分组、升级注意事项和部署前核对步骤统一见[部署指南](deployment.md#flyway-与数据库迁移)。
+JDBC 模式由 `JdbcPersistenceConfiguration` 创建数据源并在启动时执行 Flyway。公共迁移（当前 8 个脚本）与 PostgreSQL、MySQL 方言迁移（当前各 29 个脚本）分开存放，单方言合计 37 个迁移脚本（截至 `V37`）；`CmAgentFlyway` 只加载公共脚本和当前数据库方言目录。版本分组、升级注意事项和部署前核对步骤统一见[部署指南](deployment.md#flyway-与数据库迁移)。
 
 部署前必须直接核对迁移目录和 `flyway_schema_history`；新增结构仍须提供两种方言的等价迁移、中文原生表和字段注释、JDBC 实现及迁移测试。
 
@@ -111,12 +113,12 @@ JDBC 模式由 `JdbcPersistenceConfiguration` 创建数据源并在启动时执�
 
 ## 8. 控制台、API 与当前边界
 
-v2 控制台当前包含 11 个入口：登录、能力总览、Agent、模型配置、工具、技能、会话、运行、审计、本地项目和本机客户端。页面复用统一 API、安全、多租户和审计边界，支持资源 CRUD、工具授权与调试、Skill 版本预检/试运行/发布、持久化会话与 SSE、显式停止、审批历史、运行详情和审计分页。v2 使用 `HttpOnly`、`SameSite=Strict` 的 `/api` 会话 Cookie 恢复刷新认证；JWT 不写入浏览器存储或 URL。v1 继续从 `/console/v1/` 提供兼容入口。
+控制台默认入口已切换至 **V3 聊天工作区**（`/`、`/console/`、`/console/v3/`，11 个静态页面：登录、总览、Agent、模型配置、工具、技能、本机客户端、会话聊天、双栏运行记录、审计与 V3 专属系统配置；原独立 `/console/v3/projects(.html)` 已下线并兼容 302 归位至聊天工作区）。V2（保留含独立 `projects.html` 在内的 11 页）与 V1 单页继续作为兼容入口提供。所有版本复用统一服务端 API、安全、多租户和严格审计边界；V3/V2 使用仅作用于 `/api` 的 `HttpOnly`、`SameSite=Strict` 会话 Cookie 维持刷新认证，JWT 不落浏览器存储或 URL。此外，Windows x64 另提供基于 Electron 35 + Java 21 + 内嵌 PostgreSQL 16 的离线单机桌面版（`cm-agent-desktop`）。
 
 当前能力按交付边界分为三类：
 
-- **已交付核心能力**：ReAct/Harness、会话与流式输出、停止本轮、工具/MCP 治理、审批、Skill 发布、沙箱文件和审计。
-- **需要部署门禁或尚未公开发布**：HTTP 工具、MCP、Skill 和脚本沙箱、文件产物、工作区上下文、受控导入、本机客户端和本地项目。是否启用以合并配置为准；属性初始值和当前工作树覆盖可能不同，见[配置快照](configuration.md#当前工作树配置快照)。启用条件以配置说明和运维说明为准。
-- **尚未交付**：消息编辑/删除、会话归档、附件与多模态、自动摘要、写请求幂等重放、独立审批中心、跨实例自动接管，以及阶段 4 的可观测性和阶段 5 的交付稳定性能力。
+- **已交付核心能力**：ReAct/受控 Harness、多轮持久化会话（含会话软删除与 Run Token 用量统计）与流式 SSE、停止本轮、工具/MCP 治理、HIGH 逐调用审批与只读历史、Skill 发布与沙箱文件产物、V3 白名单热生效系统配置与脱敏诊断、以及严格审计。
+- **需要部署门禁或按场景启用**：HTTP 工具出站、MCP 端点、Skill 和脚本沙箱、文件产物、工作区只读参考、本机资料受控导入（含单/多文件直选与项目会话中途补绑，T11–T14 整体验收未完成）、本机客户端、服务端本地项目工作区（Web 服务端默认关闭未公开发布）以及 Windows 离线单机桌面版。配置优先级与开关门禁见 [内置配置层次与单位约定](configuration.md#内置配置层次与单位约定) 与 [运维说明](operations.md)。
+- **尚未交付**：消息级编辑/删除、会话归档、通用附件与多模态、长期记忆与自动摘要、写请求幂等自动重放、独立审批中心、跨实例自动接管，以及阶段 4 的可观测性和阶段 5 的交付稳定性能力。
 
 服务还提供 OpenAPI 页面和 Actuator 健康检查。生产 profile 默认不应公开 API 文档，应由外围网关、网络策略或受控运维入口提供访问控制。具体运行配置、部署和回退步骤请参阅[配置说明](configuration.md)、[部署指南](deployment.md)、[运维说明](operations.md)与[路线图](roadmap.md)。

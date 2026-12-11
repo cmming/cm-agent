@@ -160,12 +160,12 @@ cm-agent:
 
     # [热生效] 单次大模型调用超时时间。
     # 含义：单次向外部模型供应商发起推理请求的最长等待时间；新建 Run 启动时冻结。
-    # 允许范围：正数时长，V3 在线硬限制 5s ～ 300s；默认值：60s
+    # 允许范围：正数时长，V3 在线硬限制 1s ～ 600s；默认值：60s
     model-timeout: 60s
 
     # [热生效] 单次工具调用超时时间。
     # 含义：AgentScope 通过受治理桥接器调用单个工具的最长等待时间（工具固定单次尝试不自动重试）。
-    # 允许范围：正数时长，V3 在线硬限制 1s ～ 180s（建议大于技能沙箱 timeout）；默认值：30s
+    # 允许范围：正数时长，V3 在线硬限制 1s ～ 300s（建议大于技能沙箱 timeout）；默认值：30s
     tool-timeout: 30s
 
     # [热生效] 模型阶段最大尝试次数（含首次调用与可恢复瞬时失败重试）。
@@ -194,15 +194,15 @@ cm-agent:
 
       # [部署期只读] Studio HTTP/WebSocket 服务地址。
       # 约束：必须是 HTTP(S) 绝对地址，不能包含用户信息、查询串或片段。
-      # 默认值：http://localhost:8000
+      # 默认值：Java 默认 http://localhost:8000（Server `application.yml` 本地基线覆写为 http://localhost:3000）
       url: http://localhost:8000
 
       # [部署期只读] Studio 中归集当前服务实例的项目名（不能为空）。
-      # 默认值：cm-agent
+      # 默认值：Java 默认 cm-agent（Server `application.yml` 本地基线覆写为 cm-agent-local）
       project: cm-agent
 
       # [部署期只读] Studio 中标识当前服务实例的 Run 名称（非单个 CM Agent runId，不能为空）。
-      # 默认值：cm-agent
+      # 默认值：Java 默认 cm-agent（Server `application.yml` 本地基线覆写为 cm-agent-local）
       run-name: cm-agent
 
   # 待审批超时主动扫描器（ApprovalExpiryProperties）
@@ -277,11 +277,13 @@ cm-agent:
 
     # [热生效] 允许携带模型凭据请求模型目录的精确供应商主机白名单。
     # 含义：接入自建兼容网关前须将对应域名显式加入本列表。
-    # 默认值：[api.openai.com, dashscope.aliyuncs.com, dashscope-intl.aliyuncs.com]
+    # 默认值：Java 默认 [api.openai.com, dashscope.aliyuncs.com, dashscope-intl.aliyuncs.com]；
+    #         Server `application.yml` 基线额外包含 opencode.ai
     allowed-hosts:
       - api.openai.com
       - dashscope.aliyuncs.com
       - dashscope-intl.aliyuncs.com
+      - opencode.ai
 
     # [热生效] 单次模型目录发现请求的超时时间。
     # 允许范围：100ms ～ 30s；默认值：5s
@@ -333,7 +335,8 @@ cm-agent:
     # [热生效] Skill ZIP 包中允许导入的文本资源扩展名白名单。
     # 含义：每项必须以 `.` 开头；入口 `SKILL.md` 始终保留；当 `skills.sandbox.enabled=true` 时
     #       运行时自动补充允许 `.py`。扩展名仅控制导入范围，不授予任意代码执行权限。
-    # 默认值：Java 默认 [.md, .txt, .json, .yaml, .yml, .csv]；Server 基线配置包含 .html/.js/.cjs/.sh
+    # 默认值：Java 默认 [.md, .txt, .json, .yaml, .yml, .csv]；
+    #         Server `application.yml` 基线额外包含 .html/.js/.cjs/.sh/.xsd/.xml
     allowed-resource-types:
       - .md
       - .txt
@@ -345,6 +348,8 @@ cm-agent:
       - .js
       - .cjs
       - .sh
+      - .xsd
+      - .xml
 
     # [热生效] 上传 Skill ZIP 压缩包的大小上限（支持 B/KB/MB 或纯字节数字）。
     # 提示：需同步确认 `spring.servlet.multipart.max-file-size` 与 `max-request-size` 不小于此值。
@@ -540,7 +545,7 @@ cm-agent:
         max-files-per-tenant: 4096
 
         # [热生效] 已发布产物文件的保留有效期，到期后自动回收删除。
-        # 允许范围：1m ～ 30d（V3 热改按天配置 1d ～ 30d）；默认值：7d
+        # 允许范围：1m ～ 30d（V3 热改按分钟校验 1 ～ 43200 分钟）；默认值：7d
         retention: 7d
 
         # [部署期只读] 故障残留补偿与过期产物定时清理周期。
@@ -830,14 +835,15 @@ cm-agent:
 #   本地开发可将密钥、JDBC 连接与本机目录集中写入仓库根目录 `.env`（已由 `.gitignore` 忽略，且仅由 `application-local.yml`
 #   自动引入，不会污染 `test`/`production`/`supabase`）；生产环境通过外部配置、环境变量或 Secret Manager 直接注入规范键名或对应环境变量。
 #
-# 三、示例模块专有配置（仅 `cm-agent-examples/http-tool-client` 使用，非服务端配置）
+# 三、示例模块专有配置（仅 `cm-agent-examples/http-tool-client` 使用，非服务端配置，见 HttpToolExampleProperties）
 # example:
 #   http-tool:
-#     base-url: http://localhost:8080     # 目标 CM Agent Server 地址
-#     username: admin                     # 示例登录用户名
-#     password: ""                        # 示例登录密码（勿提交真实凭据）
-#     agent-name: "示例智能体"             # 示例创建的 Agent 名称
-#     tool-name: "example_http_tool"      # 示例注册的 HTTP 工具名称
-#     tool-url-template: "https://api.example.com/items/{id}" # 示例 URL 模板
-#     timeout-millis: 3000                # 示例 HTTP 工具超时（毫秒）
+#     enabled: false                          # 是否在启动后自动运行示例客户端
+#     base-url: http://localhost:8080         # 目标 CM Agent Server 基础地址
+#     jwt: ""                                 # 调用 Server 使用的 Bearer JWT（勿提交真实令牌）
+#     tool-name: developer-http-example       # 待创建的示例 HTTP 工具名称
+#     target-url: ""                          # 示例工具请求的目标 URL 模板
+#     secret-header-name: ""                  # 目标服务要求的 Secret 请求头名称（如 X-Api-Key）
+#     secret-ref: ""                          # Server 端解析的 Secret 引用（如 secret/integration/example-api-key）
+#     message: "你好，CM Agent"                # 示例调试消息
 # ==============================================================================

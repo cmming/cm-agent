@@ -1,13 +1,13 @@
 # 运维说明
 
-本文档说明阶段3服务的健康检查、真实 AgentScope Runtime、审计严格语义、Run 查询、Flyway 和敏感日志边界。备份恢复、容量治理和自动归档属于阶段4，当前不由应用自动完成。
+本文档说明 CM Agent 服务端的健康检查、真实 AgentScope Runtime（ReAct / 受控 Harness）、V3 系统配置与排障、审计严格语义、Run 查询、Flyway、工作区/项目运维与 Windows 桌面版运行方式（最后核验于 2026-12-11）。通用备份恢复、容量治理和自动归档属于阶段 4，当前不由应用自动完成。
 
 ## 快速导航
 
-- 服务运行：[健康检查](#健康检查) · [生产认证](#生产认证与-bootstrap-login) · [审计](#审计严格失败语义) · [日志与告警](#日志与告警) · [Flyway](#flyway-运维)
+- 服务运行：[健康检查](#健康检查) · [生产认证](#生产认证与-bootstrap-login) · [审计](#审计严格失败语义) · [日志与告警](#日志与告警) · [V3 系统配置与排障](#v3-系统配置热生效与双栏运行记录排障) · [Flyway](#flyway-运维)
 - 运行与排障：[Run 与 ToolCall 查询](#run-与-toolcall-查询) · [运行数据生命周期](#运行数据与生命周期) · [运行故障与工具副作用](#真实运行故障与工具副作用) · [会话停止](#会话停止本轮)
 - 模式与工具：[ReAct 与 Harness 切换](#react-与受控-harness-的部署切换) · [Skill 排障](#skill-运行与排障) · [HTTP 工具与 MCP](#动态-http-工具与-mcp-运维) · [文件产物](#文件产物持久卷与补偿)
-- 工作区与客户端：[只读参考资料](#只读工作区参考资料) · [本地项目启用](#启用与首次核验) · [重启恢复与清理](#重启恢复与私有材料清理) · [本机运行管理脚本](#本机运行管理脚本) · [设备项目结果核对](#设备项目命令重启后的-unknown-核对)
+- 工作区与客户端：[只读参考资料](#只读工作区参考资料) · [本地项目启用](#启用与首次核验) · [重启恢复与清理](#重启恢复与私有材料清理) · [Windows 桌面版与试装](#windows-x64-桌面版与试装) · [本机运行管理脚本](#本机运行管理脚本) · [设备项目结果核对](#设备项目命令重启后的-unknown-核对)
 
 ## 只读工作区参考资料
 
@@ -25,7 +25,7 @@ Linux使用安全目录句柄；Windows依赖所有者私有ACL、最终路径�
 
 ## ReAct 与受控 Harness 的部署切换
 
-`cm-agent.agentscope.execution-mode` 的属性初始值为 `react`，实际以合并后的部署配置及数据集模式记录为准；[工作树配置快照](configuration.md#当前工作树配置快照)不能代替运行状态检查。受控 Harness 使用同版 2.0.2 和同一 CM Agent 状态历史；T2–T6已完成各自范围内验收，仍不自动赋予具体部署的生产准入。正式目标、入口、全部实例、可恢复备份和排空状态必须单独核实。
+`cm-agent.agentscope.execution-mode` 的属性初始值为 `react`，实际以合并后的部署配置及数据集模式记录为准（配置层次见 [内置配置层次与单位约定](configuration.md#内置配置层次与单位约定)）。受控 Harness 使用同版 2.0.2 和同一 CM Agent 状态历史；T2–T6 已完成各自范围内验收，仍不自动赋予具体部署的生产准入。正式目标、入口、全部实例、可恢复备份和排空状态必须单独核实。
 
 1. 在变更窗口备份数据库并应用 V21，先部署本轮二进制且保持 `react`；停用所有未实现模式门禁的旧二进制，不能混用旧进程承诺跨实例隔离。
 2. 停止接收新的 Run/TEST 和自动任务，使用正常运行/审批/停止流程收口非终态 Run、TEST 与全部检查点。过期或孤立检查点同样阻塞，不通过删除业务记录或跳过检查强行切换。
@@ -48,13 +48,10 @@ T6 已在临时 PostgreSQL16/MySQL8.4 上实际启动新包 ReAct → Harness �
 
 ### 时钟与排空的上线复核
 
-本小节及下方“本机 Windows 的 Harness 开发运行”保留 2026-10-12 至 2026-10-13 的历史环境记录。主机地址、实例状态、数据集模式和验收包摘要均不是当前环境保证；操作前应重新核对目标实例，并以[后续运行管理脚本](#本机运行管理脚本)及当前配置为准。
+审批、检查点、JWT 和文件期限均依赖服务端时钟。切换执行模式或上线前须核对主机时钟与数据库排空状态（历史 2026-10-12/13 Rocky 现场演练明细保留在 [评估账本](superpowers/progress/2026-10-12-harness-controlled-enablement-ledger.md) 与 [接续账本](superpowers/progress/2026-10-12-harness-drain-readiness-ledger.md)，本节仅保留通用运维规程）：
 
-审批、检查点、JWT和文件期限依赖服务端时间。先在目标主机核查 `chronyc activity`、`chronyc sources -v`、`chronyc tracking` 和 `timedatectl`；NTP服务active不等于已同步。核查参考时间新鲜、存在选中源、当前校正量受控，再用 `chronyc waitsync 6 0.1 0 5` 等待误差小于100毫秒。RMS偏差可能保留历史跳变，不能替代当前校正量和新样本判断。
-
-时间源offline时，按既有网络/时间源配置恢复；本次通过 `chronyc refresh`、`chronyc online`、`chronyc burst 4/4` 取得新样本后执行 `chronyc makestep`，并以 `hwclock --systohc --utc` 同步RTC。已经同步时不重复跳时；共享主机上先核查全部应用及变更窗口。跳时后可能立即使旧审批、检查点和令牌过期，不通过延长TTL恢复旧执行。确认chronyd active/enabled，并在虚拟机恢复或网络变化后重新检查；本次没有重启虚拟机验证长期同步。
-
-在确认的权威数据集、经授权的只读事务中执行系统级聚合，先确认V21与相关表存在，再核对：
+1. **时钟同步检查**：在目标主机核查 `chronyc activity`、`chronyc sources -v`、`chronyc tracking` 与 `timedatectl`（NTP 服务 active 不等于已同步），并使用 `chronyc waitsync 6 0.1 0 5` 确认误差在 100ms 以内。若时间源 offline，恢复时钟后使用 `hwclock --systohc --utc` 同步 RTC；大跨度跳时可能使在途审批、检查点和令牌立即过期，应在变更窗口评估全部共享应用。
+2. **V21 排空只读核对**：在权威数据集的只读事务中核验非终态记录与全部检查点均为 0（缺表不等于 0；V3 控制台 `/console/v3/settings.html` 亦提供 `execution-mode` 只读排空计数诊断）：
 
 ```sql
 SELECT COUNT(*) AS nonterminal_runs FROM runs
@@ -66,36 +63,15 @@ SELECT COUNT(*) AS pending_approvals FROM tool_approval_requests WHERE status='P
 SELECT execution_mode FROM runtime_execution_modes WHERE id=1;
 ```
 
-聚合用于部署门禁，不能暴露业务正文或充当租户查询接口。缺表不是零；全部检查点包含过期和孤立状态。一次只读快照也不是排空完成：关闭所有新增Run/TEST/自动任务入口，待治理生命周期收口且所有应用正常退出，启动时仍由V21行锁复核，不手工改模式表。
-
-2026-10-12首轮Rocky复核时，候选项目MySQL为V20、170条Run中8条RUNNING，候选PostgreSQL仅V1；历史见[评估账本](superpowers/progress/2026-10-12-harness-controlled-enablement-ledger.md)。随后用户明确正式数据集为Rocky MySQL `cm_agent`，私有逻辑备份实际隔离还原、全表数据匹配；副本迁移/门禁拒绝通过后，原库已正常补齐V21并保持react，全部业务数据迁移前后相同。迁移刚完成时170条Run仍有8条RUNNING，TEST22条全终态、检查点0、待审批0；无已存工具/完成记录不足以证明旧调用没有副作用。
-
-用户随后确认8条旧Run为已中断测试。先在实际还原副本验证事务回滚、重复执行与排空模式往返，再由现有Run/Audit仓储、固定ID/归属/原状态与共享短事务逐项收口为FAILED，新增8条终态审计及8条修复审计，原输入、消息、旧审计和其他Run保留。G4结束时非终态Run/TEST、全部检查点/待审批均0，原库仍react；此项操作不是通用的自动修复API，不应据此扫描任意历史Run强制终结。
-
-**Rocky生产历史阻塞**：修复前实际连接来自本机IDE的mysql profile实例且bootstrap admin=true。通过Spring Admin正常关闭项目上下文，HTTP/数据库连接释放，当时IDE JVM仍存活，未强杀。用户随后明确Rocky生产，已准备[生产装配文件](../scripts/rocky-harness/README.md)，远端/home/cm-agent-production暂存同包、production/react配置和5个旧密文副本，secrets尚空。前置检查实际拒绝七个缺失Secret，未启动生产应用。生产身份/最小权限DB账号、全部实例退出和旧主密钥/密文真实恢复仍须满足，数据库还原和文件副本不等于全系统恢复。2026-10-13用户改为本机运行，该生产路径移出本次范围，详细历史保留在[接续账本](superpowers/progress/2026-10-12-harness-drain-readiness-ledger.md)。
+一次只读快照不等于排空完成：须先关闭新增 Run/TEST/自动任务入口、等待在途运行安全退出并停止全部实例，再由启动期 V21 行锁复核，禁止手工 `UPDATE runtime_execution_modes`。
 
 ### 本机 Windows 的 Harness 开发运行
 
-2026-10-13实际启动目标为Windows本机，沿用Rocky MySQL `cm_agent`、既有管理员及原密钥。使用JDK21、`mysql`开发profile、真实AgentScope、`harness`，关闭fake与当前不可达的可选Studio，仅监听127.0.0.1:8080。健康UP、登录页200、真实登录及现有DeepSeek无工具Run已通过；3个临时验收Agent均停用，失败记录保留。原库V21/harness，173Run与22TEST全终态，全部检查点/待审批0。另一个GLM配置返回上游HTTP429/code1113/余额不足；单模型成功不代表全部Provider可用。
+Windows 本机开发运行 Harness 时，服务端默认使用 `local` Profile（`application-local.yml` 已默认开启 `jdbc`、`harness` 与工具审批并自动加载仓库根目录 `.env`；原历史 `mysql` profile 已移除，见 [Profile 选择](configuration.md#profile-选择)）。
 
-当前实例正在运行时先检查健康和进程，不重复启动。重启需正常关闭旧服务，另开终端持有SSH转发；本轮已验证的物理网卡源地址为192.168.0.159，地址变化后需重新核对：
-
-```powershell
-ssh -b 192.168.0.159 -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -L127.0.0.1:13306:127.0.0.1:3306 rocky
-```
-
-在第二个PowerShell终端、仓库根目录检查并前台启动：
-
-```powershell
-./scripts/start-local-harness.ps1 -CheckOnly
-./scripts/start-local-harness.ps1
-```
-
-[启动脚本](../scripts/start-local-harness.ps1)固定本轮已核验候选包摘要，显式使用`F:/java21/bin/java.exe`；包位于忽略的`cm-agent-server/target/harness-local-runtime/cm-agent-server.jar`。源码变化须重新构建并核验包，不继续拿旧包证明新源码。脚本从当前进程或已有`.env`仅内存读取模型主密钥，其他旧密钥/目录由现有mysql外部配置加载，不生成或复制密钥；日志放在当前用户专属目录。`-CheckOnly`证明格式和连接前置条件，不证明全部密文恢复或模型额度。
-
-访问[本机控制台](http://127.0.0.1:8080/console/v2/login.html)，使用原有管理员账号。正常停止时先对服务终端Ctrl+C，待Java退出/数据库连接释放后再关闭SSH终端。仅供本机开发，bootstrap管理员及原开发JWT配置不用于生产开放入口。本轮未重新验收技能容器、审批、停止、产物恢复或生产身份。
-
-当时同库模式已经变为 harness；当时源配置的默认值仍为 react。重新用IDE/react启动前必须按上述统一排空切换流程处理，不能直接SQL改模式或混合旧实例。Rocky生产七Secret及真实恢复条件仍未完成，暂存资产保留。
+- 常规开发启停优先使用统一管理脚本 [manage-local-runtime.ps1](../scripts/manage-local-runtime.ps1)（见 [本机运行管理脚本](#本机运行管理脚本)）。
+- 如需以前台单实例脚本排查 Harness 候选包启动，可使用 [start-local-harness.ps1](../scripts/start-local-harness.ps1)（源码变化后须先重新构建并核验可执行 JAR，且使用 `--spring.profiles.active=local` 与 `.env` 注入凭据）。
+- 启动前先检查 `http://127.0.0.1:8080/actuator/health` 避免重复拉起；控制台默认访问 `http://127.0.0.1:8080/`（自动跳转至 V3 登录页 `/console/v3/login.html`）。如本地共享同一数据库并在 `harness` 与 `react` 间切换，仍须遵循上述排空流程，禁止直接改表或混跑旧实例。
 
 ## 健康检查
 
@@ -208,11 +184,11 @@ MCP 在提交基线中默认关闭，实际开关以部署配置为准。启用 
 
 ## Flyway 运维
 
-- 迁移文件位于 `cm-agent-persistence/src/main/resources/db/migration`。
-- 不修改已经发布的 `V1__init_schema.sql`；阶段2通过新增 `V2__add_runtime_query_indexes.sql` 和 `V3__add_tool_calls_created_at_index.sql` 支持 Run、ToolCall、Audit 查询。
-- 发布前备份数据库，记录 `flyway_schema_history` 当前版本，并在变更窗口观察迁移日志。
-- 迁移失败时停止应用切流，不执行全局清理；按数据库备份和发布回滚预案处理。
-- 生产可由发布账号执行 DDL，再使用最小权限运行账号提供服务。
+- 迁移脚本位于 `cm-agent-persistence/src/main/resources/db/migration`，由 `CmAgentFlyway` 按当前 JDBC 方言组合加载：**8 个公共迁移**（根目录 `V1`–`V7`、`V14`）+ **29 个方言迁移**（`postgresql/` 或 `mysql/` 下 `V8`–`V13`、`V15`–`V37`），单方言合计 **37 个迁移脚本（当前至 V37）**，绝不混载另一方言目录。完整版本分组见 [部署指南 · Flyway 与数据库迁移](deployment.md#flyway-与数据库迁移)。
+- 严禁修改已发布的既有迁移文件（如 `V1__init_schema.sql`）；所有结构变更必须通过新增更高版本双库迁移并附带中文原生表/字段注释完成。
+- **MySQL 8.4 排序规则注意事项**：新建空库应保持 MySQL 8.4 默认排序规则 `utf8mb4_0900_ai_ci`。若手工指定 `utf8mb4_unicode_ci`，`V19` 的 `skill_artifacts` 外键会因排序规则与既有租户表不一致而失败；须在建库阶段修正，不得改写已发布迁移规避。
+- 重点关注含运行门禁或容量变化的节点：`V20`（MySQL 检查点扩容 `LONGTEXT`）、`V21`（执行模式排空门禁）、`V35`（会话软删除与 Run Token 用量）、`V36`（V3 系统配置热覆盖表与 `settings:*` 权限）与 `V37`（本机导入上限放宽至 16 文件 / 256KB / 512KB / 90d）。
+- 发布前备份数据库，记录 `flyway_schema_history` 当前版本，并在变更窗口观察迁移日志；迁移失败时停止应用切流，不执行全局清理，按数据库备份和发布回滚预案处理。生产可由发布账号执行 DDL，再使用最小权限运行账号提供服务。
 
 ## 日志与告警
 
@@ -234,7 +210,12 @@ MySQL 的 `23000` 结合厂商编号区分约束错误。数据库原因使用�
 
 日志、审计响应和运维导出不得包含 JWT secret、数据库密码、模型 API Key、完整 JDBC URL、原始 prompt、工具输入输出或堆栈中的敏感配置。敏感字段只保留脱敏摘要和可关联的资源 ID。
 
-`memory` 仅限开发和测试；其运行、工具调用和审计数据会在进程重启后丢失，不得作为生产故障恢复方案。metrics、集中式追踪和自动化容量告警尚未在阶段3交付。
+`memory` 仅限开发和测试；其运行、工具调用和审计数据会在进程重启后丢失，不得作为生产故障恢复方案。metrics、集中式追踪和自动化容量告警尚未在当前阶段交付。
+
+### V3 系统配置热生效与双栏运行记录排障
+
+- **系统配置页（`/console/v3/settings.html`）**：具备 `settings:read` 即可只读核查 8 大分组的当前生效值、部署基线值、脱敏基础设施/密钥就绪状态与 `execution-mode` 只读排空计数（便于切换前快速判断是否存在在途 Run/TEST/检查点）。具备 `settings:write` 在线调整白名单热生效项或恢复部署默认值时，必须填写中文变更原因并同步落库严格审计（`SETTINGS_UPDATE`）；并发修改返回 `409 SYSTEM_SETTINGS_CONFLICT`，刷新后复核版本重试。生产 Profile 下强行开启明文 HTTP 会被 `403 SYSTEM_SETTINGS_FORBIDDEN_BY_PROFILE` 拦截。
+- **双栏运行记录工作台（`/console/v3/runs.html`）**：日常排障可通过左侧 Agent/状态筛选快速定位失败或拒绝的 Run，右侧查看结构化错误信息（`errorCode`/`errorId`）、Token 用量、受治理工具调用明细及关联的项目上下文/受控操作对账状态，再用同一 `errorId` 检索后台脱敏日志。
 
 ## Harness 审批状态与停止合同
 
@@ -301,6 +282,7 @@ T9 建立导入存储基线，T10 提供受控上传 API 和 owner 隔离；后�
 密文删除后保留零正文的`.deleted`标记、锁文件及数据库tombstone，用于阻止过期上传者在GC后重新发布；它们与已知批次关联，不属于可任意删除的孤立文件。不得仅把数据库置为reclaimed却跳过真实删除，也不得手工删除这些围栏来恢复导入。发现清理失败时，以日志的errorId及WORKSPACE_IMPORT_CLEANUP_FAILED定位；日志不含资料、文件名、底层路径或凭据。关闭新上传不应移除已配置的卷/密钥，既有到期清理仍需访问它们。
 
 回退不反向迁移或删除导入表。使用 IMPORTED 时，先禁止新增导入及绑定、排空活动/待审批 Run，再保留元数据、密文和密钥备份；不识别 IMPORTED 的旧实例不能接管此类运行。T9 形成时运行入口拒绝 IMPORTED；后续已接入条件化绑定和运行，原三态功能保持原边界。
+
 ### T10结果未知、拒绝审计和兼容边界
 
 客户端每次明确确认生成新的requestId；创建响应未知先GET by-request，已知批次先GET状态，不能自动重试写请求。DRAFT保留配额；同一次确认不重复创建，已确认文件不覆盖。complete会复核全部真实密文，可恢复“密文已落盘但接收确认未提交”的崩溃窗口。丢失/损坏的已确认密文失败关闭；不能重新从用户电脑路径读取或换成DEFAULT。
@@ -313,18 +295,18 @@ HTTP正文总等待5秒、4个无队列读取槽；真实底层流若不响应�
 
 ## 本地项目开发工作区运维
 
-当前功能未发布，`cm-agent.local-projects.enabled` 的属性初始值为关闭，工作树或外部部署配置可以覆盖；实际值见[配置说明](configuration.md#当前工作树配置快照)。仅支持 Windows x64 上 Server 与项目同机的交互式桌面 `local`/`test` 部署，不适用于远程网页选择用户电脑目录或 Windows 无桌面服务。配置前置条件、工具链字段和固定预算见[本地项目配置](configuration.md#本地项目开发工作区)。该功能在原目录操作，不复制项目，不要求 Git；所有变更和命令仍应使用已有版本管理与独立备份。
+当前功能未公开发布，`cm-agent.local-projects.enabled` 的属性初始值及 `application-local.yml` 默认值均为关闭，外部或 `.env` 配置可显式覆盖（配置层次见 [内置配置层次与单位约定](configuration.md#内置配置层次与单位约定)）。仅支持 Windows x64 上 Server 与项目同机的交互式桌面 `local`/`test` 部署，不适用于远程网页选择用户电脑目录或 Windows 无桌面服务。配置前置条件、工具链字段和固定预算见[本地项目配置](configuration.md#本地项目开发工作区)。该功能在原目录操作，不复制项目，不要求 Git；所有变更和命令仍应使用已有版本管理与独立备份。
 
 ### 启用与首次核验
 
-1. 按既有流程备份数据库，升级对应 PostgreSQL/MySQL 方言到 V26，保留 V1–V25 原文；不得手工删除来源见证、绑定或操作记录来回退 DEFAULT。项目仓储、绑定、操作和严格审计的 `JdbcClient`/`TransactionTemplate` 须共用 DataSource。
+1. 按既有流程备份数据库，升级对应 PostgreSQL/MySQL 方言至当前迁移头（本地项目表自 V26 引入，保留既有迁移原文）；不得手工删除来源见证、绑定或操作记录来回退 DEFAULT。项目仓储、绑定、操作和严格审计的 `JdbcClient`/`TransactionTemplate` 须共用 DataSource。
 2. 为运行账号预建一个新的空私有本机状态目录，检查所有者和 ACL，仅允许可信所有者、固定 SID 的 SYSTEM/Administrators；确认不是应用工作目录、其重叠目录、用户主目录及其祖先、网络卷或链接。不要为了启用功能批量修改用户项目 ACL。保留稳定节点 ID、原持久模型凭据主密钥和状态目录；不可生成临时替代品。
 3. 默认显式监听 `127.0.0.1` 或 IPv6 回环并配置精确回环页面源，关闭转发头和 Studio，启用 JDBC 与真实 ReAct/受控 Harness 审批运行时。确有远程访问需要时，须先评估远端用户可操作 Server 本机项目的风险，再按[配置说明](configuration.md#本地项目开发工作区)显式开启非回环访问、配置精确来源并落实 HTTPS、防火墙和网络隔离；原生窗口仍在 Server 桌面打开。一次只允许一个实例持有私有状态锁；配置不完整、锁占用或恢复失败时应拒绝启动，不能改用无锁、memory 或模拟运行时绕过。
 4. 在隔离的自建测试项目验证原生窗口的“使用此文件夹”与“取消”。取消不应生成可消费目录票据；原生对话框仍需在桌面关闭，服务不强制操作用户窗口。关闭后才重新发起选择，不循环弹窗。登记项目不接受手写宿主绝对路径。
-5. 分别配置原主体的四项项目明细权限、Agent 运行/审批权限及工具管理权限。当前本机 bootstrap 登录通过默认空的 `cm-agent.local-projects.bootstrap-permissions` 显式追加所需项目权限，完整开发需列出 `project:read`、`project:write`、`project:execute`、`project:manage`，随后重新登录；不接受通配符、重复或非项目权限，关闭功能时不追加。新建项目会话要求 `project:manage`、`tool:grant`、`agent:run`，服务端会登记固定目录并补齐所选 Agent 的缺失 `project_*` grant；已有合法授权不重复覆盖，普通用户权限不会自动提升。先核验目录/文本/搜索和固定 Agent 会话，再在自建文件上验证精确文件提案、HIGH 拒绝/批准、外部修改冲突、条件撤销。
+5. 分别配置原主体的四项项目明细权限、Agent 运行/审批权限及工具管理权限。Java 默认及 `test` Profile 下 `cm-agent.local-projects.bootstrap-permissions` 为空，`application-local.yml` 已预置上述四项开发权限；其他非生产环境按需显式列出并重新登录。为项目 Agent 授权固定工具支持分级档位接口 `GET/PUT /api/projects/tools/agents/{agentId}`（`NONE`/`READ_ONLY`/`READ_WRITE`/`FULL`，V3 聊天页亦提供一键开启）及兼容的 `POST` 补齐接口；已有合法拒绝不静默覆盖，普通用户权限不会自动提升。先核验目录/文本/搜索和固定 Agent 会话，再在自建文件上验证精确文件提案、HIGH 拒绝/批准、外部修改冲突、条件撤销。
 6. 命令工具链从空配置开始，按需加入经过核实的绝对 `.exe`、固定前缀和显式环境；不扫描 PATH，不继承 Server 全量环境。先用安全夹具验证程序/构建摘要变化会拒绝旧提案、超时、输出截断和本次 Job 进程树停止，再允许项目构建。不要把 `build=true` 当作信任任意项目脚本或免审批。
 
-操作者应通过配置中完全一致的页面来源打开 `/console/v2/projects.html`，不能混用 `localhost`、`127.0.0.1` 或不同端口。API 要求本机项目标记头，默认要求连接双方回环；仅显式启用非回环访问时放宽地址限制，Host、Origin、Fetch Metadata 和转发头检查仍生效。代理或隧道携带转发头会被拒绝；不要通过删除来源检查解决入口错误。每次失败核对页面的中文原因、`errorCode` 和 `errorId`，后台按同号检索，不复制凭据、正文或原始异常到排查记录。
+操作者应通过配置中完全一致的页面来源访问控制台（默认 V3 为 `/console/v3/chat.html`，原 `/console/v3/projects(.html)` 已下线并 302 归位至聊天工作区，项目管理、搜索、对账与工具登记分别位于侧栏菜单、右侧工作台、双栏运行记录页与工具治理页；V2 兼容入口仍保留 `/console/v2/projects.html`），不能混用 `localhost`、`127.0.0.1` 或不同端口。API 要求本机项目标记头，默认要求连接双方回环；仅显式启用非回环访问时放宽地址限制，Host、Origin、Fetch Metadata 和转发头检查仍生效。代理或隧道携带转发头会被拒绝；不要通过删除来源检查解决入口错误。每次失败核对页面的中文原因、`errorCode` 和 `errorId`，后台按同号检索，不复制凭据、正文或原始异常到排查记录。
 
 固定项目工具登记沿用既有工具表；`endpoint` 是非空的 `local-project:KIND` 逻辑标识，不能按地址联网或执行。无需新增迁移，也不能为登记失败去放宽工具表约束；应核对当前版本、登录权限和同号诊断。
 
@@ -368,7 +350,12 @@ HTTP正文总等待5秒、4个无队列读取槽；真实底层流若不响应�
 
 ## Windows x64 桌面版与试装
 
-桌面包自带 Java 21，以当前 Windows 用户身份运行。启动器默认监听 `127.0.0.1:18180` 并打开 V2 聊天页，关闭启动器窗口会依次停止本机服务与内嵌数据库。
+桌面包自带 Java 21，以当前 Windows 用户身份运行，默认监听 `127.0.0.1:18180`；关闭窗口会依次优雅停止本机服务与内嵌数据库。当前提供两种打包外壳与两种数据库运行模式：
+
+| 形态 | 打包脚本 | 默认控制台入口 | 内嵌 PG 16 目录位置 | 适用场景 |
+| --- | --- | --- | --- | --- |
+| **Electron 独立窗口版** | `scripts/package-windows-desktop.ps1` | 原生窗口直达 **V3**（`/console/v3/chat.html`） | `resources\backend\postgres` | 推荐离线单机独立桌面体验（托盘/菜单/单实例） |
+| **`jpackage` 浏览器版** | `scripts/package-windows-pilot.ps1` | 系统浏览器打开 **V2**（`/console/v2/chat.html`） | `app\postgres`（离线模式）或无（外部 JDBC） | 兼容既有 MSI / AppImage 试装与外部数据库环境 |
 
 18180 被其他程序占用时，启动器会自动改用系统分配的回环临时端口（最多尝试 3 个），本机项目来源白名单随实际端口生成。浏览器 localStorage 按端口隔离，换端口后控制台的本地偏好需要重新设置，因此仍优先使用固定端口。通过 `CM_AGENT_PILOT_PORT` 显式指定的端口不会回退，端口被占用时启动失败，窗口显示错误码 `PILOT_PORT_UNAVAILABLE` 和诊断编号。
 
@@ -376,11 +363,11 @@ HTTP正文总等待5秒、4个无队列读取槽；真实底层流若不响应�
 
 ### 离线单机模式（免数据库配置，内嵌 PostgreSQL 16）
 
-安装包内置了 `app\postgres`（或配置了 `CM_AGENT_PILOT_POSTGRES_DIR`）且未显式指定 `external` 时，启动器自动进入离线单机模式，默认数据目录为独立的 `%LOCALAPPDATA%\CM Agent Desktop Data`（可通过 `CM_AGENT_PILOT_HOME` 覆盖），避免被同机历史试装目录中的 `pilot.properties` 干扰：
+安装包内置了 PostgreSQL 16（`jpackage` 为 `app\postgres`，Electron 为 `resources\backend\postgres`，或经 `CM_AGENT_PILOT_POSTGRES_DIR` 指定）且未显式指定 `external` 时，启动器自动进入离线单机模式，默认数据目录为独立的 `%LOCALAPPDATA%\CM Agent Desktop Data`（可通过 `CM_AGENT_PILOT_HOME` 覆盖），避免被同机历史试装目录中的 `pilot.properties` 干扰：
 
-1. **内嵌数据库：** 自动查找打包进应用镜像的 `app\postgres`（或环境变量 `CM_AGENT_PILOT_POSTGRES_DIR`）中的 PostgreSQL 16 运行时，首次运行自动执行 `initdb`（UTF-8、`--locale=C`、`scram-sha-256`）并在空闲回环端口启动数据库，自动建库 `cm_agent` 并运行全部 29 个 PostgreSQL Flyway 迁移。
+1. **内嵌数据库：** 自动查找内置 PostgreSQL 16 运行时，首次运行自动执行 `initdb`（UTF-8、`--locale=C`、`scram-sha-256`）并在空闲回环端口启动数据库，自动建库 `cm_agent` 并运行全部 **37 个 Flyway 迁移脚本**（8 个公共迁移 + 29 个 PostgreSQL 方言迁移，当前至 `V37`）。
 2. **自动密钥管理：** 首次启动自动使用加密安全随机数生成内嵌数据库密码、JWT 签名密钥、256 位 AES 模型凭据主密钥与初始管理员密码，写入当前登录用户的 Windows 凭据管理器（前缀 `CM-Agent/Desktop/`）；数据目录中的 `desktop-meta.properties` 仅保存节点标识和凭据引用，不存明文秘密。后续启动时凭据缺失会拒绝启动（错误码 `PILOT_CREDENTIAL_UNAVAILABLE`），不会覆盖既有主密钥。
-3. **一键免密打开与手工登录：** 启动器窗口点击「打开聊天」时会签发仅限本机回环、60 秒有效的一次性登录票据，浏览器直接写入 HttpOnly 会话 Cookie 并进入 V2 聊天页。需要在无痕窗口或其他标签页手工登录时，可点击窗口上的「复制管理员密码」复制 `admin` 账号密码。
+3. **一键免密打开与手工登录：** 启动器签发仅限本机回环、60 秒有效的一次性登录票据，直接写入 HttpOnly 会话 Cookie 进入控制台（Electron 壳直达 V3，jpackage 启动器打开 V2）。需要在无痕窗口或其他标签页手工登录时，可通过「复制管理员密码」获取 `admin` 凭据。
 4. **高级覆盖：** 如需在离线单机版登记受信任的本机命令工具链，可在数据目录新增可选的 `desktop-override.properties`；其中的配置优先级低于固定安全项与凭据库秘密，不能覆盖监听地址、数据库凭据或密钥。
 
 ### 独立窗口桌面版（Electron 外壳 + 内嵌 PostgreSQL 16）
@@ -415,7 +402,7 @@ mvn -q -pl cm-agent-server -DskipTests package spring-boot:repackage
 3. 管理员预先配置模型和项目 Agent，并通过 `POST /api/projects/tools/agents/{agentId}` 为该 Agent 准备固定项目工具授权。聊天页选择项目模式与 Agent，再点击「选择文件夹」。新会话的项目绑定从创建起固定。
 4. 聊天页默认「高风险时询问」。三档均只使用已获准项目及工具链，命令参数采用部署配置的固定组合。文件修改、命令执行和发给在线模型的项目片段按当前 Run 的授权决定执行或显示审批。
 
-启动失败时按窗口显示的诊断编号查询数据目录下的 `launcher.log`；离线单机模式内嵌数据库日志位于数据目录的 `postgres.log`。常见稳定错误码包括：`PILOT_POSTGRES_MISSING`（未找到内嵌 PostgreSQL 16）、`PILOT_POSTGRES_VERSION_UNSUPPORTED`（非 16 主版本）、`PILOT_POSTGRES_DATA_CORRUPT`（`pgdata` 损坏或非空无版本标记）、`PILOT_POSTGRES_INIT_FAILED` / `PILOT_POSTGRES_START_FAILED`、`PILOT_POSTGRES_ALREADY_RUNNING`、`PILOT_CREDENTIAL_UNAVAILABLE` 和 `PILOT_PORT_UNAVAILABLE`。
+启动失败时按窗口显示的诊断编号查询数据目录下的 `launcher.log`；离线单机模式内嵌数据库日志位于数据目录的 `postgres.log`。常见稳定错误码包括：`PILOT_POSTGRES_MISSING`（未找到内嵌 PostgreSQL 16）、`PILOT_POSTGRES_VERSION_UNSUPPORTED`（非 16 主版本）、`PILOT_POSTGRES_DATA_CORRUPT`（`pgdata` 损坏或非空无版本标记）、`PILOT_POSTGRES_INIT_FAILED` / `PILOT_POSTGRES_START_FAILED`、`PILOT_POSTGRES_ALREADY_RUNNING`、`PILOT_CREDENTIAL_UNAVAILABLE`、`PILOT_PORT_UNAVAILABLE`、`PILOT_ALREADY_RUNNING`（已有同数据目录实例在运行）、`PILOT_JDBC_UNAVAILABLE`（外部 JDBC 模式无法建连）、`PILOT_SERVER_START_FAILED`（后端启动失败）与 `DESKTOP_BACKEND_MISSING`（Electron 壳缺失后端运行时目录）。
 
 构建需要 Windows x64、JDK 21（构建 MSI 另需 WiX v3；免安装绿色文件夹使用 `-Type AppImage`）。使用 Maven 生成 Spring Boot 可执行 Server JAR，再执行[打包脚本](../scripts/package-windows-pilot.ps1)。打包离线单机版时，通过 `-PostgresZip <官方 PostgreSQL 16 Windows x64 zip>` 或 `-PostgresDirectory <已解压的 PG 16 目录>` 将裁剪后的 `bin`/`lib`/`share` 随包打入 `app\postgres`。脚本在暂存副本中移除内嵌的 `application*` 配置，确保构建机开发配置不会进入安装包。
 
@@ -432,9 +419,9 @@ mvn -q -pl cm-agent-server -DskipTests package spring-boot:repackage
 
 默认 `Target=both`，同时操作服务端和客户端；仅操作一端时使用 `-Target server` 或 `-Target client`。`restart -Build` 会先构建客户端 fat JAR、安装服务端依赖并更新运行包。脚本启动服务端后会等待 `/actuator/health` 返回 200，再启动客户端；停止时先关闭客户端，不删除设备身份或配对关系。
 
-默认路径可通过 `ProjectRoot`、`RuntimeDirectory`、`JavaHome`、`MavenExecutable`、`Port` 和 `TimeoutSeconds` 覆盖。日志位于运行目录的 `server-8080.*.log` 与 `client-run.*.log`。脚本只从 `.env` 写入进程环境，不显示密钥值；它不是 Windows 服务，电脑重启后仍需手动执行 `start`。
+默认路径可通过 `-ProjectRoot`、`-RuntimeDirectory`、`-JavaHome`、`-MavenExecutable`、`-Port` 和 `-TimeoutSeconds` 覆盖（注意：Windows 版脚本中的默认路径含历史开发机默认值，在其他主机运行前务必按本机环境显式传入 `-JavaHome`、`-MavenExecutable` 与 `-RuntimeDirectory`）。日志位于运行目录的 `server-8080.*.log` 与 `client-run.*.log`。脚本只从 `.env` 写入进程环境，不显示密钥值；它不是 Windows 服务，电脑重启后仍需手动执行 `start`。
 
-2026-11-17 检查的工作树 `local` 开发配置显式启用了非回环访问；该配置不代表其他机器或正在运行实例的实际生效值，启动前应检查目标环境。基础默认仍要求回环，生产 profile 不允许该能力。Host、Origin、`X-CM-Agent-Local-Project`、Fetch Metadata 和转发头拒绝检查仍然生效，`0.0.0.0` 通配地址不能作为浏览器来源。该模式会让远端会话操作服务端所在电脑的项目文件，属于高风险管理；应使用 HTTPS、防火墙和网络隔离，不需要时关闭非回环访问。
+当前内置 `application-local.yml` 默认监听回环 `127.0.0.1` 并关闭非回环访问；如需局域网联调，须通过 `.env` 显式开启 `CM_AGENT_SERVER_ADDRESS=0.0.0.0` 及对应的非回环白名单开关。生产 profile 严禁启用本机项目非回环访问；Host、Origin、`X-CM-Agent-Local-Project`、Fetch Metadata 和转发头拒绝检查始终生效，`0.0.0.0` 通配地址不能作为浏览器来源。启用非回环访问会让远端会话操作服务端所在电脑的项目文件，属于高风险操作，必须配合 HTTPS、防火墙和网络隔离并在不需要时关闭。
 
 Linux 使用 [manage-local-runtime.sh](../scripts/manage-local-runtime.sh)，保持相同的动作和目标语义：
 
@@ -460,9 +447,7 @@ scripts/manage-local-runtime.sh start --target client \
 
 脚本需要 `python3` 为客户端提供伪终端，并等待 Java 关闭终端回显后再输入单行口令；口令不会出现在命令行、普通日志或终端转录中。缺少 `python3` 时脚本拒绝启动 PASSWORD 身份，不会退化到明文或弱口令方案。
 
-2026-11-05 已在 Rocky Linux 9.3、JDK 21、MySQL 8.4 和当前真实工作树上完成 `restart --build` 验收：Flyway v28、服务端 HTTP 200、真实 Linux 设备配对 ACTIVE、客户端持续完成签名挑战。该次构建使用主机现有 Maven 3.6.3 成功，但生产环境仍按项目要求使用 Maven 3.9+。
-
-MySQL 8.4 新建空库应使用服务器默认的 `utf8mb4_0900_ai_ci`。若手工指定 `utf8mb4_unicode_ci`，V19 的 `skill_artifacts` 外键会因排序规则与既有租户表不一致而失败；该错误应在建库阶段修正，不能修改已发布迁移规避。
+2026-11-05 已在 Rocky Linux 9.3、JDK 21、MySQL 8.4 上完成 `restart --build` 验收：Flyway v28、服务端 HTTP 200、真实 Linux 设备配对 ACTIVE、客户端持续完成签名挑战。该次构建使用主机现有 Maven 3.6.3 成功，但生产环境仍按项目要求使用 Maven 3.9+。（MySQL 8.4 默认排序规则 `utf8mb4_0900_ai_ci` 要求已统一归入 [Flyway 运维](#flyway-运维)。）
 
 在同一验收实例上，真实 DashScope `qwen-plus` 已通过 `FULL_ACCESS + READ_ONLY` 单轮授权调用 `local_client_read_files`。Run、工具调用和本机操作均为 `SUCCEEDED`，最终结果包含客户端侧文件原文。目标 Linux 无法直连模型时应配置受控 HTTPS 出网代理；该代理必须只对回环或受信网段开放，不得把模型 API Key 写入代理日志或命令行。
 

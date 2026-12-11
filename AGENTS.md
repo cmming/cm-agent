@@ -48,7 +48,7 @@
   }
 
   // 正例：解释框架隐式行为，回答“为什么不需要先查重”
-  // AgentScope 2.0.0 的 ToolRegistry#register 内部已完成幂等校验，
+  // AgentScope 2.0.2 的 ToolRegistry#register 内部已完成幂等校验，
   // 重复注册同名工具会被静默忽略而非抛异常，因此这里无需先查重。
   for (Tool tool : tools) {
       registry.register(tool);
@@ -66,35 +66,34 @@
 
 ## 项目定位
 - CM Agent 是基于 AgentScope Java 的企业级智能体开源底座。
-- 当前阶段覆盖 Java SDK/Core、Spring Boot Starter、独立服务端、轻量控制台、工具治理（含动态 HTTP 工具与 MCP 发布）、多租户、RBAC、JWT、安全审计和 JDBC 持久化基线。
+- 当前阶段覆盖 Java SDK/Core、Spring Boot Starter、独立服务端、多版本轻量控制台（默认 V3，兼容 V2/V1）、工具治理（含动态 HTTP 工具与 MCP 发布）、Skill 版本与 Python 沙箱、多租户、RBAC、JWT、严格审计、JDBC/Flyway 持久化，以及按条件启用的本地/设备项目与 Windows 离线单机桌面壳。
 - 代码应优先服务后端长期演进：清晰分层、租户隔离、权限可审计、配置可生产化。
 
 ## 技术栈
 - Java: POM 要求 Java 21，`maven.compiler.release=21`。构建前用 `java -version` 和 `mvn -v` 确认 Maven 运行在 JDK 21。
 - Maven: 多模块项目；当前文档要求 Maven 3.9+，当前环境曾解析到 Maven 3.9.4。项目没有 Maven Wrapper。
-- Spring Boot: 3.5.0；使用 Web MVC、Security、Actuator、Validation、Auto Configure。
+- Spring Boot: 3.5.0；使用 Web MVC、Security、Actuator、Validation、Auto Configure；大小类配置统一支持 Spring `DataSize` 单位（如 `32KB`/`4MB`）并兼容纯字节数。
 - API 文档: springdoc OpenAPI 2.8.9。
 - JWT: JJWT 0.13.0。
-- AgentScope: `agentscope-core` 2.0.2；Provider 扩展由 adapter 模块按需引入，并保持 optional 依赖；父 POM 另管理 `agentscope-extensions-model-openai`/`agentscope-extensions-model-dashscope`，server 额外依赖 `agentscope-extensions-studio`（AgentScope Studio 集成，见 `cm-agent-server` 的 `com.cmagent.server.config.AgentScopeStudioConfiguration`）。示例模块另依赖同版本的 `agentscope-extensions-redis`，只用于 Redis AgentState 示例，不代表生产 Server 使用 Redis 持久化。
+- AgentScope: `agentscope-core` 与 `agentscope-harness` 2.0.2；Provider 扩展由 adapter 模块按需引入，并保持 optional 依赖；父 POM 另管理 `agentscope-extensions-model-openai`/`agentscope-extensions-model-dashscope`，server 额外依赖 `agentscope-extensions-studio`（AgentScope Studio 集成，见 `cm-agent-server` 的 `com.cmagent.server.config.AgentScopeStudioConfiguration`）。示例模块另依赖同版本的 `agentscope-extensions-redis`，只用于 Redis AgentState 示例，不代表生产 Server 使用 Redis 持久化。
 - MCP: Server 以 `io.modelcontextprotocol.sdk:mcp-core`/`mcp-json-jackson2` 2.0.0 提供已发布工具的 MCP Streamable HTTP 端点，见 `cm-agent-server` 的 `com.cmagent.server.mcp` 包。`cm-agent-examples/dashscope-mcp-agent` 将客户端 SDK 固定为 0.17.0；依赖树实测为 AgentScope Core 2.0.2 与 MCP SDK 0.17.0。MCP 2.0.0 的 `McpSchema.Tool#inputSchema()` 返回类型与 AgentScope 客户端所引用的方法签名不兼容，可能在运行时触发 `NoSuchMethodError`，因此不要把 Server 的 2.0.0 覆盖到该示例。
 - 测试依赖: 根 POM 导入 Testcontainers BOM 2.0.5；但当前 `mvn -pl cm-agent-server -am dependency:tree -Dverbose -Dincludes=org.testcontainers:*` 实际解析为 1.21.0（由 Spring Boot BOM 管理）。版本属性、导入 BOM 和最终解析版本不一致；调整依赖前先核实 effective POM 与完整依赖树，不要把 BOM 声明版本当成测试运行版本。
-- Server 新增依赖: `commons-compress` 1.27.1 用于 Skill ZIP 资源解析，`com.networknt:json-schema-validator` 2.0.0 用于 HTTP 工具参数 Schema 校验；Maven 版本核对以实际解析结果为准。
-- 数据库: 默认 memory，可通过 `cm-agent.persistence.mode=jdbc` 使用 JDBC/Flyway；目标为 PostgreSQL/Supabase PostgreSQL 和 MySQL。
-- 本地数据库: `docker compose up -d mysql postgres`（如需 Redis agent state 示例再加 `redis`）。
-- 本地启动必须显式选择 profile（local/test），无 profile 不会自动加载 local；可用环境变量 `$env:CM_AGENT_PROFILE='test'; mvn -pl cm-agent-server -am spring-boot:run`，或 `--spring.profiles.active=local` 参数方式。
-- AgentScope Studio 本地调试约定见 `README.md`（server 已集成 `agentscope-extensions-studio`）。
-- 依赖核对: `mvn -pl <module> dependency:tree` 或加入 `-Dverbose` 检查 BOM 冲突，版本异常时以最终解析结果为准。
+- Server 关键依赖与编译约束: `commons-compress` 1.27.1（Skill ZIP 解析）、`com.networknt:json-schema-validator` 2.0.0（HTTP 工具参数校验）、`net.java.dev.jna:jna` 5.17.0（Windows 原生 SID ACL 校验）、`com.github.mwiede:jsch` 2.28.7（远程 Docker SSH 密码内存通道）；`lombok` 为 `provided` 依赖，`cm-agent-server/pom.xml` 的 `annotationProcessorPaths` 必须同时保留 `lombok` 与 `spring-boot-configuration-processor`，避免 `@Slf4j` 或 Spring 配置元数据缺失。
+- 持久化与 Profile 分层: Starter 属性默认 `memory`，Server 内置 Profile 已收敛为 `local`（默认激活，经 `application.yml` 的 `${CM_AGENT_PROFILE:local}`，自动可选加载根目录 `.env`，默认 `jdbc` + `harness`）、`test`（`memory` + `fake`）与 `production`（分组别名 `prod`/`supabase`，强制 `jdbc` + 真实运行时 + 生产安全门禁）。显式将 Profile 置空时 `ProfileSafetyValidator` 会拒绝启动。数据库目标为 PostgreSQL 16 / Supabase PostgreSQL 与 MySQL 8.4（Flyway 公共 + 方言双目录，当前至 `V37`）。
+- 桌面端外壳: `cm-agent-desktop`（非 Maven 模块）基于 Electron 35 + Java 21 + 内嵌 PostgreSQL 16 提供 Windows 离线单机独立窗口形态。
 
 ## 目录结构约定
 - `cm-agent-api`: 对外共享 API 类型，如分页、租户上下文、主体引用、错误码。
-- `cm-agent-core`: 领域模型、运行时接口、工具接口、安全策略和 Repository 接口。
-- `cm-agent-persistence`: JDBC Repository 实现、Flyway 迁移和数据库集成测试。
+- `cm-agent-core`: 领域模型、运行时接口、工具接口、安全策略和 Repository 接口（零 Spring/JDBC/AgentScope 依赖）。
+- `cm-agent-persistence`: JDBC Repository 实现、Flyway 公共与双库方言迁移和数据库集成测试。
 - `cm-agent-spring-boot-starter`: Starter 自动配置、`cm-agent` 配置属性和默认 Bean。
-- `cm-agent-server`: Spring Boot 应用入口、Web Controller（`com.cmagent.server.web`）、安全配置（`com.cmagent.server.security`，含 `SecurityConfig`、`JwtAuthenticationFilter`、`BootstrapAdminConfiguration`、`ProfileSafetyValidator`）、运行编排（`com.cmagent.server.runtime`，含 `RunExecutionService`、`ConversationService`、`ToolApprovalService`、`GovernedToolExecutionService`）、配置（`com.cmagent.server.config`，含 AgentScope Studio 集成与模型凭据加密）、审计、memory store、诊断日志（`com.cmagent.server.diagnostic.ErrorDiagnosticLogger`）、MCP Streamable HTTP 端点（`com.cmagent.server.mcp`）。
-- `cm-agent-console` 提供轻量控制台，由 server 引入。各版本入口见 [README](README.md#服务访问与控制台)。
+- `cm-agent-server`: Spring Boot 应用入口、Web Controller（`com.cmagent.server.web`）、安全配置（`com.cmagent.server.security`，含 `SecurityConfig`、`JwtAuthenticationFilter`、`BootstrapAdminConfiguration`、`ProfileSafetyValidator`）、运行编排（`com.cmagent.server.runtime`，含 `RunExecutionService`、`ConversationService`、`ToolApprovalService`、`GovernedToolExecutionService`）、系统配置热生效与凭据加密（`com.cmagent.server.config`/`service`）、桌面离线桥接（`com.cmagent.server.desktop`）、审计、memory store、诊断日志（`com.cmagent.server.diagnostic.ErrorDiagnosticLogger`）、MCP Streamable HTTP 端点（`com.cmagent.server.mcp`）。
+- `cm-agent-console`: 提供多版本轻量控制台静态资源与前端单测，由 server 引入。各版本入口见 [README](README.md#服务访问与控制台)。
 - `cm-agent-agentscope-adapter`: AgentScope 运行时适配层；零 Spring/JDBC 依赖，AgentScope 依赖均为 optional，嵌入式使用者须自行装配；模型/工具超时默认 60s/30s，模型重试 1-5 次，工具固定单次尝试不重试，工具桥接器不得按 endpoint 自动联网、必须经 `ToolInvocationGateway` 二次授权（详见该模块 README）。
+- `cm-agent-local-client`: 可独立分发的本机客户端模块（设备签名配对、挑战认证与受治理设备任务执行）。
+- `cm-agent-desktop`: 非 Maven 的 Windows 离线单机桌面应用外壳（Electron 35 + 内嵌 PostgreSQL 16 集成）。
 - `cm-agent-examples`: 示例工程，当前包含 `starter-local-tool`、`http-tool-client`（动态 HTTP 工具创建与调用示例客户端）和 `dashscope-mcp-agent`（AgentScope 智能体经 MCP Streamable HTTP 调用外部工具 + DashScope 通义千问模型自动决策的最小示例，另含 Redis/JSON 文件 agent state 存储示例类）。
-- `scripts/`: 辅助脚本，如 `export-commit-files.ps1`（提交文件导出工作流）。
+- `scripts/`: 运维、打包与辅助脚本，包含 `manage-local-runtime.{ps1,sh}`（本机 8080 服务端与客户端启停）、`package-windows-{desktop,pilot}.ps1`（Windows 桌面版/试装打包）、`export-commit-files.ps1`（提交文件导出）与 `mkdocs_docs_links.py`（在线文档链接钩子）。
 - 包名保持在 `com.cmagent` 下；新增代码放入最贴近职责的现有包，不为少量代码新建宽泛包。
 
 ## Controller 规则
@@ -177,14 +176,15 @@
 ## 构建和验证命令
 - 环境检查: `java -version`，`mvn -v`，确认 Maven 使用 JDK 21。
 - 全量测试: `mvn -q test`。
-- 快速打包: `mvn -q "-DskipTests" package`。
+- 快速打包: `mvn -q "-DskipTests" package`（生成可执行 Server JAR 须加 `spring-boot:repackage`，详见 [部署指南](docs/deployment.md#构建)）。
 - 单模块测试: `mvn -pl cm-agent-core -am test`。
 - 服务端测试: `mvn -pl cm-agent-server -am test`。
-- 持久化测试: `mvn -pl cm-agent-persistence -am test`，需要 Docker/Testcontainers。
+- 控制台前端单测: `node --test cm-agent-console/src/test/js/*.test.cjs`。
+- 持久化测试: `mvn -pl cm-agent-persistence -am test`，需要 Rocky Linux 容器/Testcontainers。
 - 本地数据库: `docker compose up -d mysql postgres`（如需 Redis agent state 示例再加 `redis`）。
-- 本地启动必须显式选择 profile（local/test），无 profile 不会自动加载 local；可用环境变量 `$env:CM_AGENT_PROFILE='test'; mvn -pl cm-agent-server -am spring-boot:run`，或 `--spring.profiles.active=local` 参数方式。
+- 本地启动: `application.yml` 默认通过 `${CM_AGENT_PROFILE:local}` 激活 `local`（并自动加载根目录可选 `.env`）；推荐使用 `--spring.profiles.active=local` 或 `--spring.profiles.active=test` 显式声明，生产部署必须显式指定 `production`/`prod`/`supabase`。
 - AgentScope Studio 本地调试约定见 `README.md`（server 已集成 `agentscope-extensions-studio`）。
-- 依赖核对: `mvn -pl <module> dependency:tree`，版本异常时以实际解析结果为准。
+- 依赖核对: `mvn -pl <module> dependency:tree` 或加 `-Dverbose` 检查 BOM 冲突，版本异常时以最终解析结果为准。
 
 ## 文档规则
 - 生产文档默认使用中文；英文只能作为补充，不能替代中文说明。

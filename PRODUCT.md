@@ -4,13 +4,13 @@
 
 ## Platform
 
-web
+web / windows-desktop
 
 ## 用户
 
 - 主要用户为平台管理员与开发者，优先满足配置、接入、调试和治理需求。此优先级已于 2026-09-20 由用户确认。
 - 管理员需要理解资源状态、授权范围及操作后果；开发者需要接入模型和工具、验证 Agent 行为，并定位运行失败。
-- 桌面试装版面向需要从电脑上的文件夹开始聊天的使用者。试装环境由管理员准备数据库、模型和项目 Agent，日常使用从聊天页开始。
+- Windows 桌面版（离线单机桌面版与外部 JDBC 试装版）面向需要从电脑本地文件夹直接开始项目聊天的使用者。离线单机版开箱自带内嵌 PostgreSQL 16 与自动密钥管理，日常使用直接从聊天工作区开始；外部 JDBC 试装环境由管理员预先准备数据库、模型和项目 Agent。
 
 ## 产品目的
 
@@ -27,13 +27,13 @@ CM Agent 是基于 AgentScope Java 的企业级智能体开源底座，提供 Ja
 - 首次配置：准备当前租户可用且已启用的模型配置，再创建 Agent，按需要接入和授权工具，随后验证会话或运行。
 - 工具治理：明确工具定义及运行条件，再处理授权和调试；MCP 发布是具有独立校验的治理操作，不代表已获得全部调用权限。
 - 日常使用：会话聊天承载持续交互；运行记录承载执行排查、历史和工具调用详情；审计日志追踪主体操作及结果。三者职责不能仅因内容相关就合并。
-- 桌面项目聊天从当前电脑原生选目录，一个项目可有多个固定归属的会话。桌面试装版在 Windows x64 本机运行后端，使用既有 JDBC 环境。 [试装运维说明](docs/operations.md#windows-x64-桌面试装)
+- 桌面项目聊天从当前电脑原生选目录，一个项目可有多个固定归属的会话。Windows x64 桌面端同时提供**离线单机桌面版**（Electron 独立窗口 + Java 21 + 内嵌 PostgreSQL 16，免配置外部数据库）与**外部 JDBC 试装模式**（连接管理员准备的既有 JDBC 环境），详见 [桌面版与试装运维说明](docs/operations.md#windows-x64-桌面版与试装)。
 - 现有控制台为服务端提供的 HTML、CSS、JavaScript 网页。默认进入 V3 聊天工作区的登录页，V1 和 V2 可通过各自版本入口访问。
-- 本地调试与测试必须显式选择对应运行 profile；示例能力或开发配置不能被宣传为生产默认能力。
+- 服务端本地开发默认激活 `local` profile（按需可切换 `test`），生产与类生产环境必须显式选择严格生产 profile（`production` / `prod` / `supabase`）；示例能力或开发配置不能被宣传为生产默认能力。
 
 ## 能力与约束
 
-- 保留能力总览、模型配置、Agent 管理、工具治理、会话聊天、运行记录和审计日志这些已有业务职责及直接访问页面的能力。
+- 保留能力总览、模型配置、Agent 管理、工具治理、技能管理、会话聊天、运行记录、审计日志、V3 系统配置及按条件启用的本机/设备项目这些业务职责及直接访问入口。
 - 租户归属与权限来自服务端认证上下文；前端隐藏按钮不能替代后端授权、租户过滤和审计。
 - 模型凭据与工具 Secret 不得回显；本地验证账号和密码不得进入文档、页面、日志或版本控制。
 - HTTP 工具执行受服务端网络、安全和资源限制；LOCAL 工具执行器须在服务端注册，不能通过页面上传或编写任意执行代码。
@@ -53,8 +53,8 @@ CM Agent 是基于 AgentScope Java 的企业级智能体开源底座，提供 Ja
 
 - 产品与使用说明：[README.md](README.md)。
 - 运行约束与配置：[docs/configuration.md](docs/configuration.md)、[docs/operations.md](docs/operations.md)。
-- 真实控制台页面：`cm-agent-console/src/main/resources/META-INF/resources/console/v2/`；共享行为：`cm-agent-console/src/main/resources/META-INF/resources/assets/`。
-- 当前迭代记录：`docs/superpowers/progress/2026-09-20-first-agent-onboarding-ledger.md` 与 `docs/superpowers/progress/2026-09-20-tool-workspace-stages-ledger.md`。记录中的验证有时间与范围限制，不等于所有环境都已验收。
+- 真实控制台页面：默认 V3 位于 `cm-agent-console/src/main/resources/META-INF/resources/console/v3/`，兼容 V2 位于 `cm-agent-console/src/main/resources/META-INF/resources/console/v2/`，共享脚本位于 `cm-agent-console/src/main/resources/META-INF/resources/assets/`；Windows 离线桌面壳位于 `cm-agent-desktop/`。
+- 迭代与验收记录：最新工作包索引见 [docs/superpowers/README.md](docs/superpowers/README.md)（早期控制台基线见 `docs/superpowers/progress/2026-09-20-first-agent-onboarding-ledger.md` 与 `docs/superpowers/progress/2026-09-20-tool-workspace-stages-ledger.md`）。记录中的验证有时间与范围限制，不等于所有环境都已验收。
 - 没有为本次初始化提供可核验的客户背书、商业定价、性能基准或合规认证；后续设计不得自行补造。
 
 ## 产品原则

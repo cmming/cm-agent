@@ -1,15 +1,15 @@
 # 配置说明
 
-本文说明服务端配置、安全约束和典型使用条件。启动前必须核对当前代码版本、激活的 profile、外部配置和环境变量；文中属性初始值及提交基线不等于运行实例的实际值，排查时不要输出凭据。
+本文说明服务端配置、安全约束和典型使用条件（基线最后核验于 2026-12-11）。启动前必须核对当前代码版本、激活的 Profile、外部配置与环境变量；文中 Java 属性默认值与 Server 内置基线值不等于运行实例最终值，排查时不要输出凭据。全量 `cm-agent.*` 规范键、允许范围与热生效标记请同步参阅 [全量自定义配置参考](application-custom-reference.yml)。
 
 ## 按场景查找
 
-- 初次启动：[工作树配置快照](#当前工作树配置快照)、[Profile 选择](#profile-选择)、[基础配置](#基础配置)、[JDBC 与 Flyway](#jdbc-与-flyway)。
-- 生产安全：[安全配置](#安全配置)、[生产认证边界](#生产认证边界)、[执行模式与切换](#执行模式与切换)、[V3 系统配置页与热生效边界](#v3-系统配置页与热生效边界)。
-- 模型和工具：[模型配置管理](#模型配置管理)、[动态 HTTP 工具](#动态-http-工具)、[MCP Streamable HTTP](#mcp-streamable-http)。
-- 文件和设备：[只读工作区参考资料](#显式只读工作区参考资料)、[本地项目开发工作区](#本地项目开发工作区)、[本机客户端](#本机客户端功能开关)。
-- 技能执行：[Skill 配置与权限](#skill-配置与权限)、[技能沙箱](#技能脚本沙箱与远程-docker)、[文件产物](#技能沙箱文件产物)。
-- 出错排查：[模型接口失败诊断](#模型接口失败诊断)、[审计与错误语义](#审计与错误语义)。
+- **启动与基础**：[内置配置层次与单位约定](#内置配置层次与单位约定)、[Profile 选择](#profile-选择)、[基础配置](#基础配置)、[JDBC 与 Flyway](#jdbc-与-flyway)。
+- **安全与热生效**：[安全配置](#安全配置)、[生产认证边界](#生产认证边界)、[V3 系统配置页与热生效边界](#v3-系统配置页与热生效边界)、[审计与错误语义](#审计与错误语义)。
+- **运行时与模型**：[AgentScope 真实 Runtime](#agentscope-真实-runtime)、[执行模式与切换](#执行模式与切换)、[审批主动过期扫描](#审批主动过期扫描)、[会话审批历史查询](#会话审批历史查询)、[模型配置管理](#模型配置管理)、[模型目录发现](#模型目录发现)、[AgentScope Studio 本地调试](#agentscope-studio-本地调试)、[运行边界](#运行边界)。
+- **工具与技能**：[动态 HTTP 工具](#动态-http-工具)、[MCP Streamable HTTP](#mcp-streamable-http)、[Skill 配置与权限](#skill-配置与权限)、[技能脚本沙箱与远程 Docker](#技能脚本沙箱与远程-docker)、[技能沙箱文件产物](#技能沙箱文件产物)。
+- **工作区与项目**：[显式只读工作区参考资料](#显式只读工作区参考资料)、[工作区目录选择](#工作区目录选择)、[Windows 登记参考资料权限](#windows登记参考资料权限)、[本机只读导入存储基线](#本机只读导入存储基线t9)、[本机只读导入 API](#本机只读导入apit10)、[本地项目开发工作区](#本地项目开发工作区)、[本机客户端功能开关](#本机客户端功能开关)。
+- **诊断排查**：[模型接口失败诊断](#模型接口失败诊断)。
 
 ## 模型接口失败诊断
 
@@ -27,8 +27,8 @@ cm-agent:
     enabled: false # 完成验收并配置私有资料后由部署者显式开启
     root-directory: /srv/cm-agent-reference
     max-files: 4
-    max-file-bytes: 16384
-    max-total-bytes: 32768
+    max-file-bytes: 16KB
+    max-total-bytes: 32KB
     read-timeout: 2s
     bindings:
       - tenant-id: 00000000-0000-0000-0000-000000000001
@@ -39,74 +39,80 @@ cm-agent:
 
 示例ID必须替换为实际可信租户和Agent。根必须位于应用仓库、用户主目录及其祖先之外，并是所有者私有的本地可读目录；Windows可使用独立盘符私有目录，先配置仅所有者ALLOW的ACL。服务只读取，不自动创建资料根或修改已有权限。父目录也应防止不可信替换；同一服务账号和部署管理员为可信文件系统写入者。禁止用用户目录/应用仓库的挂载别名或网络共享作为来源，资料不得包含凭据。
 
-文件逐项声明，不扫描目录，仅接受UTF8 `.md/.txt/.json/.csv`。默认4文件/16KiB单文件/32KiB累计，硬上限8/32KiB/64KiB；读取预算配置范围10ms–5s，默认2s，为协作检查预算，不保证操作系统阻塞I/O可强制终止。禁止路径逃逸、符号链接、目录联接/重解析及别名；Unix硬链接拒绝，Windows仍依赖私有ACL和可信管理员。
+文件逐项声明，不扫描目录，仅接受UTF8 `.md/.txt/.json/.csv`。默认4文件/16KB单文件/32KB累计，经 V37 与 `WorkspaceImportLimits` 统一放宽后硬上限为 **16文件 / 256KB单文件 / 512KB累计**；读取预算配置范围 **10ms–10s**（默认 `2s`），为协作检查预算，不保证操作系统阻塞I/O可强制终止。禁止路径逃逸、符号链接、目录联接/重解析及别名；Unix硬链接拒绝，Windows仍依赖私有ACL和可信管理员。
 
 首次Run固定资料及SHA-256版本，审批恢复使用原加密快照；源文件更新仅影响新Run。映射关闭/移除/变化会拒绝旧快照恢复；缺失、过期或损坏不能重新读取最新资料代替。资料正文在原`runtime_checkpoints`使用宿主AES-GCM密钥保存，不新增表；`workspace_context_v1`和守卫键共用审批TTL并随整个状态槽终态/过期清理。管理员不能选择性删除状态键后继续原Run。
 
-资料作为模型用户消息中的JSON参考数据，系统只追加数据使用规则；没有原生文件工具、UI上传、任意路径、Shell或自动权限授权。按目标模型上下文窗口收紧字节预算，当前不自动压缩或调用真实tokenizer。本地与Rocky两库/Linux合同已通过，真实Provider、浏览器和回退由T6验收，见 [T5账本](superpowers/progress/2026-10-12-harness-t5-ledger.md)。
+资料作为模型用户消息中的JSON参考数据，系统只追加数据使用规则；没有原生文件工具、UI上传、任意路径、Shell或自动权限授权。按目标模型上下文窗口收紧字节预算，当前不自动压缩或调用真实tokenizer。受控 Harness T2–T6 阶段验收及证据索引见 [Harness 模块说明](harness-module.md)。
 
-## 当前工作树配置快照
+## 内置配置层次与单位约定
 
-2026-11-17 静态检查时，本工作树的未提交 `application.yml` 将 profile 回退设为 `mysql,local`，启用 AgentScope、工具审批、HTTP 工具、MCP、Skill、本机客户端、参考工作区及导入、本地项目，执行模式为 `harness`，且 HTTP 工具允许明文 HTTP。设备项目开关仍关闭。未提交的 `application-local.yml` 设置 `server.address=0.0.0.0` 并开启本地项目非回环访问；精确来源、认证、权限及其他请求边界仍须满足配置和代码门禁。
+服务端内置配置文件已收敛为 4 份，不再维护按数据库或单功能拆分的冗余 Profile 文件（原 `mysql`/`postgres`/`supabase`/`skill-sandbox` 及历史 `cm-agent.config.*` 桥接变量均已移除）：
 
-这只是文件内容快照，不代表进程已经启动、端口正在监听、网络可达或这些值最终生效；外部配置和环境变量可覆盖。生产部署须单独核对最终 profile、监听地址、功能开关、明文 HTTP 和全部安全门禁，不能照搬本地配置，也不要在诊断记录中输出凭据。当前配置与提交基线的区别不代表要求修改用户的本地配置。
+- `application.yml`：公共基线，定义全部 `cm-agent.*` 规范键与保守默认值；通过 `spring.profiles.active: ${CM_AGENT_PROFILE:local}` 默认激活 `local`，并通过 `spring.profiles.group` 将 `prod`/`supabase` 映射到 `production`。
+- `application-local.yml`：本地开发与局域网联调 Profile，自动可选加载仓库根目录 `.env`（OS 环境变量与外部配置优先级更高）；默认监听 `127.0.0.1:8080`、使用 `jdbc` + `harness` + 审批开启、开启内置示例工具并预置 `settings:*` 与 `project:*` 本地联调权限，而 `workspace-context`、`imports`、`local-projects`、`allow-non-loopback` 默认保持 `false`。切换 MySQL 或 PostgreSQL 仅需修改 `.env` 中的 `CM_AGENT_JDBC_*`。
+- `application-test.yml`：自动化测试 Profile，默认使用 `memory`、`fake-runtime-enabled=true` 与代码/CI 注入的测试凭据，关闭内置示例工具。
+- `application-production.yml`：生产与类生产安全基线（同时服务 `prod`/`supabase`），强制 `jdbc`、真实 AgentScope 运行时，关闭 `fake-runtime`、`bootstrap-admin`、公开 API 文档、`studio`、明文 HTTP、沙箱与文件产物默认开关。
+
+**单位约定（Duration 与 DataSize）**：
+- 时长配置使用 Spring `Duration` 格式（如 `100ms`、`30s`、`15m`、`7d`）。
+- 大小配置（HTTP 响应、模型目录、Skill、沙箱、文件产物、工作区参考资料与本机导入共 7 个配置类）统一使用 `@DataSizeUnit(DataUnit.BYTES) DataSize`，推荐使用 `16KB`、`256KB`、`4MB`、`256MB`、`1GB`（1024 进制：1KB=1024B），同时向下兼容无单位纯数字（按字节解析）。
 
 ## Profile 选择
 
-`local`/`test` 可显式使用 fake runtime；生产 profile 必须关闭 fake runtime、启用 AgentScope Runtime，并使用外部签发、受控验证的 JWT。
+`local`/`test` 可按需使用 fake runtime；生产 profile 必须关闭 fake runtime、启用 AgentScope Runtime，并使用外部签发、受控验证的 JWT。
 
-公共 `application.yml` 通过 `spring.profiles.active` 选择环境，也兼容使用 `CM_AGENT_PROFILE` 作为 profile 选择器。部署时优先使用 `spring.profiles.active`，例如：
+公共 `application.yml` 通过 `spring.profiles.active` 选择环境（默认回退 `${CM_AGENT_PROFILE:local}`），也兼容使用 `CM_AGENT_PROFILE` 作为 profile 选择器；若显式将 Profile 置空，`ProfileSafetyValidator` 会拒绝启动。部署时推荐显式设置 `spring.profiles.active`，例如：
 
 ```powershell
 mvn -pl cm-agent-server -am spring-boot:run "-Dspring-boot.run.arguments=--spring.profiles.active=local"
 ```
 
-提交基线 `e7da291` 的公共 `application.yml` 未默认选择 profile。2026-11-17 检查时，本工作树的未提交公共配置将回退 profile 设置为 `mysql,local`；未提供更高优先级配置时会加载相应 profile；使用该提交基线且未显式选择 profile 时，安全校验会拒绝启动。工作树可能继续变化，实际部署必须检查所用版本及生效配置，不能依赖本快照推断运行状态。
-
 | Profile | 用途 | 持久化与安全边界 |
 | --- | --- | --- |
-| `local` | 本地开发和联调 | 可通过 `.env` / 环境变量自由切换 MySQL、PostgreSQL 或 memory；按需启用 bootstrap admin 与 `cm-agent.local-examples.enabled`；凭据仅限本地 |
-| `test` | 自动化测试 | 使用 memory、fake runtime 和测试 bootstrap admin；测试凭据由代码/CI 注入 |
-| `production`（分组别名 `prod`、`supabase`） | 生产或类生产（含 Supabase PostgreSQL） | 必须使用 JDBC，关闭 fake runtime、bootstrap admin、Studio、明文 HTTP 与内置示例工具；不区分数据库方言，统一由 `CM_AGENT_JDBC_*` 决定 |
+| `local` | 本地开发和联调（无参默认激活） | 自动可选加载根目录 `.env` 自由切换 MySQL、PostgreSQL 或 memory；默认 `jdbc`、`harness`、`bootstrap-admin` 与 `local-examples`；监听 `127.0.0.1`，凭据仅限本地 |
+| `test` | 自动化测试 | 使用 `memory`、`fake-runtime` 和测试 bootstrap admin；测试凭据由代码/CI 注入 |
+| `production`（分组别名 `prod`、`supabase`） | 生产或类生产（含 Supabase PostgreSQL） | 必须使用 JDBC，关闭 fake runtime、bootstrap admin、公开 API 文档、Studio、明文 HTTP 与内置示例工具；不区分数据库方言，统一由 `CM_AGENT_JDBC_*` 决定 |
 
 `prod` 与 `supabase` 通过 Spring `spring.profiles.group` 复用 `application-production.yml`，无需单独维护重复的 Profile 文件。生产 profile 启动时，如果缺少安全 JWT secret、误用 memory、启用 bootstrap admin 或混入不允许的 profile，服务应启动失败。
 
 ## 基础配置
 
-下表描述提交基线 `e7da291` 的服务端配置或明确标注的属性初始值，不代表所有 Java 属性对象的初始值，也不代表当前工作树或运行实例的实际生效值。公共 `application.yml`、profile、外部 YAML、环境变量及启动参数都可能覆盖默认值；尤其不能仅凭 `local` 名称推断持久化、运行时和监听地址。启动前应核对合并配置，排障时只记录非敏感策略，不输出密钥或连接凭据。
+下表汇总服务端公共基线 `application.yml` 与 Java 属性默认值的核心配置项；完整键清单、允许范围与 `[热生效]`/`[部署期只读]`/`[安全红线]` 标注见 [全量自定义配置参考](application-custom-reference.yml)。公共配置、Profile、V3 持久化热覆盖（Flyway V36）、外部 YAML、环境变量及启动参数会按优先级合并，启动前应核对目标环境最终生效值。
 
 | 配置项 | 基线值 | 说明 |
 | --- | --- | --- |
 | `server.port` | `8080` | 服务端监听端口 |
-| `spring.profiles.active` | 空 | 运行环境选择器；推荐显式设置 |
-| `CM_AGENT_PROFILE` | 空 | profile 兼容选择器；仅在未通过 Spring 配置选择时使用 |
-| `cm-agent.fake-runtime-enabled` | Server 公共配置回退值 `false` | 独立 Starter 的属性对象初始值为 `true`，Server 会通过公共配置覆盖；仅 `local`/`test` 可按需启用，strict profile 必须为 `false` |
-| `cm-agent.agentscope.enabled` | `false` | AgentScope 真实 Runtime 开关；生产 profile 必须为 `true`，并与 fake runtime 互斥 |
-| `cm-agent.agentscope.execution-mode` | `react` | 全数据集执行策略，仅支持 `react`、`harness`；默认 ReAct，未知值启动失败，切换须排空 |
-| `cm-agent.agentscope.model-timeout` | `60s` | 单次模型阶段超时时间，必须为正数 |
-| `cm-agent.agentscope.tool-timeout` | `30s` | AgentScope 工具执行超时时间，必须为正数 |
-| `cm-agent.agentscope.model-max-attempts` | `2` | 模型最大尝试次数，范围为 1 到 5 |
-| `cm-agent.agentscope.studio.enabled` | `false` | 是否启用 AgentScope Studio 开发期消息转发；`production`、`prod`、`supabase` 禁止启用 |
-| `cm-agent.agentscope.studio.url` | `http://localhost:8000` | Studio HTTP/WebSocket 地址；仅接受不含用户信息、查询串和片段的 HTTP(S) 绝对地址 |
-| `cm-agent.agentscope.studio.project` | `cm-agent` | Studio 中归集当前服务实例的项目名称 |
-| `cm-agent.agentscope.studio.run-name` | `cm-agent` | Studio 中当前服务实例的 Run 名称，不对应单个 CM Agent `runId` |
-| `cm-agent.persistence.mode` | `memory` | `memory` 只允许本地开发和测试；生产 profile 必须为 `jdbc` |
-| `cm-agent.skills.enabled` | `false` | 是否允许创建、更新、启用和绑定文本型 Skill；关闭后保留历史读取、停用与解绑，便于受控停写 |
-| `cm-agent.skills.allowed-resource-types` | `.md,.txt,.json,.yaml,.yml,.csv,.html,.js,.cjs,.sh` | Skill ZIP 内允许的文本资源扩展名白名单；入口文件 `SKILL.md` 始终保留 |
+| `server.address` | `127.0.0.1` | 默认仅监听回环地址；局域网调试时可在 `.env` 设 `CM_AGENT_SERVER_ADDRESS=0.0.0.0` |
+| `spring.profiles.active` | `${CM_AGENT_PROFILE:local}` | 运行环境选择器；生产必须显式设为 `production`/`prod`/`supabase` |
+| `cm-agent.fake-runtime-enabled` | `false`（Starter 默认 `true`） | 仅 `local`/`test` 可按需启用，生产 Profile 强制为 `false`，且与 `agentscope.enabled` 互斥 |
+| `cm-agent.local-examples.enabled` | `false`（`local` 默认 `true`） | 非生产 JDBC 环境下为固定示例租户装配内置 `echo`/`add` LOCAL 示例；生产 Profile 强制禁用 |
+| `cm-agent.agentscope.enabled` | `false`（`local`/`production` 为 `true`） | AgentScope 真实 Runtime 开关；生产 Profile 必须为 `true` |
+| `cm-agent.agentscope.execution-mode` | `react`（`local` 为 `harness`） | 全数据集执行策略，仅支持 `react`、`harness`；未知值启动失败，切换须停机排空 |
+| `cm-agent.agentscope.model-timeout` | `60s` | 单次模型阶段超时时间，V3 在线热改硬限制 `1s`～`600s` |
+| `cm-agent.agentscope.tool-timeout` | `30s` | AgentScope 工具执行超时时间，V3 在线热改硬限制 `1s`～`300s` |
+| `cm-agent.agentscope.model-max-attempts` | `2` | 模型最大尝试次数，范围为 `1`～`5` |
+| `cm-agent.agentscope.studio.enabled` | `false` | 是否启用 AgentScope Studio 开发期消息转发；生产 Profile 及启用本地项目时禁止启用 |
+| `cm-agent.agentscope.studio.url` | Java `http://localhost:8000` / YAML `http://localhost:3000` | Studio HTTP/WebSocket 地址；仅接受不含用户信息、查询串和片段的 HTTP(S) 绝对地址 |
+| `cm-agent.agentscope.studio.project` | Java `cm-agent` / YAML `cm-agent-local` | Studio 中归集当前服务实例的项目名称 |
+| `cm-agent.agentscope.studio.run-name` | Java `cm-agent` / YAML `cm-agent-local` | Studio 中当前服务实例的 Run 名称，不对应单个 CM Agent `runId` |
+| `cm-agent.persistence.mode` | `memory`（`local`/`production` 为 `jdbc`） | `memory` 只允许本地开发和测试；生产 Profile 必须为 `jdbc` |
+| `cm-agent.skills.enabled` | `false`（`local` 为 `true`） | 是否允许创建、更新、启用和绑定文本型 Skill；关闭后保留历史读取、停用与解绑 |
+| `cm-agent.skills.allowed-resource-types` | `.md,.txt,.json,.yaml,.yml,.csv,.html,.js,.cjs,.sh,.xsd,.xml` | Server `application.yml` 基线白名单（Java 默认前 6 项）；入口 `SKILL.md` 始终保留 |
 | `cm-agent.default-tenant-code` | `default` | 默认租户标识 |
-| `cm-agent.mcp.enabled` | `false` | 是否注册无状态 MCP Streamable HTTP 端点；生产启用前必须同时配置来源和主机白名单 |
+| `cm-agent.mcp.enabled` | `false`（`local` 为 `true`） | 是否注册无状态 MCP Streamable HTTP 端点；启用时必须同时配置非空 Origin 和 Host 白名单 |
 | `cm-agent.mcp.endpoint` | `/mcp` | MCP 端点的单一路径，不能包含查询串、片段、通配符或结尾斜杠 |
-| `cm-agent.http-tools.enabled` | `false` | 是否允许动态 HTTP 工具出站执行；生产环境必须显式开启 |
-| `cm-agent.http-tools.allow-http` | `false` | 是否允许明文 HTTP；生产环境应保持 `false` 并使用 HTTPS |
-| `cm-agent.http-tools.allowed-hosts` | 空 | HTTP 工具允许访问的主机白名单；为空时所有出站请求都会被拒绝 |
+| `cm-agent.http-tools.enabled` | `false`（`local` 为 `true`） | 是否允许动态 HTTP 工具出站执行；生产环境必须显式开启 |
+| `cm-agent.http-tools.allow-http` | `false` | 是否允许明文 HTTP；生产 Profile 强制锁定为 `false` |
+| `cm-agent.http-tools.allowed-hosts` | 空 | HTTP 工具允许访问的精确主机白名单；为空时拒绝所有出站请求 |
 | `cm-agent.http-tools.min-timeout` | `100ms` | 单工具最小请求超时 |
 | `cm-agent.http-tools.max-timeout` | `30s` | 单工具最大总超时；请求、重定向和 Secret 解析共用该时限 |
-| `cm-agent.http-tools.max-response-bytes` | `262144` | 脱敏前后均受约束的响应上限，超过上限返回固定受控失败 |
+| `cm-agent.http-tools.max-response-bytes` | `256KB` | 脱敏前后均受约束的响应上限（支持 DataSize 或纯字节数），超过上限返回固定受控失败 |
 | `cm-agent.http-tools.max-redirects` | `3` | 同源重定向最大次数；每跳均重新校验协议、主机与地址安全性 |
-| `cm-agent.model-catalog-discovery.allow-http` | `false` | 是否允许模型目录发现使用明文 HTTP；生产应保持 `false` |
-| `cm-agent.model-catalog-discovery.allowed-hosts` | OpenAI 与 DashScope 官方主机 | 模型目录发现的精确主机白名单；自建网关必须显式加入 |
+| `cm-agent.model-catalog-discovery.allow-http` | `false` | 是否允许模型目录发现使用明文 HTTP；生产 Profile 强制锁定为 `false` |
+| `cm-agent.model-catalog-discovery.allowed-hosts` | OpenAI / DashScope 官方主机（Server 基线含 `opencode.ai`） | 模型目录发现的精确主机白名单；自建网关必须显式加入 |
 | `cm-agent.model-catalog-discovery.timeout` | `5s` | 单次目录请求的连接与读取超时，必须为正数 |
-| `cm-agent.model-catalog-discovery.max-response-bytes` | `131072` | 目录响应体上限，超过后返回受控失败 |
+| `cm-agent.model-catalog-discovery.max-response-bytes` | `128KB` | 目录响应体上限，超过后返回受控失败 |
 | `cm-agent.model-catalog-discovery.max-models` | `200` | 单次返回给控制台的模型名称上限 |
 
 ## V3 系统配置页与热生效边界
@@ -118,7 +124,7 @@ V3 控制台提供 `/console/v3/settings.html`（短路径 `/console/v3/settings
 - `settings:read`：允许读取 `/api/system-settings`（含 8 大分组的当前生效值、部署基线值、脱敏基础设施/密钥就绪诊断与 `execution-mode` 只读排空计数）；无 write 权限时页面自动降级为只读诊断模式。
 - `settings:write`：允许在线修改白名单内的热生效配置项，或将单个/多个已覆盖项恢复为部署默认值；每次写入必须填写中文变更原因并同步记录严格安全审计（`SETTINGS_UPDATE`），审计失败时拒绝提交且不修改内存或数据库状态。
 - 生产环境（`prod` / `production` / `supabase`）仅能通过外部身份系统为平台运维主体授予上述权限。
-- 非生产环境（`local` / `test`）下，Bootstrap 初始管理员**默认不附带** `settings:read` / `settings:write`（保持既有默认权限集合不变）。如需在本地联调 V3 系统配置页，可显式配置：
+- Java 属性默认及 `test` Profile 下，Bootstrap 初始管理员**默认不附带** `settings:read` / `settings:write`；`application-local.yml` 为方便本地联调已预置这两项，如需在其他非生产配置中控制，可显式设置：
 
 ```yaml
 cm-agent:
@@ -133,7 +139,13 @@ cm-agent:
 ### 配置生效优先级与安全边界
 
 - 生效优先级为：**硬编码安全上限 > 严格生产 Profile 门禁 > 持久化热生效覆盖（Flyway `V36`） > 部署 YAML / 环境变量 > 属性默认值**。
-- **支持在线热生效的 6 大白名单域**：运行时与审批超时/重试/批次（`cm-agent.agentscope.model-timeout`/`tool-timeout`/`model-max-attempts`/`permission-enabled`/`approval-ttl`、`cm-agent.approvals.expiry.*`）、出站网络与模型目录发现（`cm-agent.http-tools.*` 与 `cm-agent.model-catalog-discovery.*` 的协议开关、主机白名单、超时与上限）、MCP 校验白名单（`cm-agent.mcp.allowed-origins`/`allowed-hosts`）、技能容量/运行预算/扩展名/沙箱超时与产物保留期（`cm-agent.skills.*`）、工作区参考资料与本机导入预算/配额/TTL（`cm-agent.workspace-context.*`）、本机客户端与项目 TTL/超时（`cm-agent.local-client.*`、`cm-agent.local-projects.selection-ttl`、`cm-agent.client-projects.*`）。
+- **支持在线热生效的 6 大白名单域**（精确可热改键清单以 [全量自定义配置参考](application-custom-reference.yml) 中的 `[热生效]` 标记为准，非白名单键如 `skills.sandbox.enabled`/`image`/`max-concurrent`、`approval-expiry.interval`、`workspace-context.enabled` 均保持部署期只读）：
+  1. 运行时与审批：`cm-agent.agentscope.{model-timeout,tool-timeout,model-max-attempts,permission-enabled,approval-ttl}`、`cm-agent.approval-expiry.{enabled,batch-size}`；
+  2. 出站网络与模型目录发现：`cm-agent.http-tools.{enabled,allow-http,allowed-hosts,min-timeout,max-timeout,max-response-bytes,max-redirects}` 与 `cm-agent.model-catalog-discovery.{allow-http,allowed-hosts,timeout,max-response-bytes,max-models}`；
+  3. MCP 校验白名单：`cm-agent.mcp.{allowed-origins,allowed-hosts}`；
+  4. 技能容量、沙箱超时与产物保留期：`cm-agent.skills.{enabled,allowed-resource-types,max-*}`、`cm-agent.skills.sandbox.{timeout,max-input-bytes,max-output-bytes,allowed-targets}`、`cm-agent.skills.sandbox.artifacts.{retention,collection-timeout}`；
+  5. 工作区与本机导入预算/配额/TTL：`cm-agent.workspace-context.{max-files,max-file-bytes,max-total-bytes,read-timeout}`、`cm-agent.workspace-context.imports.{enabled,max-*,draft-ttl,ready-ttl}`；
+  6. 本机客户端与项目 TTL/超时：`cm-agent.local-client.{pairing-ttl,challenge-ttl,run-grant-ttl,operation-timeout}`、`cm-agent.local-projects.selection-ttl`、`cm-agent.client-projects.{selection-ttl,query-ttl,status-retention,command-task-ttl,command-barrier-timeout}`。
 - **单轮冻结原则**：已开始的 Run 保持其启动时冻结的运行时选项与预算，在线修改仅作用于后续新建 Run 或新发起的出站/导入/选择请求。
 - **严格生产 Profile 门禁**：处于 `prod` / `production` / `supabase` 时，严禁在线将 `cm-agent.http-tools.allow-http` 或 `cm-agent.model-catalog-discovery.allow-http` 设为 `true`（返回 `403 SYSTEM_SETTINGS_FORBIDDEN_BY_PROFILE`）；即便数据库中残留历史覆盖也会在启动加载与多实例刷新时被忽略并强制保持关闭。
 - **严禁在线修改的只读红线项**：JWT 密钥、Bootstrap 管理员密码、全部 AES-256 主密钥、数据库 JDBC 连接凭据、宿主机私有目录/状态卷路径、本机命令 `.exe` 工具链、Profile 与监听端口、`cm-agent.agentscope.execution-mode`（页面仅提供只读排空计数诊断，切换仍必须停机排空后改外部部署配置重启）。
@@ -190,33 +202,33 @@ HTTP 上传还受 `spring.servlet.multipart.max-file-size` 和 `spring.servlet.m
 
 Windows Server 调用远程 Linux Docker 时，固定 Python 引导程序使用 Base64 包裹以避免 Java→Docker CLI 参数传递破坏双引号。包裹内容只来自服务端固定代码，技能脚本和输入仍经 stdin，不增加用户可配置的命令或降低隔离限制。旧 Server 在文件产物模式可能于输出 `CMA1` 前报 Python 语法错误；更新并重启 Server 后再 TEST，无需重新制作 DOCX 技能 ZIP。
 
-| 完整配置项 | 默认值 | 环境变量（加载 `skill-sandbox`） | 用途与约束 |
+| 完整配置项 | 默认值 | 环境变量占位符（`application.yml` 直接绑定） | 用途与约束 |
 | --- | --- | --- | --- |
-| `cm-agent.skills.sandbox.enabled` | `false` | `CM_AGENT_SKILL_SANDBOX_ENABLED` | 技能脚本执行开关；加载 profile 不会自动开启。技能管理开关 `cm-agent.skills.enabled` 单独配置 |
+| `cm-agent.skills.sandbox.enabled` | `false` | `CM_AGENT_SKILL_SANDBOX_ENABLED` | 技能脚本执行开关；生产 Profile 强制覆盖为 `false`。技能管理开关 `cm-agent.skills.enabled` 单独配置 |
 | `cm-agent.skills.sandbox.image` | `python:3.12-alpine` | `CM_AGENT_SKILL_SANDBOX_IMAGE` | 部署者指定的可信 Python 镜像，须在实际 Docker daemon 预拉取；生产建议固定 digest，执行时不自动拉取 |
 | `cm-agent.skills.sandbox.runtime` | 空字符串 | `CM_AGENT_SKILL_SANDBOX_RUNTIME` | 可选强化 OCI runtime；为空使用 Docker 默认值，明确指定后不可用则失败，不自动回退 |
 | `cm-agent.skills.sandbox.timeout` | `15s` | — | 整次容器启动、输入与执行预算，允许 `1s`～`20s`；应小于 AgentScope 工具超时 |
-| `cm-agent.skills.sandbox.max-input-bytes` | `32768` | — | 脚本 stdin 的 UTF-8 字节上限，允许 `1`～`32768` |
-| `cm-agent.skills.sandbox.max-output-bytes` | `32768` | — | stdout 与 stderr 合计原始字节上限，允许 `1`～`32768` |
+| `cm-agent.skills.sandbox.max-input-bytes` | `32KB` | — | 脚本 stdin 的 UTF-8 大小上限，允许 `1B`～`32KB`（支持 DataSize 或纯字节数） |
+| `cm-agent.skills.sandbox.max-output-bytes` | `32KB` | — | stdout 与 stderr 合计原始大小上限，允许 `1B`～`32KB` |
 | `cm-agent.skills.sandbox.max-concurrent` | `2` | — | 单实例执行并发上限，允许 `1`～`2`；不是租户或集群总配额 |
 | `cm-agent.skills.sandbox.backend` | `docker` | — | 已注册的后端标识；当前仅交付 Docker 实现，不能填写实现类或任意服务 URL |
 | `cm-agent.skills.sandbox.allowed-targets` | 空列表 | `CM_AGENT_SKILL_SANDBOX_ALLOWED_TARGETS` | 部署者控制的远程 `host:port` 精确允许列表；空列表拒绝全部远程目标，不影响 LOCAL。推荐使用 YAML 列表，不接受通配符、CIDR 或 URL |
 | `cm-agent.skills.sandbox.encryption-key` | 空字符串 | `CM_AGENT_SKILL_SANDBOX_ENCRYPTION_KEY` | 控制台凭据加密的独立 32 字节随机主密钥，以 Base64 编码并由部署 Secret 注入；不得复用 JWT 或模型密钥 |
 
-镜像与 runtime 名称在启动期校验，时间、输入输出及并发配置只能在上述范围内调整。禁网、非 root、只读根文件系统和 CPU/内存/PID 等隔离策略由执行器固定约束，本轮没有新增可放宽这些边界的配置项。导入、TEST、发布、绑定及 Run 授权要求继续生效。
+镜像与 runtime 名称在启动期校验，时间、输入输出及并发配置只能在上述范围内调整。禁网、非 root、只读根文件系统和 CPU/内存/PID 等隔离策略由执行器固定约束，未开放可放宽这些边界的配置项。导入、TEST、发布、绑定及 Run 授权要求继续生效。
 
 主密钥缺失或无效时不会提供默认密钥：服务可按既有配置启动，但端点管理写入和已存远程凭据解密被拒绝，读接口只返回配置状态。此密钥用于租户端点凭据，部署默认连接的文件材料由部署者提供。更换主密钥前须安排旧材料解密与重新加密；当前没有自动跨主密钥轮换接口。生产端点使用 JDBC 持久化并完成 V16、V17 迁移，memory 仅限 local/test。
 
 ### 部署默认连接
 
-| 完整配置项 | 默认值 | 环境变量（加载 `skill-sandbox`） | 用途与约束 |
+| 完整配置项 | 默认值 | 环境变量占位符（`application.yml` 直接绑定） | 用途与约束 |
 | --- | --- | --- | --- |
-| `cm-agent.skills.sandbox.connection.mode` | 空字符串 | `CM_AGENT_SKILL_SANDBOX_CONNECTION_MODE` | 空值保留 R0 本地环境兼容；显式模式为 `LOCAL`、`SSH`、`TLS` |
+| `cm-agent.skills.sandbox.connection.mode` | 空字符串 | `CM_AGENT_SKILL_SANDBOX_CONNECTION_MODE` | 空值保留历史本机环境兼容；显式模式为 `LOCAL`、`SSH`、`TLS` |
 | `cm-agent.skills.sandbox.connection.host` | 空字符串 | `CM_AGENT_SKILL_SANDBOX_HOST` | SSH/TLS 主机名或 IP，不含协议、用户信息和路径；须精确登记在允许列表 |
 | `cm-agent.skills.sandbox.connection.port` | `0` | `CM_AGENT_SKILL_SANDBOX_PORT` | LOCAL 必须为 `0`；SSH/TLS 必须显式指定 `1`～`65535`，不会自动使用 `22` 或 `2376` |
 | `cm-agent.skills.sandbox.connection.username` | 空字符串 | `CM_AGENT_SKILL_SANDBOX_USERNAME` | SSH 主机账号；LOCAL/TLS 必须为空 |
-| `cm-agent.skills.sandbox.connection.ssh-auth-type` | `KEY` | `CM_AGENT_SKILL_SANDBOX_SSH_AUTH_TYPE` | 本轮账号密码需求新增；SSH 可选 `KEY`、`PASSWORD`，LOCAL/TLS 仅接受 `KEY`，不会自动尝试其他认证方式 |
-| `cm-agent.skills.sandbox.connection.password-file` | 空字符串 | `CM_AGENT_SKILL_SANDBOX_PASSWORD_FILE` | 本轮账号密码需求新增；仅 SSH PASSWORD 使用的部署 Secret 文件路径，不能直接填写密码 |
+| `cm-agent.skills.sandbox.connection.ssh-auth-type` | `KEY` | `CM_AGENT_SKILL_SANDBOX_SSH_AUTH_TYPE` | SSH 可选 `KEY`、`PASSWORD`，LOCAL/TLS 仅接受 `KEY`，不会自动尝试其他认证方式 |
+| `cm-agent.skills.sandbox.connection.password-file` | 空字符串 | `CM_AGENT_SKILL_SANDBOX_PASSWORD_FILE` | 仅 SSH PASSWORD 使用的部署 Secret 文件路径，不能直接填写密码 |
 | `cm-agent.skills.sandbox.connection.private-key-file` | 空字符串 | `CM_AGENT_SKILL_SANDBOX_PRIVATE_KEY_FILE` | SSH KEY 私钥或双向 TLS 客户端私钥文件；PASSWORD 必须清空 |
 | `cm-agent.skills.sandbox.connection.known-hosts-file` | 空字符串 | `CM_AGENT_SKILL_SANDBOX_KNOWN_HOSTS_FILE` | SSH 两种认证都必需的可信 known_hosts 文件；主机条目按原 host 别名匹配，不附端口 |
 | `cm-agent.skills.sandbox.connection.ca-certificate-file` | 空字符串 | `CM_AGENT_SKILL_SANDBOX_CA_CERTIFICATE_FILE` | 双向 TLS 的可信 CA 证书文件；PASSWORD 必须清空 |
@@ -235,7 +247,7 @@ SSH 账号须能访问远端 Linux 的 `/var/run/docker.sock` 并允许 Unix soc
 
 ### SSH 账号密码示例与运行期选择
 
-可以在部署的外部配置中使用下面的占位示例，或加载 `test,skill-sandbox` / `production,skill-sandbox` 等环境组合并设置上表的环境变量。生产组合仍须满足已有 JDBC、JWT、真实 Runtime 等要求；不能把 local/test 混入生产组合。示例没有可用凭据，Secret 文件和主密钥由部署者提供。
+可直接在部署的外部 YAML 中配置下述占位结构，或直接通过上表的环境变量占位符覆盖（原独立 `skill-sandbox` profile 已整合进 `application.yml`）。生产部署仍须满足已有 JDBC、JWT、真实 Runtime 等要求，不能把 `local`/`test` 混入生产组合。示例没有可用凭据，Secret 文件和主密钥由部署者提供。
 
 ```yaml
 cm-agent:
@@ -247,8 +259,8 @@ cm-agent:
       image: python:3.12-alpine
       runtime: ""
       timeout: 15s
-      max-input-bytes: 32768
-      max-output-bytes: 32768
+      max-input-bytes: 32KB
+      max-output-bytes: 32KB
       max-concurrent: 2
       allowed-targets:
         - sandbox.example.invalid:22
@@ -290,11 +302,11 @@ DashScope 原生 `baseUrl` 使用 `https://dashscope.aliyuncs.com`；AgentScope 
 
 ## 模型目录发现
 
-v2 模型配置表单提供“获取模型列表”。它只调用 CM Agent 的同源接口，浏览器不会向供应商域名发送 API Key。创建前或编辑时更改了 Provider、基础地址的草稿，使用 `POST /api/model-configs/discover-models` 并只在本次服务端调用期间使用请求中的 API Key；未修改 Provider 和基础地址的已保存配置，使用 `POST /api/model-configs/{id}/discover-models`，服务端只会在当前 tenant 内读取已保存密文。两者均需要 `model:write`。
+控制台（默认 V3 `/console/v3/model-configs.html`，兼容 V2）模型配置表单提供“获取模型列表”。它只调用 CM Agent 的同源接口，浏览器不会向供应商域名发送 API Key。创建前或编辑时更改了 Provider、基础地址的草稿，使用 `POST /api/model-configs/discover-models` 并只在本次服务端调用期间使用请求中的 API Key；未修改 Provider 和基础地址的已保存配置，使用 `POST /api/model-configs/{id}/discover-models`，服务端只会在当前 tenant 内读取已保存密文。两者均需要 `model:write`。
 
 响应为 `{ "items": ["model-a", "model-b"] }`；服务端只接收并返回 `data[].id`，会去重、排序并限制到 `max-models`。第一版仅读取供应商返回的首个目录响应，不自动追页、不持久化或缓存模型目录。`404`、`405` 或目录结构不兼容会返回可手工回退的稳定错误码；页面不会覆盖当前已填模型名。
 
-目录发现独立使用 `cm-agent.model-catalog-discovery.*`，避免继承动态 HTTP 工具的“默认拒绝所有主机”语义。默认仅允许 `api.openai.com`、`dashscope.aliyuncs.com` 和 `dashscope-intl.aliyuncs.com`；其他 OpenAI Compatible 网关应由部署者显式配置精确主机名，例如：
+目录发现独立使用 `cm-agent.model-catalog-discovery.*`，避免继承动态 HTTP 工具的“默认拒绝所有主机”语义。Java 默认允许 `api.openai.com`、`dashscope.aliyuncs.com` 和 `dashscope-intl.aliyuncs.com`（Server `application.yml` 基线另含 `opencode.ai`）；其他 OpenAI Compatible 网关应由部署者显式配置精确主机名，例如：
 
 ```yaml
 cm-agent:
@@ -302,7 +314,7 @@ cm-agent:
     allowed-hosts:
       - models.example.com
     timeout: 5s
-    max-response-bytes: 131072
+    max-response-bytes: 128KB
     max-models: 200
 ```
 
@@ -310,7 +322,7 @@ cm-agent:
 
 ## 动态 HTTP 工具
 
-动态 HTTP 工具使用 `POST /api/tools` 创建，须有 `tool:grant` 权限；工具定义与 HTTP 配置在同一事务内保存，同一租户的工具名称唯一。服务端根据扁平 `parameters` 自动生成 Tool/MCP 输入 Schema。创建请求、参数类型与位置约束、控制台树形编辑及调试示例统一见[工具开发指南](tool-development-guide.md#4-创建-http-工具)，包括 [PATH、QUERY、BODY 和 BODY_ROOT 参数规则](tool-development-guide.md#43-扁平参数定义)。
+动态 HTTP 工具使用 `POST /api/tools` 创建，须有 `tool:grant` 权限；工具定义与 HTTP 配置在同一事务内保存，同一租户的工具名称唯一。服务端根据扁平 `parameters` 自动生成 Tool/MCP 输入 Schema，调用方不再提交手写 Schema 或历史 JSON Pointer 映射（Flyway V7 已移除旧映射列）。创建请求、参数类型与位置约束、控制台树形编辑及调试示例统一见[工具开发指南](tool-development-guide.md#4-创建-http-工具)，包括 [PATH、QUERY、BODY 和 BODY_ROOT 参数规则](tool-development-guide.md#43-扁平参数定义)。
 
 `secretHeaders` 只允许 `secret/...` 格式的引用，不保存密钥值，也不向创建响应、审计、日志、调试或 MCP 响应返回值。部署方必须提供受控 `SecretProvider`，并确保其自身 I/O 超时与中断响应；缺失、超时或失败的解析只产生固定受控错误。开发与生产的 Secret 接入边界见[Secret Header](tool-development-guide.md#44-secret-header)。
 
@@ -336,6 +348,8 @@ cm-agent:
 `POST /mcp` 使用 MCP Java SDK 2.0 的无状态 Streamable HTTP transport。`GET` 固定返回 `405`；关闭开关时端点不存在并返回 `404`。端点仍受 JWT 认证保护，不会因为启用 MCP 而变为公开接口；调用方还需要 `tool:mcp:invoke` 权限。每个 HTTP 请求都依据认证主体重新构建当前租户的工具目录，每次调用还会重新读取发布记录和工具定义，因此取消发布、禁用或配置漂移会即时生效。
 
 只会公开已发布且启用的 HTTP/LOCAL 工具。创建工具时 `mcpPublished=true` 或通过 `PUT /api/tools/{id}/mcp-publication` 发布，取消发布使用 `DELETE /api/tools/{id}/mcp-publication`，两者均需要 `tool:grant`；控制台操作完成后会重新加载当前工具状态。HTTP 工具的端点必须与受治理配置一致，LOCAL 工具必须与当前注册快照一致。调用使用 `MCP` 来源进入统一受治理执行入口，不创建 Agent 或 Run。输入按 MCP Schema 校验；调用失败仅返回受控 MCP 错误文本，不返回密钥、URL、Cookie、异常栈或底层错误。
+
+### 生产外部配置示例
 
 直接按规范的 `cm-agent.*` 最终键名覆盖公共 YAML 属性（已移除历史 `cm-agent.config.*` 桥接变量）。生产配置应放在受控外部 YAML 或由 secret manager 生成并挂载的配置文件中：
 
@@ -423,7 +437,7 @@ JDBC 的审批 EXPIRED、等待 Run DENIED、该 Run 检查点删除、关联 TE
 
 ## AgentScope Studio 本地调试
 
-Studio 仅用于开发期可视化调试与链路回放，不替代 CM Agent 的运行记录、工具审计、权限或租户隔离。启动本地 Studio 服务后，在 `local`、`test`、`postgres` 或 `mysql` 等非严格 profile 显式启用：
+Studio 仅用于开发期可视化调试与链路回放，不替代 CM Agent 的运行记录、工具审计、权限或租户隔离。启动本地 Studio 服务后，在 `local` 或 `test` 等非严格 profile 显式启用：
 
 ```yaml
 cm-agent:
@@ -480,20 +494,20 @@ Run、ToolCall、Conversation 与 Message 使用当前认证主体的 tenant 条
 
 ## 运行边界
 
-### 会话停止本轮
-
-v2 会话聊天支持“停止本轮”，不提供暂停后续跑：已输出的脱敏正文保留，状态为 `CANCELLED` 后才能发送下一轮。`CANCELLING` 表示请求已登记但实际执行尚未安全退出，不能提前放开发送。SSE 断开、页面刷新或退出登录不会主动停止后台运行。
-
-本能力没有新增配置键或数据库迁移，复用 Run 状态、审批版本和加密检查点。部署时必须同时更新 Server、Core、Adapter、Persistence 与 Console；旧版本不能识别新状态，不支持混合版本运行。可替换 Runtime 的 `supportsCancellation()` 默认返回 `false`，旧实现会明确拒绝停止，不能仅返回取消结果而忽略实际工具退出。
-
-停止仅针对持久化会话运行，要求原发起主体和 `agent:run`；查询要求 `agent:read`。独立 TEST、单轮 `/runs` 和调试入口未增加停止 API。当前活跃执行句柄保存在本实例内存，不提供跨实例路由、执行接管或重启后补偿；多实例上线前需另行设计统一的执行租约与路由。具体响应与故障处置见[运维说明](operations.md#会话停止本轮)。
-
 - `memory` 仅限开发和测试，进程重启会丢失运行、工具调用和审计状态。
 - JDBC 模式已接通 Run、ToolCall、Conversation、Message、Audit 的持久化与查询；`local`/`test` 的运行执行器可以由 fake runtime 提供结果。
 - 真实 Runtime 的每次工具调用都通过治理网关重新读取定义并授权；工具定义中的 endpoint 只是元数据，不会被 Adapter 自动联网执行。
 - 模型 timeout 或 Provider 故障会把运行收口为失败；授权拒绝优先映射为拒绝；审计失败保持严格语义并传播。AgentScope 2.0.2 的通用工具取消信号仍不能证明副作用已停止；会话停止使用独立受控信号关闭后续网关准入，并等待已经进入的调用实际退出，停止后暴露的基础设施失败不能被正常取消覆盖。
 - 工具可能产生外部副作用。超时、中断或 Provider 重试不能证明外部系统已经回滚，工具实现与下游接口必须使用 `runId`、`toolCallId` 或业务幂等键实现去重。
 - metrics、集中式日志/追踪、备份治理和 CI/CD 不应在当前配置文档中被视为已交付能力，对应工作列入[中文路线图](roadmap.md)的阶段4-5。
+
+### 会话停止本轮
+
+控制台会话聊天（默认 V3，兼容 V2）支持“停止本轮”，不提供暂停后续跑：已输出的脱敏正文保留，状态为 `CANCELLED` 后才能发送下一轮。`CANCELLING` 表示请求已登记但实际执行尚未安全退出，不能提前放开发送。SSE 断开、页面刷新或退出登录不会主动停止后台运行。
+
+本能力没有新增配置键或数据库迁移，复用 Run 状态、审批版本和加密检查点。部署时必须同时更新 Server、Core、Adapter、Persistence 与 Console；旧版本不能识别新状态，不支持混合版本运行。可替换 Runtime 的 `supportsCancellation()` 默认返回 `false`，旧实现会明确拒绝停止，不能仅返回取消结果而忽略实际工具退出。
+
+停止仅针对持久化会话运行，要求原发起主体和 `agent:run`；查询要求 `agent:read`。独立 TEST、单轮 `/runs` 和调试入口未增加停止 API。当前活跃执行句柄保存在本实例内存，不提供跨实例路由、执行接管或重启后补偿；多实例上线前需另行设计统一的执行租约与路由。具体响应与故障处置见[运维说明](operations.md#会话停止本轮)。
 
 ## 技能沙箱文件产物
 
@@ -507,10 +521,10 @@ v2 会话聊天支持“停止本轮”，不提供暂停后续跑：已输出�
 | encryption-key | 空 | 独立 AES-256 密钥，不提供可用默认值 |
 | allowed-types | .docx,.pptx,.pdf,.txt,.csv,.json | 只能收紧；与脚本资源白名单独立 |
 | max-files-per-call | 8 | 1～8 |
-| max-file-bytes | 4194304 | 1～4 MiB，明文字节 |
-| max-total-bytes-per-call | 8388608 | 不小于单文件，不超过 8 MiB |
-| max-total-bytes-per-run | 33554432 | 不小于调用预算，不超过 32 MiB；补偿删除不返还 Run 累计预算 |
-| max-stored-bytes-per-tenant | 268435456 | 不小于 Run 预算，不超过 1 GiB；实际删除才归还租户容量 |
+| max-file-bytes | 4MB | `1B`～`4MB`，明文大小（支持 DataSize 或纯字节数） |
+| max-total-bytes-per-call | 8MB | 不小于单文件，不超过 `8MB` |
+| max-total-bytes-per-run | 32MB | 不小于调用预算，不超过 `32MB`；补偿删除不返还 Run 累计预算 |
+| max-stored-bytes-per-tenant | 256MB | 不小于 Run 预算，不超过 `1GB`；实际删除才归还租户容量 |
 | max-files-per-run | 64 | 不小于调用数量，不超过 64；含删除历史 |
 | max-files-per-tenant | 4096 | 不小于 Run 数量，不超过 4096；未实际删除都占用 |
 | retention | 7d | 1 分钟～30 天；成功发布时重新计算 |
@@ -532,7 +546,8 @@ cm-agent:
 生产还需启用技能和沙箱、配置 JDBC/Flyway。调用固定包内 Python 将附件写入 `/workspace/output`（环境变量 `CM_AGENT_ARTIFACT_DIR`）；容器退出前回传，stdout 仍受原 32 KiB 限额。二进制只保存在独立 AES/GCM 文件，不进入数据库 TEXT、模型上下文或检查点。DOCX/PPTX 有界检查 ZIP 结构并拒绝宏；PDF 检查格式标记，不保证任意文件安全或复杂文档兼容。首版只有固定 Python，原 Anthropic docx.zip 的 Node.js 动态脚本不在兼容范围。
 
 正式/会话 Run 列表为 `GET /api/agents/{agentId}/runs/{runId}/artifacts`；TEST 为 `GET /api/skills/{skillId}/trials/{runId}/artifacts`；统一下载为 `GET /api/skill-artifacts/{artifactId}/content`。需当前认证、Run owner 和 `agent:read`；TEST 额外需要 `skill:read` 与原 TEST owner，会话复核原会话 owner。等待审批或失败不下载。响应仅附件下载，禁缓存，无 URL 令牌、预览、Range 和共享。
-TEST恢复入口为 GET /api/skills/{skillId}/trials/latest?versionId={versionId}，仅返回当前主体当前版本最近记录，无记录204；需要 skill:read 和 agent:read，不自动执行或替用户发布。控制台最多并行下载两个文件，服务端每实例最多四项完整解密下载，单文件仍受4MiB硬限额。下载租约5分钟，补偿扫描每批100项；同一文件被占用时返回可重试503。
+
+TEST 恢复入口为 `GET /api/skills/{skillId}/trials/latest?versionId={versionId}`，仅返回当前主体当前版本最近记录，无记录返回 `204`；需要 `skill:read` 和 `agent:read`，不自动执行或替用户发布。控制台最多并行下载两个文件，服务端每实例最多四项完整解密下载，单文件仍受 `4MB` 硬限额。下载租约 5 分钟，补偿扫描每批 100 项；同一文件被占用时返回可重试 `503`。
 
 ## 工作区目录选择
 
@@ -544,8 +559,8 @@ cm-agent:
     enabled: true
     root-directory: /srv/cm-agent-reference
     max-files: 4
-    max-file-bytes: 16384
-    max-total-bytes: 32768
+    max-file-bytes: 16KB
+    max-total-bytes: 32KB
     read-timeout: 2s
     catalog:
       - id: 11111111-1111-4111-8111-111111111111
@@ -610,8 +625,8 @@ cm-agent:
       encryption-key: ${CM_AGENT_WORKSPACE_IMPORT_KEY}
       max-imports-per-owner: 8
       max-imports-per-tenant: 64
-      max-bytes-per-owner: 262144
-      max-bytes-per-tenant: 2097152
+      max-bytes-per-owner: 256KB
+      max-bytes-per-tenant: 2MB
       draft-ttl: 1h
       ready-ttl: 30d
       cleanup-interval: 5m
@@ -619,7 +634,7 @@ cm-agent:
 
 只有准备持久卷时才加入示例中的 `root-directory`/`encryption-key`，两者须同时有效；未配置卷不会自动创建目录或生成密钥。密钥为独立的 Base64 AES-256 随机密钥，不能复用模型凭据、JWT 或 Skill 产物密钥。对象以可信 tenant/import/file UUID 寻址，展示名和相对文件名不参与寻址；AAD 绑定来源、原主体、Agent 和 manifest，元数据表不保存正文。卷由服务账户独占，Linux 使用0700目录/0600文件，Windows 使用服务账户独占ACL。禁止应用目录、静态目录、用户主目录自身及其祖先、路径别名及 NFS/CIFS 等网络卷；不能与登记资料根重叠。多实例部署只能在验证文件锁与持久性语义的共同本地持久卷环境使用，本阶段不提供远程对象存储适配。
 
-文件类型仍为 `.md/.txt/.json/.csv`，继承原 `max-files/max-file-bytes/max-total-bytes` 的4文件、16KiB单文件、32KiB总量默认值和8文件、32KiB/64KiB硬界。只允许有效非空UTF-8文本，实际长度和SHA-256由服务端复核，不截断超额内容。DRAFT一小时内有效、READY自完成起固定最长30天；主体跨Agent累计计费，撤销/过期仍占配额，直到真实密文删除确认。仓储租约为1秒至5分钟，读取引用可共享，上传/GC独占，每批次最多64个共享读取租约。
+文件类型仍为 `.md/.txt/.json/.csv`，继承 `workspace-context` 的 `max-files`/`max-file-bytes`/`max-total-bytes` 默认值（4 文件 / `16KB` 单文件 / `32KB` 总量），经 V37 与 `WorkspaceImportLimits` 全层统一放宽后硬上限为 **16 文件 / `256KB` 单文件 / `512KB` 总量**；配额上限放宽至单主体 `128` 批 / `16MB`、单租户 `1024` 批 / `256MB`、`ready-ttl` 最长 `90d`（默认 `30d`）。支持单文件、多文件直选导入以及项目会话首次中途补绑项目外参考资料。只允许有效非空UTF-8文本，实际长度和SHA-256由服务端复核，不截断超额内容。DRAFT一小时内有效；主体跨Agent累计计费，撤销/过期仍占配额，直到真实密文删除确认。仓储租约为1秒至5分钟，读取引用可共享，上传/GC独占，每批次最多64个共享读取租约。
 
 V23在保留V22三态记录的基础上增加导入批次、文件清单及租约表，扩展绑定来源约束；T10新增V24请求关联和主体精确比较，历史V22/V23不修改。IMPORTED的workspaceId显式代表importId，directory必须为空，不能伪装为旧DEFAULT。T10 以受控 API 承接 HTTP 预算和 owner 隔离；后续代码已接入运行冻结与审批恢复，恢复时核对原来源和密文完整性，不能改用最新正文。不得绕过 API 直接暴露存储 SPI。
 
@@ -675,8 +690,8 @@ cm-agent:
   local-projects:
     enabled: true
     allow-non-loopback: false
-    node-id: ${CM_AGENT_LOCAL_PROJECT_NODE_ID}
-    state-directory: ${CM_AGENT_LOCAL_PROJECT_STATE_DIRECTORY}
+    node-id: ${CM_AGENT_LOCAL_PROJECTS_NODE_ID}
+    state-directory: ${CM_AGENT_LOCAL_PROJECTS_STATE_DIRECTORY}
     allowed-origins:
       - http://127.0.0.1:8080
     selection-ttl: 2m
@@ -712,11 +727,11 @@ cm-agent:
 
 V26 新增 `local_project_roots`、`local_projects`、`local_project_conversations`、`local_project_runs`、`local_project_operations` 五表，双方言表和字段均有中文原生注释；迁移只登记 `project:read`、`project:write`、`project:execute`、`project:manage`，不自动赋给旧角色。所有资源同时核对 tenant、精确原 owner、固定 Agent/会话/Run 和节点，租户管理员不能替代原 owner 读取私有项目。已有 `agent:run`、`agent:approve`、工具授权等要求继续生效。
 
-当前本机登录使用既有 bootstrap 管理员。若需完整开发能力，部署者须在 `bootstrap-permissions` 中显式列出上述四项项目权限，并重新登录取得新会话；留空或关闭功能时，原登录权限集合不增加项目权限。不能通过客户端修改 JWT、手工构造身份或使用通配权限绕过这一配置。
+当前本机登录使用既有 bootstrap 管理员。Java 属性默认值与 `test` Profile 下 `bootstrap-permissions` 为空，`application-local.yml` 为方便本地联调已预置上述四项项目权限；如需在其他非生产配置中启用完整开发能力，部署者须在 `bootstrap-permissions` 中显式列出并重新登录取得新会话。留空或关闭功能时，原登录权限集合不增加项目权限。不能通过客户端修改 JWT、手工构造身份或使用通配权限绕过这一配置。
 
-在 `/console/v2/chat.html` 中可选择本机项目或通过原生窗口登记文件夹。`POST /api/projects/selections` 启动选择，随后查询 `/api/projects/selections/{requestId}`，使用返回的一次性票据提交 `POST /api/projects`。目录选择和登记需要 `project:manage`，能力响应中的 `canRegister` 用于页面提示。同一主体在同一节点重选相同路径和目录身份时返回原活动项目。目录移动或替换后登记为新项目，原会话保持固定来源。
+在控制台聊天工作区（默认 V3 `/console/v3/chat.html`，兼容 V2 `/console/v2/chat.html`）中可选择本机项目或通过原生窗口登记文件夹。`POST /api/projects/selections` 启动选择，随后查询 `/api/projects/selections/{requestId}`，使用返回的一次性票据提交 `POST /api/projects`。目录选择和登记需要 `project:manage`，能力响应中的 `canRegister` 用于页面提示。同一主体在同一节点重选相同路径和目录身份时返回原活动项目。目录移动或替换后登记为新项目，原会话保持固定来源。
 
-部署时可由具有 `project:manage` 和 `tool:grant` 的主体调用 `POST /api/projects/tools/agents/{agentId}`，为当前租户 Agent 预置固定的项目工具，成功返回 204。该操作补齐缺失 grant，保留已有明确拒绝的 grant。聊天页通过 `POST /api/projects/{projectId}/conversations` 提交 `agentId` 和本次会话创建的 `requestId`。该入口核验固定项目归属、`project:read`、`agent:read`、`agent:run` 及 Agent 已有的有效项目读取工具授权。同一个主体在同一项目、Agent 下重试同一 `requestId` 时返回原会话。所选 Agent 停用或缺少工具时返回 `PROJECT_AGENT_NOT_READY`。项目管理页 `/console/v2/projects.html` 的已有客户端可省略 `requestId`，沿用原有的管理权限检查和固定工具初始化流程。
+本机项目固定工具提供分级能力授权：具有 `project:manage` 与 `tool:grant` 的主体可通过 `GET / PUT /api/projects/tools/agents/{agentId}` 查询或配置指定 Agent 的项目工具档位（`NONE` / `READ_ONLY` / `READ_WRITE` / `FULL`，V3 聊天页亦提供一键开启入口），同时兼容既有 `POST /api/projects/tools/agents/{agentId}`（补齐缺失 grant 并保留已有明确拒绝，成功返回 `204`）。聊天页通过 `POST /api/projects/{projectId}/conversations` 提交 `agentId` 和本次会话创建的 `requestId`，核验固定项目归属、`project:read`、`agent:read`、`agent:run` 及有效项目读取工具授权；重试同一 `requestId` 返回原会话，所选 Agent 停用或缺少工具返回 `PROJECT_AGENT_NOT_READY`。V3 原独立项目管理页 `/console/v3/projects(.html)` 已下线并兼容 302 跳转至 `/console/v3/chat.html`；V2 兼容页 `/console/v2/projects.html` 仍沿用原有入口。
 
 项目会话仅加载本轮冻结的专用项目工具。后加授权不扩大已经启动的 Run，恢复时仍使用原工具集合。项目 Run 的系统提示列出可用 `project_*` 工具，通过项目相对路径读取资料。详情、消息、审批与流式接口涉及项目会话时也使用本机来源标记。
 

@@ -24,6 +24,8 @@
 
 两类工具进入 Agent 执行时都会经过授权、租户检查、审计和输出处理。不要因为工具逻辑简单而绕过这些治理入口。
 
+> 注：服务端本机项目固定工具（`project_*`）与配对设备项目固定工具（`client_project_*`）属于平台受管固定目录，由项目上下文与协议门禁控制，不走普通 LOCAL 工具调试或 MCP 发布流程。
+
 ## 2. 公共领域模型
 
 工具定义使用 `ToolDefinition`：
@@ -223,7 +225,7 @@ ToolExecutionResult result = registry.execute(
 先确认 Maven 使用 JDK 21：
 
 ```powershell
-$env:JAVA_HOME = 'F:\java21'
+$env:JAVA_HOME = '<JDK_21_HOME>' # 按本机 JDK 21 安装目录调整
 $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 java -version
 mvn -v
@@ -301,9 +303,10 @@ InitializingBean registerServerLocalAddTool(
 
 ### 3.7 在非生产 JDBC 环境安装内置示例
 
-工具治理页在非生产环境且显式启用 `cm-agent.local-examples.enabled=true`（`application-local.yml` 默认开启）与 `cm-agent.persistence.mode=jdbc` 时，只向固定 bootstrap 示例租户 `00000000-0000-0000-0000-000000000001` 提供固定目录中的 `echo`、`add` 内置 LOCAL 示例。这是本地 JDBC（MySQL / PostgreSQL）调试的隔离演示边界，不是面向所有 tenant 的安装能力。此能力只在未激活 `prod`、`production`、`supabase` 且显式开启 `cm-agent.local-examples.enabled=true` 时可用；生产和类生产 profile 不会注册这些执行器，也不能将其作为生产工具接入方式。
+工具治理页（默认 V3 `/console/v3/tools.html`，兼容 V2 `/console/v2/tools.html`）在非生产环境且显式启用 `cm-agent.local-examples.enabled=true`（`application-local.yml` 默认开启，可在 `.env` 中通过 `CM_AGENT_LOCAL_EXAMPLES_ENABLED=false` 关闭）与 `cm-agent.persistence.mode=jdbc` 时，只向固定 bootstrap 示例租户 `00000000-0000-0000-0000-000000000001` 提供固定目录中的 `echo`、`add` 内置 LOCAL 示例。这是本地 JDBC（MySQL / PostgreSQL）调试的隔离演示边界，不是面向所有 tenant 的安装能力。生产和类生产 profile（`prod`、`production`、`supabase`）不会注册这些执行器，也不能将其作为生产工具接入方式。
 
-示例租户的认证主体使用 `tool:read` 读取目录、使用 `tool:grant` 通过 `POST /api/tools/local-examples/{key}` 显式安装、使用 `tool:debug` 调用既有调试入口。其他 tenant 即使拥有这些权限，目录也为空，安装请求返回 `404`；请求不能指定或覆盖 JWT 中的 tenant。服务启动仅在当前 JVM 注册固定 Java 执行器，不会自动向数据库写入工具定义。安装成功后，页面会选择相应工具并自动填入示例输入。
+- 示例租户的认证主体使用 `tool:read` 读取目录、使用 `tool:grant` 通过 `POST /api/tools/local-examples/{key}` 显式安装、使用 `tool:debug` 调用既有调试入口；其他 tenant 或未启用该能力时，认证授权后的 `GET /api/tools/local-examples` 返回空列表（不报 `405`），安装请求返回 `404`。
+- 服务启动仅在当前 JVM 注册固定 Java 执行器，不会自动向数据库写入工具定义；安装成功后，页面自动选择相应工具并填入示例输入。
 
 `echo` 的示例输入为：
 
@@ -317,9 +320,10 @@ InitializingBean registerServerLocalAddTool(
 {"left":0.1,"right":0.2}
 ```
 
-安装固定使用 bootstrap 示例租户，不能通过请求指定、覆盖或切换 JWT 中的 tenant。示例租户中已存在同名或同 ID 但定义不兼容的工具时，接口返回 `409`；应先核对该 tenant 下现有治理定义，而不是删除或覆盖未知工具。数据库保存的定义在重启后仍存在；每次非生产环境且开启内置示例开关启动时都会重新注册固定执行器，因此定义与注册快照一致时会再次显示“运行时已就绪”。该字段只是查询快照，调试和 Agent 调用仍会重新执行状态、租户、身份、授权和审计校验。
-
-此页面入口不能上传、编译或解释执行代码。它只安装项目固定的两个示例定义；正式业务 LOCAL 工具仍必须在同一 Server JVM 中以 Java 实现并注册 `ToolExecutor`，并复用持久化定义的 tenant、ID 和名称。
+- 安装固定使用 bootstrap 示例租户，不能通过请求指定、覆盖或切换 JWT 中的 tenant。
+- 若示例租户已存在同名或同 ID 但定义不兼容的工具，接口返回 `409`；应先核对该 tenant 下现有治理定义，避免误删未知工具。
+- 数据库保存的定义在重启后仍存在；每次非生产环境且开启内置示例开关启动时会重新注册固定执行器，定义与注册快照一致时再次显示“运行时已就绪”（该字段仅作查询快照，实际调试与 Agent 调用仍重新执行状态、租户、身份、授权与审计校验）。
+- 此页面入口不能上传、编译或解释执行代码；正式业务 LOCAL 工具仍须在同一 Server JVM 中以 Java 实现并注册 `ToolExecutor`，并复用持久化定义的 tenant、ID 与名称。
 
 ## 4. 创建 HTTP 工具
 
@@ -333,7 +337,7 @@ POST /api/tools
 
 ### 4.1 Server 前置配置
 
-HTTP 工具出站执行的属性初始值为关闭；实际开关以合并后的部署配置为准，工作树的覆盖情况见[配置快照](configuration.md#当前工作树配置快照)。开发或部署配置至少需要：
+HTTP 工具出站执行的属性初始值为关闭，实际开关以合并后的部署配置为准（配置层次与默认开关见 [动态 HTTP 工具配置](configuration.md#动态-http-工具) 与 [全量自定义配置参考](application-custom-reference.yml)）。开发或部署配置至少需要：
 
 ```yaml
 cm-agent:
@@ -344,10 +348,10 @@ cm-agent:
       - api.example.test
     min-timeout: 100ms
     max-timeout: 30s
-    max-response-bytes: 262144
+    max-response-bytes: 256KB # 支持 Spring DataSize 单位或纯数字字节（262144）
     max-redirects: 3
     secrets:
-      secret/integration/example-api-key: ${EXAMPLE_API_KEY}
+      "[00000000-0000-0000-0000-000000000001|secret/integration/example-api-key]": ${EXAMPLE_API_KEY}
 ```
 
 说明：
@@ -355,10 +359,10 @@ cm-agent:
 - `allowed-hosts` 只填写主机名，不填写协议、路径或查询串。
 - `allow-http` 的属性初始值为 `false`；部署配置可能覆盖，生产环境应保持 `false` 并使用 HTTPS。
 - 回环、链路本地、私有和保留地址会被拒绝，因此不要把 `localhost` 作为动态 HTTP 工具目标。
-- `secrets` 示例只说明本地默认 Provider 的映射方式。生产应提供受控 `HttpToolSecretProvider`。
+- `secrets` 使用 **`<tenantId>|<secretRef>`** 复合键（在 YAML 中须用引号和方括号 `"[...]"` 包裹，避免点号/斜杠被 Spring Relaxed Binding 拆解），确保默认 `ExternalHttpToolSecretProvider` 按租户隔离解析；直接写裸 `secret/...` 会导致解析失败。生产环境应提供受控的自定义 `HttpToolSecretProvider`。
 - Secret 实际值不得进入 Git、工具定义、创建响应、日志或审计。
 
-创建工具需要 `tool:grant`，调试需要 `tool:debug`。本地 `bootstrap admin` 登录响应包含这些权限；生产环境必须使用外部签发的 Bearer JWT。
+创建工具需要 `tool:grant`，调试需要 `tool:debug`（控制台工具治理页默认入口为 `/console/v3/tools.html`）。本地 `bootstrap admin` 登录响应包含这些权限；生产环境必须使用外部签发的 Bearer JWT。
 
 ### 4.2 完整创建请求
 
@@ -493,7 +497,7 @@ HTTP 工具只接受 `parameters`。服务端根据参数树自动生成 Tool/MC
 }
 ```
 
-引用必须符合 `secret/...` 格式。执行时 `HttpToolSecretProvider` 根据当前 tenant 解析实际值。工具配置和 API 只保存引用。
+引用必须符合 `secret/...` 格式。执行时 `HttpToolSecretProvider` 根据当前 tenant 解析实际值（使用默认 `ExternalHttpToolSecretProvider` 配置映射时，键格式必须为 `"<tenantId>|<secretRef>"`）。工具配置和 API 只保存引用。
 
 ### 4.5 调试 HTTP 工具
 
@@ -618,7 +622,7 @@ DELETE /api/tools/{toolId}/mcp-publication
 Authorization: Bearer <access-token>
 ```
 
-MCP Server 在提交基线中默认关闭，部署配置可能覆盖；启用时有独立的 Origin、Host、JWT 和 `tool:mcp:invoke` 权限要求。完整说明见[配置说明](configuration.md#当前工作树配置快照)。
+MCP Server 在提交基线中默认关闭，部署配置可能覆盖；启用时有独立的 Origin、Host、JWT 和 `tool:mcp:invoke` 权限要求。完整说明见 [MCP 配置说明](configuration.md#mcp-streamable-http)。
 
 ## 6. 常见错误
 
@@ -641,7 +645,7 @@ MCP Server 在提交基线中默认关闭，部署配置可能覆盖；启用时
 确认环境：
 
 ```powershell
-$env:JAVA_HOME = 'F:\java21'
+$env:JAVA_HOME = '<JDK_21_HOME>' # 按本机 JDK 21 安装目录调整
 $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 java -version
 mvn -v

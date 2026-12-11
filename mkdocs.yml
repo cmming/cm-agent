@@ -27,6 +27,7 @@ nav:
   - 首页: README.md
   - 使用与生产:
       - 配置说明: configuration.md
+      - 全量配置参考 (YAML): https://github.com/cmming/cm-agent/blob/master/docs/application-custom-reference.yml
       - 部署指南: deployment.md
       - 运维说明: operations.md
       - 发布说明: release-notes.md
@@ -35,21 +36,25 @@ nav:
   - 架构与开发:
       - 技术路线与实现逻辑: technical-architecture.md
       - Harness 模块: harness-module.md
+      - 中文路线图: roadmap.md
       - 根 README: https://github.com/cmming/cm-agent/blob/master/README.md
       - Core 模块说明: https://github.com/cmming/cm-agent/blob/master/cm-agent-core/README.md
       - AgentScope Adapter 说明: https://github.com/cmming/cm-agent/blob/master/cm-agent-agentscope-adapter/README.md
       - 协作与工程规则: https://github.com/cmming/cm-agent/blob/master/AGENTS.md
   - 产品与设计:
       - 产品上下文: https://github.com/cmming/cm-agent/blob/master/PRODUCT.md
-      - 设计系统: https://github.com/cmming/cm-agent/blob/master/DESIGN.md
+      - V3 视觉规范: design/console-v3/DESIGN.md
+      - V2 设计系统: https://github.com/cmming/cm-agent/blob/master/DESIGN.md
       - 术语表: https://github.com/cmming/cm-agent/blob/master/GLOSSARY.md
       - 文档治理 ADR: adr/0001-documentation-governance.md
+      - 桌面版项目会话归属 ADR: adr/0002-desktop-project-conversation.md
+      - 项目片段与在线模型 ADR: adr/0003-desktop-project-model-disclosure.md
   - 工作包与历史:
       - 工作包索引: superpowers/README.md
       - 工作包状态目录: superpowers/WORKPACK-STATUS.md
       - 文档全量复核: superpowers/progress/2026-11-13-docs-full-review-ledger.md
 
-# 现有文档中有 94 个链接指向 docs 外的源码、脚本和根目录文档。
+# 将指向 docs 目录外源码、脚本和根目录文档的相对链接转换为仓库在线地址。
 hooks:
   - scripts/mkdocs_docs_links.py
 

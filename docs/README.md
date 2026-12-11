@@ -7,28 +7,30 @@
 | 要完成的任务 | 建议阅读顺序 |
 |---|---|
 | 构建并部署服务 | [部署前置条件](deployment.md#前置条件) → [构建](deployment.md#构建) → [生产配置注入](deployment.md#生产配置注入) → [启动与健康检查](deployment.md#启动与健康检查) |
-| 确认配置与认证 | [Profile 选择](configuration.md#profile-选择) → [基础配置](configuration.md#基础配置) → [生产认证边界](configuration.md#生产认证边界)；以目标环境实际生效配置为准 |
+| 确认配置与认证 | [Profile 选择](configuration.md#profile-选择) → [基础配置](configuration.md#基础配置) → [全量配置参考](application-custom-reference.yml) → [生产认证边界](configuration.md#生产认证边界)；以目标环境实际生效配置为准 |
+| 在线热修改策略与诊断 | [V3 系统配置页与热生效边界](configuration.md#v3-系统配置页与热生效边界) → [日志与告警](operations.md#日志与告警) |
 | 使用本地项目与本机客户端 | [本地项目配置](configuration.md#本地项目开发工作区) → [本机客户端开关](configuration.md#本机客户端功能开关) → [启用与首次核验](operations.md#启用与首次核验) → [运行管理脚本](operations.md#本机运行管理脚本) |
+| 打包或运行 Windows 桌面版 | [Windows x64 桌面版与试装](operations.md#windows-x64-桌面版与试装) → [离线单机模式](operations.md#离线单机模式免数据库配置内嵌-postgresql-16) 或 [外部 JDBC 试装模式](operations.md#外部-jdbc-试装模式) |
 | 排查运行故障 | [健康检查](operations.md#健康检查) → [日志与告警](operations.md#日志与告警) → [真实运行故障与工具副作用](operations.md#真实运行故障与工具副作用)；按错误编号关联日志 |
 | 开发、调试或发布工具 | [选择工具类型](tool-development-guide.md#1-如何选择工具类型) → [LOCAL 工具](tool-development-guide.md#3-创建-local-工具)或 [HTTP 工具](tool-development-guide.md#4-创建-http-工具) → [Agent 授权与 MCP 发布](tool-development-guide.md#5-agent-授权与可选-mcp-发布) |
 
 ## 当前事实来源矩阵
 
-下表按事实类型提供文档入口。矩阵最后核验于 2026-11-13；实际行为与预期行为分别核实，不能用单一的“代码优先”或“文档优先”处理所有冲突。
+下表按事实类型提供文档入口。矩阵最后核验于 2026-12-11；实际行为与预期行为分别核实，不能用单一的“代码优先”或“文档优先”处理所有冲突。
 
 | 事实类型 | 权威入口 | 辅助证据 | 使用规则 |
 |---|---|---|---|
 | 产品定位、目标用户与产品原则 | [产品上下文](../PRODUCT.md) | [根 README](../README.md) | 变更产品范围先更新产品上下文，再同步用户入口。 |
 | 当前可调用能力与限制摘要 | [根 README](../README.md) | [技术路线与实现逻辑](technical-architecture.md)、源码与测试 | 摘要不能覆盖专项文档或当前代码；未发布、默认关闭的能力必须明确标注。 |
-| 配置键、默认值、安全门禁 | [配置说明](configuration.md) | 配置类、`application*.yml`、能力接口 | 属性初始值与目标环境生效值分别核对；实现与已确认的安全要求不一致时记录差异。 |
+| 配置键、默认值、安全门禁 | [配置说明](configuration.md) | [全量配置参考](application-custom-reference.yml)、配置类、`application*.yml`、能力接口 | 属性初始值与目标环境生效值分别核对；实现与已确认的安全要求不一致时记录差异。 |
 | 构建、首次部署与数据库迁移 | [部署指南](deployment.md) | `cm-agent-persistence/src/main/resources/db/migration/`、Flyway 历史 | 文档说明迁移分类；实际迁移头与已执行状态以仓库脚本和 `flyway_schema_history` 为准。 |
 | 启用、切换、排障、恢复与回退 | [运维说明](operations.md) | [Harness 模块说明](harness-module.md)、具体工作包账本 | 运行变更优先阅读专项运维步骤；历史验证不能替代当前环境复核。 |
 | 稳定架构、模块职责与关键链路 | [技术路线与实现逻辑](technical-architecture.md) | 模块 README、源码和测试 | 这里解释“为什么”和跨模块关系，不复制完整的接口或迁移清单。 |
 | 发布时间线与未发布变化 | [发布说明](release-notes.md) | 对应工作包账本 | 按形成时版本和日期阅读；不能据此推断当前部署状态，也不能仅凭更新时间裁决冲突。 |
-| 控制台视觉与交互基线 | [设计系统](../DESIGN.md) | 控制台资源、Node/Java 测试 | 视觉改动以设计系统为基线，权限和运行语义仍由后端合同决定。 |
+| 控制台视觉与交互基线 | [V3 视觉规范](design/console-v3/DESIGN.md)（默认）与 [V2 设计系统](../DESIGN.md)（兼容） | 控制台资源、Node/Java 测试 | 视觉改动按对应版本基线执行，权限和运行语义仍由后端合同决定。 |
 | 计划与未来承诺 | [中文路线图](roadmap.md) | 对应设计工作包 | 未交付阶段描述未来范围；已完成章节保留阶段背景，当前能力仍以专项说明和实现为准。 |
 | 过程证据与历史决定 | [Superpowers 工作包索引](superpowers/README.md) | [工作包状态目录](superpowers/WORKPACK-STATUS.md)、具体主题采用的修订与账本 | 工作包保存形成时事实；任务状态和归档依据只在账本维护，读取旧提示词不构成执行授权。 |
-| 术语与重要取舍 | [术语表](../GLOSSARY.md)、[文档治理 ADR](adr/0001-documentation-governance.md) | 用户确认的需求和设计 | 术语表只定义概念，ADR 解释长期取舍；均不保存任务实时状态。 |
+| 术语与重要取舍 | [术语表](../GLOSSARY.md)、[ADR 0001](adr/0001-documentation-governance.md) / [0002](adr/0002-desktop-project-conversation.md) / [0003](adr/0003-desktop-project-model-disclosure.md) | 用户确认的需求和设计 | 术语表只定义概念，ADR 解释长期取舍；均不保存任务实时状态。 |
 
 ### 实际行为与预期行为
 
@@ -42,6 +44,7 @@
 
 - [根 README](../README.md)：产品概览、快速开始和当前能力摘要。
 - [配置说明](configuration.md)：配置键、默认值、profile、安全边界和功能开关。
+- [全量自定义配置参考](application-custom-reference.yml)：全部 `cm-agent.*` 键、默认值、热生效标记与保守部署模板。
 - [部署指南](deployment.md)：构建、数据库迁移、部署和健康检查。
 - [运维说明](operations.md)：启用、切换、排障、恢复和回退。
 - [发布说明](release-notes.md)：按时间记录已交付和未发布变化。
@@ -62,7 +65,8 @@
 ## 产品与设计
 
 - [产品上下文](../PRODUCT.md)：目标用户、产品定位、使用场景、能力边界和产品原则。
-- [设计系统](../DESIGN.md)：控制台视觉规范、布局、组件和响应式规则。
+- [V3 视觉规范](design/console-v3/DESIGN.md)：当前默认 V3 聊天工作区与平台管理页视觉及交互约束。
+- [V2 设计系统](../DESIGN.md)：V2 兼容控制台的视觉规范、布局、组件和响应式规则。
 - [术语表](../GLOSSARY.md)：文档治理及桌面项目聊天概念。
 - [桌面版项目会话归属](adr/0002-desktop-project-conversation.md)：项目会话从创建起固定使用一个项目。
 - [项目片段与在线模型](adr/0003-desktop-project-model-disclosure.md)：授权档位与项目数据出站风险的决定。
