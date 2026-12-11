@@ -2,6 +2,10 @@
 
 > 本文件按时间倒序记录尚未正式发版的变更（顶部）与历史基线版本（中部 `0.1.0-SNAPSHOT` 阶段 3 里程碑及底部早期增量归档）。各条目保留形成时范围与验证边界，不能替代实时配置核查或生产验收。
 
+## 2026-12-11（未发布）：GitHub Actions 双端客户端产物构建与自动 Release
+
+- **新增双端客户端构建与发布工作流**：新增 [`.github/workflows/client-release.yml`](../.github/workflows/client-release.yml)，支持 **手动触发（`workflow_dispatch`）** 与 **推送 `v*` 标签自动发布 GitHub Release**，同时产出 `cm-agent-local-client-<version>-all.jar`（经单元测试与主类 `MANIFEST.MF` 校验）及 `cm-agent-desktop-<version>-win-x64-standalone.zip`（默认内嵌经 SHA-256 校验的 EDB PostgreSQL `16.16-3` Windows x64 运行时，也支持手动开关改为外置数据库包 `*-external-db.zip`），并在 Release 汇总发布 `SHA256SUMS.txt`。完整实施与验证限制见[实施账本](superpowers/progress/2026-12-11-github-client-artifacts-workflow-ledger.md)。
+
 ## 2026-12-10（未发布）：服务端配置与 Profile 分层收敛、DataSize 单位支持
 
 - **Profile 与配置文件收敛（`1a7fee7`）**：服务端内置 YAML 收敛为 `application.yml`（已并入技能沙箱配置，默认通过 `${CM_AGENT_PROFILE:local}` 激活 `local`）、`application-local.yml`（自动可选加载仓库根目录 `.env`，切换 MySQL/PostgreSQL 仅改 `CM_AGENT_JDBC_*`）、`application-test.yml` 与 `application-production.yml`（`prod`/`supabase` 经 `spring.profiles.group` 映射）。彻底移除冗余的 `mysql`/`postgres`/`supabase`/`skill-sandbox` 独立 Profile 文件及历史 `cm-agent.config.*` 桥接变量；非生产内置 LOCAL 示例工具改为由 `cm-agent.local-examples.enabled` 控制并兼容 MySQL 与 PostgreSQL。

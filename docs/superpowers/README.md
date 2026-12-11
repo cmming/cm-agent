@@ -6,6 +6,7 @@
 
 ## 2026-11-13 之后的工作包
 
+- [2026-12-11 GitHub Actions 双端客户端产物构建与 Release](progress/2026-12-11-github-client-artifacts-workflow-ledger.md)：新增 `.github/workflows/client-release.yml` 同时构建 `cm-agent-local-client` 可执行 Fat JAR 与默认内嵌 PostgreSQL `16.16-3` 的 `cm-agent-desktop` Windows x64 桌面包，支持 `workflow_dispatch` 手动触发与 `v*` 标签自动发布 GitHub Release（含 `SHA256SUMS.txt`），并同步更新运维说明与发布说明。
 - [2026-12-11 全项目活跃文档分析与整体优化](progress/2026-12-11-project-docs-optimization-ledger.md)：对全仓 19 份活跃文档、`mkdocs.yml`、`docs/application-custom-reference.yml` 与 V3 `design.json` 执行系统审计与重构，修复 HTTP Secret 复合键、环境变量拼写、`spring-boot:repackage`、`PRODUCT.md` 坏锚点与 Flyway 数量等 P0 缺陷，消除 V2/V3 定位分裂与模块 README 硬编码计数腐化，并同步 `1a7fee7` 配置分层、V37 上限、DataSize 与 Windows 离线桌面版最新事实。
 - [2026-12-11 根 README.md 分析与优化](progress/2026-12-11-readme-optimization-ledger.md)：重构根 `README.md` 信息架构，修复 V3 独立项目管理页已下线及服务端 Profile/配置分层收敛后的文档漂移，补充模块全景、Windows 离线单机桌面版与四类工作区能力边界表，并按 ADR 0001 下沉冗长运维及历史验收细节至专项文档链接。
 - [2026-12-09 非 MySQL 环境 `/api/tools/local-examples` 405 修复](progress/2026-12-09-local-examples-non-mysql-405-fix-ledger.md)：恢复 `LocalToolExampleController` 常驻装配并经 `ObjectProvider<MysqlLocalExampleService>` 降级，避免桌面版（`local` + 内嵌 PostgreSQL）、`test`、`memory` 与生产类 profile 下 `GET /api/tools/local-examples` 落入 `ToolController` `PUT/DELETE /api/tools/{id}` 触发 HTTP 405，同时保持认证与权限审计前置以及非允许环境零执行器、零安装服务边界。

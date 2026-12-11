@@ -406,6 +406,20 @@ mvn -q -pl cm-agent-server -DskipTests package spring-boot:repackage
 
 构建需要 Windows x64、JDK 21（构建 MSI 另需 WiX v3；免安装绿色文件夹使用 `-Type AppImage`）。使用 Maven 生成 Spring Boot 可执行 Server JAR，再执行[打包脚本](../scripts/package-windows-pilot.ps1)。打包离线单机版时，通过 `-PostgresZip <官方 PostgreSQL 16 Windows x64 zip>` 或 `-PostgresDirectory <已解压的 PG 16 目录>` 将裁剪后的 `bin`/`lib`/`share` 随包打入 `app\postgres`。脚本在暂存副本中移除内嵌的 `application*` 配置，确保构建机开发配置不会进入安装包。
 
+### GitHub Actions 客户端产物构建与发布
+
+仓库通过 [`.github/workflows/client-release.yml`](../.github/workflows/client-release.yml) 统一构建并分发两类客户端产物：
+
+- **本机客户端 Fat JAR**：在 `ubuntu-latest` 上执行 `mvn -B -pl cm-agent-local-client -am test package`，校验 `META-INF/MANIFEST.MF` 主类入口后产出 `cm-agent-local-client-<version>-all.jar`（跨平台运行，需 JDK 21）。
+- **Windows 离线单机桌面版**：在 `windows-latest` 上先执行 `mvn -B -pl cm-agent-server -am -DskipTests install` 与 `mvn -B -pl cm-agent-server -DskipTests package spring-boot:repackage`，再结合 `cm-agent-desktop`（Electron 35）及 [`package-windows-desktop.ps1`](../scripts/package-windows-desktop.ps1) 生成带 `jlink` 精简 JRE 21 的桌面包，默认下载并校验 EDB PostgreSQL `16.16-3` Windows x64 二进制压缩包（SHA-256 严格比对后仅保留 `bin`/`lib`/`share`）内嵌至 `resources\backend\postgres`，最终压缩为 `cm-agent-desktop-<version>-win-x64-standalone.zip`。
+
+支持两种触发方式：
+
+1. **手动触发（`workflow_dispatch`）**：在 GitHub Actions 页面触发，产物上传为保留 30 天的 Workflow Artifacts（`cm-agent-local-client-<version>` 与 `cm-agent-desktop-<version>-win-x64`）。可选参数包括 `include_postgres`（默认 `true`，设为 `false` 时生成 `*-external-db.zip`）、`artifact_version`、`postgres_version` 与 `postgres_sha256`；修改 `postgres_version` 时必须同步提供对应版本的 64 位 `postgres_sha256`。
+2. **标签发布（`v*` Tag）**：推送匹配 `v*` 的 Git 标签后自动构建双端产物（强制内嵌 PostgreSQL 16），汇总生成 `SHA256SUMS.txt` 并执行 `sha256sum -c` 校验，随后幂等创建或更新对应的 GitHub Release（含 `-` 后缀的 Tag 自动标记为 Pre-release）。
+
+> **下载与安全提醒**：打包脚本会自动移除构建产物中内嵌的 `application*.properties/yaml/yml` 与 `.env*`，且工作流在干净的 GitHub Runner 中构建以隔离本地开发配置。当前 `CM Agent.exe` 尚未附加商业代码签名证书，首次运行遇到 Windows SmartScreen 提示时应先对照 Release 中的 `SHA256SUMS.txt` 核验压缩包哈希。
+
 ## 本机运行管理脚本
 
 使用 [manage-local-runtime.ps1](../scripts/manage-local-runtime.ps1) 统一管理 8080 服务端和本机客户端：

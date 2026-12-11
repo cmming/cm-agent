@@ -1,0 +1,391 @@
+name: Client Artifacts & Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      include_postgres:
+        description: "Windows 桌面端是否内嵌 PostgreSQL 16 运行时"
+        type: boolean
+        default: true
+      artifact_version:
+        description: "可选自定义产物版本号（仅支持字母、数字、点、短横线、下划线；留空自动生成）"
+        required: false
+        type: string
+        default: ""
+      postgres_version:
+        description: "EDB PostgreSQL 16 Windows x64 二进制版本（格式如 16.16-3）"
+        required: false
+        type: string
+        default: "16.16-3"
+      postgres_sha256:
+        description: "对应 PostgreSQL 16 压缩包的 64 位 SHA-256 校验值"
+        required: false
+        type: string
+        default: "aef2668e9caf7cb7106335b57b098cb400afe9796912a28f9404de0f5d075ac1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build-local-client:
+    name: 构建本机客户端（Fat JAR）
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: 解析产物版本号
+        id: meta
+        shell: bash
+        env:
+          INPUT_ARTIFACT_VERSION: ${{ inputs.artifact_version }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${INPUT_ARTIFACT_VERSION}" ]; then
+            VERSION="${INPUT_ARTIFACT_VERSION}"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+          else
+            SHORT_SHA="${GITHUB_SHA:0:7}"
+            VERSION="dev-run${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
+          fi
+
+          if [[ ! "${VERSION}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "产物版本号格式非法：${VERSION}（仅支持字母、数字、点、短横线与下划线）" >&2
+            exit 1
+          fi
+
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "已解析本机客户端产物版本号：${VERSION}"
+
+      - name: 构建并测试本机客户端
+        run: mvn -B -pl cm-agent-local-client -am test package
+
+      - name: 校验 MANIFEST 并整理产物与校验和
+        shell: bash
+        env:
+          ARTIFACT_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/local-client
+
+          mapfile -t JARS < <(find cm-agent-local-client/target -maxdepth 1 -type f -name "cm-agent-local-client-*-all.jar")
+          if [ "${#JARS[@]}" -ne 1 ]; then
+            echo "预期命中唯一 Fat JAR，实际命中数量：${#JARS[@]}" >&2
+            exit 1
+          fi
+
+          SOURCE_JAR="${JARS[0]}"
+          if ! unzip -p "${SOURCE_JAR}" META-INF/MANIFEST.MF | grep -q 'Main-Class: com.cmagent.localclient.LocalClientApplication'; then
+            echo "Fat JAR 缺少预期主类入口 com.cmagent.localclient.LocalClientApplication" >&2
+            exit 1
+          fi
+
+          TARGET_NAME="cm-agent-local-client-${ARTIFACT_VERSION}-all.jar"
+          cp "${SOURCE_JAR}" "dist/local-client/${TARGET_NAME}"
+          (
+            cd dist/local-client
+            sha256sum "${TARGET_NAME}" > "${TARGET_NAME}.sha256"
+          )
+
+      - name: 上传本机客户端 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cm-agent-local-client-${{ steps.meta.outputs.version }}
+          path: dist/local-client/*
+          retention-days: 30
+          if-no-files-found: error
+
+  build-desktop-windows:
+    name: 构建 Windows 桌面客户端
+    runs-on: windows-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: 配置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: cm-agent-desktop/package-lock.json
+
+      - name: 解析构建参数与版本
+        id: meta
+        shell: pwsh
+        env:
+          INPUT_ARTIFACT_VERSION: ${{ inputs.artifact_version }}
+          INPUT_INCLUDE_POSTGRES: ${{ inputs.include_postgres }}
+          INPUT_PG_VERSION: ${{ inputs.postgres_version }}
+          INPUT_PG_SHA256: ${{ inputs.postgres_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $defaultPgVersion = '16.16-3'
+          $defaultPgSha256 = 'aef2668e9caf7cb7106335b57b098cb400afe9796912a28f9404de0f5d075ac1'
+
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and -not [string]::IsNullOrWhiteSpace($env:INPUT_ARTIFACT_VERSION)) {
+            $version = $env:INPUT_ARTIFACT_VERSION.Trim()
+          } elseif ($env:GITHUB_REF -like 'refs/tags/*') {
+            $version = $env:GITHUB_REF_NAME
+          } else {
+            $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+            $version = "dev-run$($env:GITHUB_RUN_NUMBER)-$shortSha"
+          }
+
+          if ($version -notmatch '^[A-Za-z0-9._-]+$') {
+            throw "产物版本号格式非法：$version（仅支持字母、数字、点、短横线与下划线）"
+          }
+
+          $includePostgres = 'true'
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:INPUT_INCLUDE_POSTGRES -eq 'false') {
+            $includePostgres = 'false'
+          }
+
+          $pgVersion = if ([string]::IsNullOrWhiteSpace($env:INPUT_PG_VERSION)) { $defaultPgVersion } else { $env:INPUT_PG_VERSION.Trim() }
+          $pgSha256 = if ([string]::IsNullOrWhiteSpace($env:INPUT_PG_SHA256)) { $defaultPgSha256 } else { $env:INPUT_PG_SHA256.Trim().ToLowerInvariant() }
+
+          if ($includePostgres -eq 'true') {
+            if ($pgVersion -notmatch '^16\.\d+-\d+$') {
+              throw "PostgreSQL 16 版本格式非法：$pgVersion（预期格式如 16.16-3）"
+            }
+            if ($pgSha256 -notmatch '^[0-9a-f]{64}$') {
+              throw "PostgreSQL 16 SHA-256 格式非法，必须为 64 位十六进制字符串。"
+            }
+            if ($pgVersion -ne $defaultPgVersion -and $pgSha256 -eq $defaultPgSha256) {
+              throw "已修改 postgres_version 为 $pgVersion，但仍在使用默认 postgres_sha256，请同步提供对应版本的 SHA-256 校验值。"
+            }
+          }
+
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "include_postgres=$includePostgres" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "pg_version=$pgVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "pg_sha256=$pgSha256" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Output "桌面端版本：$version，内嵌 PostgreSQL 16：$includePostgres（$pgVersion）"
+
+      - name: 安装依赖模块并重封装服务端可执行 JAR
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # 必须先跨模块 install，再对 cm-agent-server 单模块执行 spring-boot:repackage，避免其他模块触发 repackage 报错。
+          mvn -B -pl cm-agent-server -am -DskipTests install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          mvn -B -pl cm-agent-server -DskipTests package spring-boot:repackage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: 安装 Electron 桌面壳依赖
+        shell: pwsh
+        working-directory: cm-agent-desktop
+        run: npm ci
+
+      - name: 缓存 PostgreSQL 16 Windows 二进制包
+        if: steps.meta.outputs.include_postgres == 'true'
+        id: pg-cache
+        uses: actions/cache@v4
+        with:
+          path: .ci-cache/postgresql-${{ steps.meta.outputs.pg_version }}-windows-x64-binaries.zip
+          key: pg-win-x64-${{ steps.meta.outputs.pg_version }}-${{ steps.meta.outputs.pg_sha256 }}
+
+      - name: 下载并校验 PostgreSQL 16 二进制包
+        if: steps.meta.outputs.include_postgres == 'true'
+        shell: pwsh
+        env:
+          PG_VERSION: ${{ steps.meta.outputs.pg_version }}
+          PG_SHA256: ${{ steps.meta.outputs.pg_sha256 }}
+          PG_CACHE_HIT: ${{ steps.pg-cache.outputs.cache-hit }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path .ci-cache | Out-Null
+          $zipPath = ".ci-cache/postgresql-$($env:PG_VERSION)-windows-x64-binaries.zip"
+          if ($env:PG_CACHE_HIT -ne 'true' -or -not (Test-Path -LiteralPath $zipPath -PathType Leaf)) {
+            $url = "https://get.enterprisedb.com/postgresql/postgresql-$($env:PG_VERSION)-windows-x64-binaries.zip"
+            Write-Output "正在下载 PostgreSQL 16 二进制包：$url"
+            & curl.exe -fsSL --retry 3 --retry-delay 5 --output $zipPath $url
+            if ($LASTEXITCODE -ne 0) {
+              throw "下载 PostgreSQL 16 二进制包失败，退出码：$LASTEXITCODE"
+            }
+          }
+
+          $actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $env:PG_SHA256) {
+            Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+            throw "PostgreSQL 16 二进制包 SHA-256 校验失败：预期 $($env:PG_SHA256)，实际 $actualHash"
+          }
+          Write-Output "PostgreSQL 16 二进制包 SHA-256 校验通过：$actualHash"
+
+      - name: 打包 Windows 桌面客户端并校验目录结构
+        shell: pwsh
+        env:
+          ARTIFACT_VERSION: ${{ steps.meta.outputs.version }}
+          INCLUDE_POSTGRES: ${{ steps.meta.outputs.include_postgres }}
+          PG_VERSION: ${{ steps.meta.outputs.pg_version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $serverJars = @(Get-ChildItem -Path 'cm-agent-server/target' -Filter 'cm-agent-server-*.jar' -File |
+            Where-Object {
+              $_.Name -notlike '*.original' -and
+              $_.Name -notlike '*-sources.jar' -and
+              $_.Name -notlike '*-javadoc.jar'
+            })
+          if ($serverJars.Count -ne 1) {
+            throw "预期命中唯一可执行服务端 JAR，实际命中数量：$($serverJars.Count)"
+          }
+
+          $packageParams = @{
+            JavaHome        = $env:JAVA_HOME
+            ServerJar       = $serverJars[0].FullName
+            OutputDirectory = 'dist/desktop-stage'
+          }
+          if ($env:INCLUDE_POSTGRES -eq 'true') {
+            $packageParams.PostgresZip = (Resolve-Path ".ci-cache/postgresql-$($env:PG_VERSION)-windows-x64-binaries.zip").Path
+          }
+
+          & ./scripts/package-windows-desktop.ps1 @packageParams
+          if ($LASTEXITCODE -ne 0) {
+            throw "scripts/package-windows-desktop.ps1 执行失败，退出码：$LASTEXITCODE"
+          }
+
+          $appDir = 'dist/desktop-stage/CM Agent'
+          $requiredFiles = @(
+            'CM Agent.exe',
+            'resources/app/main.js',
+            'resources/backend/runtime/bin/java.exe',
+            'resources/backend/cm-agent-server.jar'
+          )
+          if ($env:INCLUDE_POSTGRES -eq 'true') {
+            $requiredFiles += @(
+              'resources/backend/postgres/bin/postgres.exe',
+              'resources/backend/postgres/bin/initdb.exe',
+              'resources/backend/postgres/bin/pg_ctl.exe'
+            )
+          }
+          foreach ($rel in $requiredFiles) {
+            $full = Join-Path $appDir $rel
+            if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+              throw "桌面打包产物缺少必需文件：$rel"
+            }
+          }
+
+          New-Item -ItemType Directory -Force -Path 'dist/desktop' | Out-Null
+          $modeSuffix = if ($env:INCLUDE_POSTGRES -eq 'true') { 'standalone' } else { 'external-db' }
+          $zipName = "cm-agent-desktop-$($env:ARTIFACT_VERSION)-win-x64-$modeSuffix.zip"
+          $zipPath = Join-Path (Resolve-Path 'dist/desktop').Path $zipName
+
+          $sevenZip = Get-Command '7z' -ErrorAction SilentlyContinue
+          if ($sevenZip) {
+            Push-Location 'dist/desktop-stage'
+            try {
+              & $sevenZip.Source a -tzip -mx=5 $zipPath 'CM Agent'
+              if ($LASTEXITCODE -ne 0) {
+                throw "7z 压缩桌面产物失败，退出码：$LASTEXITCODE"
+              }
+            } finally {
+              Pop-Location
+            }
+          } else {
+            Compress-Archive -Path $appDir -DestinationPath $zipPath -CompressionLevel Optimal
+          }
+
+          $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $shaPath = Join-Path (Resolve-Path 'dist/desktop').Path "$zipName.sha256"
+          # 显式使用无 BOM UTF-8 与 LF 换行，确保 Linux 下 sha256sum -c 可直接验证。
+          [IO.File]::WriteAllText($shaPath, "$hash  $zipName`n", [Text.UTF8Encoding]::new($false))
+          Write-Output "已生成桌面端产物：$zipName ($hash)"
+
+      - name: 上传桌面端 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cm-agent-desktop-${{ steps.meta.outputs.version }}-win-x64
+          path: dist/desktop/*
+          retention-days: 30
+          if-no-files-found: error
+
+  release:
+    name: 发布 GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-local-client, build-desktop-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 下载上游客户端构建产物
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: 汇总并校验 SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          LC_ALL=C sort *.sha256 > SHA256SUMS.txt
+          rm -f *.sha256
+          sha256sum -c SHA256SUMS.txt
+
+      - name: 生成 Release 中文说明
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          cat > release-notes-body.md <<EOF
+          ## CM Agent 客户端产物说明（${TAG}）
+
+          ### 附件清单
+
+          | 产物 | 适用平台 | 说明 |
+          | --- | --- | --- |
+          | \`cm-agent-local-client-${TAG}-all.jar\` | 跨平台（需 JDK 21） | 本机客户端可执行 Fat JAR，启动示例：\`java -jar cm-agent-local-client-${TAG}-all.jar\` |
+          | \`cm-agent-desktop-${TAG}-win-x64-standalone.zip\` | Windows x64 | 离线单机桌面版（Electron 35 + 精简 JRE 21 + 服务端 + 内嵌 PostgreSQL 16），解压后运行 \`CM Agent.exe\` |
+          | \`SHA256SUMS.txt\` | 全部 | 上述产物的 SHA-256 校验清单 |
+
+          ### 校验与使用提示
+
+          - 校验完整性：在下载目录执行 \`sha256sum -c SHA256SUMS.txt\`（Windows PowerShell 可用 \`Get-FileHash <文件名> -Algorithm SHA256\` 核对）。
+          - 当前 \`CM Agent.exe\` 尚未附加商业代码签名证书，Windows SmartScreen 首次拦截时请核对 SHA-256 后再允许运行。
+          - 详细配置与排障说明见仓库文档 \`docs/operations.md\`。
+          EOF
+
+      - name: 幂等创建或更新 GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          PRERELEASE_FLAG=()
+          if [[ "${TAG}" == *-* ]]; then
+            PRERELEASE_FLAG+=(--prerelease)
+          fi
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "检测到 Release ${TAG} 已存在，更新附件..."
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            echo "创建新 Release ${TAG}..."
+            gh release create "${TAG}" release-assets/* \
+              --title "CM Agent ${TAG}" \
+              --notes-file release-notes-body.md \
+              --generate-notes \
+              "${PRERELEASE_FLAG[@]}"
+          fi
