@@ -2,7 +2,7 @@
 
 - 日期：2026-12-11
 - 主题：`github-client-artifacts-workflow`
-- 当前修订：`R0`
+- 当前修订：`R1`（2026-12-11）
 - 工作模式：`mode=default`
 - 需求来源：用户明确确认“两者都要（`cm-agent-local-client` 与 `cm-agent-desktop`）”“默认内嵌 PostgreSQL 16，采用手动触发 + 打 `v*` 标签自动发 Release”。
 - Git 基线：`e8b19eb`（分支 `master`）
@@ -22,6 +22,7 @@
 ### 非目标
 - 不修改 Java 业务代码、Electron 主进程代码或 `scripts/package-windows-desktop.ps1` 打包逻辑。
 - 不在本轮引入 Windows 代码签名证书、MSI 安装器（`package-windows-pilot.ps1`）或自动修改 POM 版本号提交。
+- 不修改 `ClientProjectRootStore` 对非 Windows 平台的产品边界限制（仅在测试层补充 OS 平台条件注解与非 Windows 显式拒绝契约测试）。
 - 不在本地代替 GitHub Hosted Runners 执行实际 Tag 推送与 Release 创建（须由用户后续授权推送或手动在 GitHub Actions 验证）。
 
 ## 2. 事实、假设与未验证项
@@ -43,6 +44,7 @@
 | T0 | 落地 `.github/workflows/client-release.yml` 三 Job 工作流 | `.github/workflows/client-release.yml` | 无 | 支持 `workflow_dispatch` 与 `v*` Tag；包含版本确定性解析、PG 16 SHA-256 强制校验、两步 `repackage`、产物结构校验、无 BOM LF `.sha256` 及幂等 `gh release` | Python `yaml.safe_load` 解析与关键结构断言；GitHub Actions 实跑（远程待验） |
 | T1 | 同步更新生产运维与发布文档 | `docs/operations.md`、`docs/release-notes.md` | T0 | 文档准确记录触发方式、参数约束、产物命名、SmartScreen 提醒与本地配置剥离机制；`mkdocs` 链接有效 | `mkdocs build --strict` 或静态相对链接校验 |
 | T2 | 核验本机客户端构建链路与六份工作包一致性 | `cm-agent-local-client/**`、`docs/superpowers/**` | T0, T1 | `mvn -B -pl cm-agent-local-client -am test package` 通过并产出可执行 `-all.jar`；六份工作包完整且实时状态只在账本维护 | `mvn` 测试打包命令、工作树与链接检查 |
+| T3 | 修复 `ubuntu-latest` 本机客户端测试平台断言并升级工作流 Action 至 Node 24 | `cm-agent-local-client/src/test/java/com/cmagent/localclient/ClientProject*.java`、`.github/workflows/client-release.yml` | T0 | Windows 专属测试标注 `@EnabledOnOs(OS.WINDOWS)`，补充 `@DisabledOnOs(OS.WINDOWS)` 显式拒绝测试；工作流无 `@v4` 残留且升级至 `checkout@v7`、`setup-java@v6`、`setup-node@v7`、`cache@v6`、`upload-artifact@v7`、`download-artifact@v8` | JDK 21 定向测试与 Fat JAR 打包；PyYAML 与无 `@v4` 断言；GitHub Actions 实跑复验 |
 
 ## 4. 门禁与关联入口
 

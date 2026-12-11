@@ -39,10 +39,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 配置 JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
@@ -103,7 +103,7 @@ jobs:
           )
 
       - name: 上传本机客户端 Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cm-agent-local-client-${{ steps.meta.outputs.version }}
           path: dist/local-client/*
@@ -115,17 +115,17 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 配置 JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
           cache: maven
 
       - name: 配置 Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "20"
           cache: npm
@@ -201,7 +201,7 @@ jobs:
       - name: 缓存 PostgreSQL 16 Windows 二进制包
         if: steps.meta.outputs.include_postgres == 'true'
         id: pg-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .ci-cache/postgresql-${{ steps.meta.outputs.pg_version }}-windows-x64-binaries.zip
           key: pg-win-x64-${{ steps.meta.outputs.pg_version }}-${{ steps.meta.outputs.pg_sha256 }}
@@ -313,7 +313,7 @@ jobs:
           Write-Output "已生成桌面端产物：$zipName ($hash)"
 
       - name: 上传桌面端 Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cm-agent-desktop-${{ steps.meta.outputs.version }}-win-x64
           path: dist/desktop/*
@@ -329,7 +329,7 @@ jobs:
       contents: write
     steps:
       - name: 下载上游客户端构建产物
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true

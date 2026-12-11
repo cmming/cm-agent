@@ -9,10 +9,14 @@ import java.security.SecureRandom;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+// 全部用例依赖 ClientProjectRootStore#register 与 Windows 原生文件对象身份，首版仅支持 Windows。
+@EnabledOnOs(OS.WINDOWS)
 class ClientProjectChangeOperationsTest {
     @Test
     void 计划校正原文后条件应用并在批准后拒绝替换竞态(@TempDir Path directory)

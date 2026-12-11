@@ -2,7 +2,7 @@
 
 - 日期：2026-12-11
 - 主题：`github-client-artifacts-workflow`
-- 当前修订：`R0`
+- 当前修订：`R1`（2026-12-11）
 - 工作模式：`mode=default`
 - 实时状态与证据唯一入口：[进度账本](../progress/2026-12-11-github-client-artifacts-workflow-ledger.md)
 
@@ -19,6 +19,11 @@
    - [`docs/operations.md`](../../operations.md#github-actions-客户端产物构建与发布)：补充工作流触发方式、参数约束、双端产物说明及 SmartScreen 校验提示。
    - [`docs/release-notes.md`](../../release-notes.md)：顶部补充 2026-12-11 未发布变更条目。
    - [`docs/superpowers/README.md`](../README.md)：在 `2026-11-13 之后的工作包` 补充本主题入口。
+3. **R1 修复改动（`T3`）**：
+   - [`ClientProjectChangeOperationsTest.java`](../../../cm-agent-local-client/src/test/java/com/cmagent/localclient/ClientProjectChangeOperationsTest.java)：类级添加 `@EnabledOnOs(OS.WINDOWS)`。
+   - [`ClientProjectCommandOperationsTest.java`](../../../cm-agent-local-client/src/test/java/com/cmagent/localclient/ClientProjectCommandOperationsTest.java)：类级添加 `@EnabledOnOs(OS.WINDOWS)`。
+   - [`ClientProjectRootStoreTest.java`](../../../cm-agent-local-client/src/test/java/com/cmagent/localclient/ClientProjectRootStoreTest.java)：为 5 个依赖 `register` 的测试方法添加 `@EnabledOnOs(OS.WINDOWS)`，保留 3 个平台无关方法全平台运行，并新增 `@DisabledOnOs(OS.WINDOWS)` 方法 `非Windows平台登记本机项目目录显式拒绝`。
+   - [`.github/workflows/client-release.yml`](../../../.github/workflows/client-release.yml)：全部 6 类官方 Action（9 处引用）升级至原生 Node 24 主版本（`checkout@v7`、`setup-java@v6`、`setup-node@v7`、`cache@v6`、`upload-artifact@v7`、`download-artifact@v8`）。
 
 ## 2. 与原设计的差异说明
 

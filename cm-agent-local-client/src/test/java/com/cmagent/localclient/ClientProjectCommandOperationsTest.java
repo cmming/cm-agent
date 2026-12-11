@@ -12,10 +12,14 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+// 全部用例依赖 ClientProjectRootStore#register 与 Windows 受管进程树边界，首版仅支持 Windows。
+@EnabledOnOs(OS.WINDOWS)
 class ClientProjectCommandOperationsTest {
     @Test void 重复状态读取不重复累计输出或消耗输出预算(@TempDir Path directory) throws Exception {
         var fixture = operations(directory);

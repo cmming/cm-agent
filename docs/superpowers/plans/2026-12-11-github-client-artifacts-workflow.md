@@ -2,7 +2,7 @@
 
 - 日期：2026-12-11
 - 主题：`github-client-artifacts-workflow`
-- 当前修订：`R0`
+- 当前修订：`R1`（2026-12-11）
 - 工作模式：`mode=default`
 - Git 基线：`e8b19eb`（分支 `master`）
 - 实时状态与证据唯一入口：[进度账本](../progress/2026-12-11-github-client-artifacts-workflow-ledger.md)
@@ -30,6 +30,13 @@
   2. 执行 `java -version`、`mvn -v`、`mvn -B -pl cm-agent-local-client -am test package`，并核对产出 Fat JAR 的 `MANIFEST.MF`。
   3. 若本机可用则执行 `mkdocs build --strict`，不可用时使用脚本验证新增/修改文档的相对链接有效性，并在账本如实记录环境限制。
   4. 检查 `git status --short`，确保不把构建目录或敏感信息纳入待提交范围。
+
+### 阶段 4：修复 Linux CI 平台测试条件与升级工作流 Action（对应 `T3`，修订 `R1`）
+- 目标文件：`cm-agent-local-client/src/test/java/com/cmagent/localclient/ClientProjectChangeOperationsTest.java`、`ClientProjectCommandOperationsTest.java`、`ClientProjectRootStoreTest.java`、`.github/workflows/client-release.yml`
+- 操作内容：
+  1. 为 `ClientProjectChangeOperationsTest`、`ClientProjectCommandOperationsTest`（类级）及 `ClientProjectRootStoreTest` 中 5 个依赖 `register` 的方法添加 `@EnabledOnOs(OS.WINDOWS)`，并在 `ClientProjectRootStoreTest` 新增 `@DisabledOnOs(OS.WINDOWS)` 反向拒绝契约测试。
+  2. 将 `.github/workflows/client-release.yml` 中 6 个官方 Action 升级至原生 Node 24 主版本（`checkout@v7`、`setup-java@v6`、`setup-node@v7`、`cache@v6`、`upload-artifact@v7`、`download-artifact@v8`）。
+- 验证方法：PyYAML 结构与无 `@v4` 残留检查；Windows JDK 21 下定向运行 3 个测试类及 `cm-agent-local-client` Fat JAR 打包；相对 Markdown 链接校验。
 
 ## 2. 关联文档
 

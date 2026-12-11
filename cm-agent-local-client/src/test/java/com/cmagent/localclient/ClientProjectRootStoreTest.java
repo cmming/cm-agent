@@ -9,6 +9,9 @@ import java.security.SecureRandom;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -16,6 +19,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ClientProjectRootStoreTest {
     @Test
+    @EnabledOnOs(OS.WINDOWS)
     void 选择器只返回不透明根材料并可完成有界目录和文本读取(@TempDir Path directory)
             throws Exception {
         var identityStore = identityStore(directory.resolve("identity"));
@@ -122,7 +126,9 @@ class ClientProjectRootStoreTest {
         }
     }
 
-    @Test void 目录重叠提示使用原项目且编号可在日志检索(@TempDir Path directory) throws Exception {
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void 目录重叠提示使用原项目且编号可在日志检索(@TempDir Path directory) throws Exception {
         var identity = confirmedIdentity(identityStore(directory.resolve("identity")));
         var project = Files.createDirectory(directory.resolve("project"));
         var roots = new ClientProjectRootStore(directory.resolve("roots"), new ObjectMapper());
@@ -146,7 +152,9 @@ class ClientProjectRootStoreTest {
         }
     }
 
-    @Test void 窗口返回时已过期不登记根目录(@TempDir Path directory) throws Exception {
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void 窗口返回时已过期不登记根目录(@TempDir Path directory) throws Exception {
         var identity = confirmedIdentity(identityStore(directory.resolve("identity")));
         var project = Files.createDirectory(directory.resolve("project"));
         var roots = new ClientProjectRootStore(directory.resolve("roots"), new ObjectMapper());
@@ -165,6 +173,7 @@ class ClientProjectRootStoreTest {
     }
 
     @Test
+    @EnabledOnOs(OS.WINDOWS)
     void 同根别名和父子目录不能重复登记(@TempDir Path directory) throws Exception {
         var identityStore = identityStore(directory.resolve("identity"));
         var identity = confirmedIdentity(identityStore);
@@ -183,7 +192,9 @@ class ClientProjectRootStoreTest {
                 .hasMessageContaining("相同或互相包含");
     }
 
-    @Test void 同一选择任务不能通过重放绑定不同目录(@TempDir Path directory) throws Exception {
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void 同一选择任务不能通过重放绑定不同目录(@TempDir Path directory) throws Exception {
         var identityStore = identityStore(directory.resolve("identity"));
         var identity = confirmedIdentity(identityStore);
         Path first = Files.createDirectory(directory.resolve("first"));
@@ -196,6 +207,19 @@ class ClientProjectRootStoreTest {
         assertThatThrownBy(() -> roots.register(identity, registrationId, second))
                 .isInstanceOf(java.io.IOException.class)
                 .hasMessageContaining("不同目录");
+    }
+
+    // 在 Linux/macOS（含 GitHub Actions ubuntu-latest）上显式验证首版仅支持 Windows 的拒绝边界。
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void 非Windows平台登记本机项目目录显式拒绝(@TempDir Path directory) throws Exception {
+        var identity = confirmedIdentity(identityStore(directory.resolve("identity")));
+        var project = Files.createDirectory(directory.resolve("project"));
+        var roots = new ClientProjectRootStore(directory.resolve("roots"), new ObjectMapper());
+
+        assertThatThrownBy(() -> roots.register(identity, UUID.randomUUID(), project))
+                .isInstanceOf(java.io.IOException.class)
+                .hasMessageContaining("首版只支持 Windows 本机项目目录");
     }
 
     private static DeviceIdentityStore identityStore(Path directory) {

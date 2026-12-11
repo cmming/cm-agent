@@ -2,7 +2,7 @@
 
 - 日期：2026-12-11
 - 主题：`github-client-artifacts-workflow`
-- 当前修订：`R0`
+- 当前修订：`R1`（2026-12-11）
 - 工作模式：`mode=default`
 - Git 基线：`e8b19eb`（分支 `master`）
 - 实时状态与证据唯一入口：[进度账本](../progress/2026-12-11-github-client-artifacts-workflow-ledger.md)
@@ -26,6 +26,15 @@
 | D4 | 默认内嵌 EDB PostgreSQL `16.16-3` Windows x64 二进制压缩包并强制校验 SHA-256 | 实测 `https://get.enterprisedb.com/postgresql/postgresql-16.16-3-windows-x64-binaries.zip` 可达，本地压缩包 SHA-256 为 `aef2668e9caf7cb7106335b57b098cb400afe9796912a28f9404de0f5d075ac1`；工作流命中 `actions/cache` 后仍重新校验 SHA-256，防止缓存污染或上游文件篡改 | 确保离线单机包完整性与可重复性；用户更换 `postgres_version` 时须同步传新 `postgres_sha256` |
 | D5 | Windows 端输出无 BOM UTF-8 + LF 的 `.sha256` 文件，`release` Job 合并后执行 `sha256sum -c SHA256SUMS.txt` | PowerShell 默认 `Out-File` 可能写入 UTF-8 BOM 或 CRLF，导致 Linux `sha256sum -c` 校验失败 | 跨 OS 校验稳定通过 |
 | D6 | 最小权限模型：工作流顶层 `contents: read`，仅 `release` Job 声明 `contents: write`，且支持 `gh release view` 幂等判断 | 遵循最小权限；若同一 Tag 重跑 CI，可安全 `--clobber` 覆盖上传附件而不会因 Release 已存在报错 | 提高 Tag 发布重试鲁棒性 |
+| D7 | 为依赖 `ClientProjectRootStore#register` 的 Windows 专属测试补充 `@EnabledOnOs(OS.WINDOWS)`，并在 `ClientProjectRootStoreTest` 新增 `@DisabledOnOs(OS.WINDOWS)` 反向拒绝契约测试 | GitHub Actions Run `48726725699` 实测 `ubuntu-latest` 上 13 处失败均源于 `ClientProjectRootStore#register` 抛出的“首版只支持 Windows 本机项目目录”；不放松产品边界，只在测试层对齐平台契约 | Linux Runner 不再执行 Windows 专属目录测试，同时验证非 Windows 显式拒绝语义 |
+| D8 | 将工作流中的官方 Action 统一升级至原生 `node24` 主版本（`checkout@v7`、`setup-java@v6`、`setup-node@v7`、`cache@v6`、`upload-artifact@v7`、`download-artifact@v8`） | Run `48726725699` 触发 Node 20 与 `setup-java@v4` 弃用告警；已通过 `gh api` 核实上述主版本均使用 `node24` 且保持输入兼容 | 消除运行期弃用警告，提升工作流长期兼容性 |
+
+## 3. R1 修订差异（2026-12-11）
+
+| 差异编号 | 类别 | 调整前后 | 来源/依据 | 影响范围 |
+|---|---|---|---|---|
+| R1-1 | 新增 | 在 `R0` 仅含工作流与文档的基础上，补充修复 `cm-agent-local-client` 三个测试类的平台条件与非 Windows 拒绝测试 | GitHub Actions Run `48726725699` 实测失败日志（1 Failure + 12 Errors） | `T3`、3 个测试文件 |
+| R1-2 | 调整 | 将 `.github/workflows/client-release.yml` 中的 `@v4` Action 升级至原生 Node 24 最新主版本 | GitHub Actions Run `48726725699` Annotations 告警及 `gh api` 实测 | `T3`、工作流 YAML |
 
 ## 3. 安全与配置边界
 
