@@ -328,6 +328,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: 检出仓库上下文
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
       - name: 下载上游客户端构建产物
         uses: actions/download-artifact@v8
         with:
@@ -370,22 +375,28 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          PRERELEASE_FLAG=()
-          if [[ "${TAG}" == *-* ]]; then
-            PRERELEASE_FLAG+=(--prerelease)
-          fi
+          REPO="${GITHUB_REPOSITORY}"
 
-          if gh release view "${TAG}" >/dev/null 2>&1; then
+          if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
             echo "检测到 Release ${TAG} 已存在，更新附件..."
-            gh release upload "${TAG}" release-assets/* --clobber
+            gh release upload "${TAG}" release-assets/* --repo "${REPO}" --clobber
           else
             echo "创建新 Release ${TAG}..."
-            gh release create "${TAG}" release-assets/* \
-              --title "CM Agent ${TAG}" \
-              --notes-file release-notes-body.md \
-              --generate-notes \
-              "${PRERELEASE_FLAG[@]}"
+            CREATE_ARGS=(
+              "${TAG}"
+              release-assets/*
+              --repo "${REPO}"
+              --verify-tag
+              --title "CM Agent ${TAG}"
+              --notes-file release-notes-body.md
+              --generate-notes
+            )
+            if [[ "${TAG}" == *-* ]]; then
+              CREATE_ARGS+=(--prerelease)
+            fi
+            gh release create "${CREATE_ARGS[@]}"
           fi

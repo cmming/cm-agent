@@ -2,7 +2,7 @@
 
 - 日期：2026-12-11
 - 主题：`github-client-artifacts-workflow`
-- 当前修订：`R1`（2026-12-11）
+- 当前修订：`R2`（2026-12-11）
 - 工作模式：`mode=default`
 - Git 基线：`e8b19eb`（分支 `master`）
 - 实时状态与证据唯一入口：[进度账本](../progress/2026-12-11-github-client-artifacts-workflow-ledger.md)
@@ -37,6 +37,13 @@
   1. 为 `ClientProjectChangeOperationsTest`、`ClientProjectCommandOperationsTest`（类级）及 `ClientProjectRootStoreTest` 中 5 个依赖 `register` 的方法添加 `@EnabledOnOs(OS.WINDOWS)`，并在 `ClientProjectRootStoreTest` 新增 `@DisabledOnOs(OS.WINDOWS)` 反向拒绝契约测试。
   2. 将 `.github/workflows/client-release.yml` 中 6 个官方 Action 升级至原生 Node 24 主版本（`checkout@v7`、`setup-java@v6`、`setup-node@v7`、`cache@v6`、`upload-artifact@v7`、`download-artifact@v8`）。
 - 验证方法：PyYAML 结构与无 `@v4` 残留检查；Windows JDK 21 下定向运行 3 个测试类及 `cm-agent-local-client` Fat JAR 打包；相对 Markdown 链接校验。
+
+### 阶段 5：修复 `release` Job 仓库上下文缺失（对应 `T4`，修订 `R2`）
+- 目标文件：`.github/workflows/client-release.yml`
+- 操作内容：
+  1. 在 `release` Job 的 `steps` 开头增加 `actions/checkout@v7`（`fetch-depth: 1`）。
+  2. 在 `幂等创建或更新 GitHub Release` 步骤中补充 `GH_REPO: ${{ github.repository }}`、为 `gh release view/upload/create` 显式加 `--repo "${REPO}"`，并使用数组 `CREATE_ARGS` 组装 `--verify-tag` 与可选 `--prerelease`。
+- 验证方法：PyYAML 校验 `release` Job 含 `checkout@v7`、`--repo` 与 `--verify-tag`；相对 Markdown 链接校验；`git status --short` 核查。
 
 ## 2. 关联文档
 

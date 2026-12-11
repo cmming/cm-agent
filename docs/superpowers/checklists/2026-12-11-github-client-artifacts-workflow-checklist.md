@@ -2,7 +2,7 @@
 
 - 日期：2026-12-11
 - 主题：`github-client-artifacts-workflow`
-- 当前修订：`R1`（2026-12-11）
+- 当前修订：`R2`（2026-12-11）
 - 工作模式：`mode=default`
 - 需求来源：用户明确确认“两者都要（`cm-agent-local-client` 与 `cm-agent-desktop`）”“默认内嵌 PostgreSQL 16，采用手动触发 + 打 `v*` 标签自动发 Release”。
 - Git 基线：`e8b19eb`（分支 `master`）
@@ -45,6 +45,7 @@
 | T1 | 同步更新生产运维与发布文档 | `docs/operations.md`、`docs/release-notes.md` | T0 | 文档准确记录触发方式、参数约束、产物命名、SmartScreen 提醒与本地配置剥离机制；`mkdocs` 链接有效 | `mkdocs build --strict` 或静态相对链接校验 |
 | T2 | 核验本机客户端构建链路与六份工作包一致性 | `cm-agent-local-client/**`、`docs/superpowers/**` | T0, T1 | `mvn -B -pl cm-agent-local-client -am test package` 通过并产出可执行 `-all.jar`；六份工作包完整且实时状态只在账本维护 | `mvn` 测试打包命令、工作树与链接检查 |
 | T3 | 修复 `ubuntu-latest` 本机客户端测试平台断言并升级工作流 Action 至 Node 24 | `cm-agent-local-client/src/test/java/com/cmagent/localclient/ClientProject*.java`、`.github/workflows/client-release.yml` | T0 | Windows 专属测试标注 `@EnabledOnOs(OS.WINDOWS)`，补充 `@DisabledOnOs(OS.WINDOWS)` 显式拒绝测试；工作流无 `@v4` 残留且升级至 `checkout@v7`、`setup-java@v6`、`setup-node@v7`、`cache@v6`、`upload-artifact@v7`、`download-artifact@v8` | JDK 21 定向测试与 Fat JAR 打包；PyYAML 与无 `@v4` 断言；GitHub Actions 实跑复验 |
+| T4 | 修复 `release` Job 缺少仓库上下文并显式指定 `--repo` 与 `--verify-tag` | `.github/workflows/client-release.yml` | T0, T3 | `release` Job 增加轻量 `actions/checkout@v7`（`fetch-depth: 1`），`gh release` 命令显式传入 `--repo "${REPO}"`、`GH_REPO` 与 `--verify-tag` 并采用数组参数组装 | PyYAML 结构与关键字检查；重推 `v*` 标签在 GitHub Actions 实跑发布验证 |
 
 ## 4. 门禁与关联入口
 

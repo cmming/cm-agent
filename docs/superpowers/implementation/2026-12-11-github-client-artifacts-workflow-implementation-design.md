@@ -2,7 +2,7 @@
 
 - 日期：2026-12-11
 - 主题：`github-client-artifacts-workflow`
-- 当前修订：`R1`（2026-12-11）
+- 当前修订：`R2`（2026-12-11）
 - 工作模式：`mode=default`
 - 实时状态与证据唯一入口：[进度账本](../progress/2026-12-11-github-client-artifacts-workflow-ledger.md)
 
@@ -24,6 +24,8 @@
    - [`ClientProjectCommandOperationsTest.java`](../../../cm-agent-local-client/src/test/java/com/cmagent/localclient/ClientProjectCommandOperationsTest.java)：类级添加 `@EnabledOnOs(OS.WINDOWS)`。
    - [`ClientProjectRootStoreTest.java`](../../../cm-agent-local-client/src/test/java/com/cmagent/localclient/ClientProjectRootStoreTest.java)：为 5 个依赖 `register` 的测试方法添加 `@EnabledOnOs(OS.WINDOWS)`，保留 3 个平台无关方法全平台运行，并新增 `@DisabledOnOs(OS.WINDOWS)` 方法 `非Windows平台登记本机项目目录显式拒绝`。
    - [`.github/workflows/client-release.yml`](../../../.github/workflows/client-release.yml)：全部 6 类官方 Action（9 处引用）升级至原生 Node 24 主版本（`checkout@v7`、`setup-java@v6`、`setup-node@v7`、`cache@v6`、`upload-artifact@v7`、`download-artifact@v8`）。
+4. **R2 修复改动（`T4`）**：
+   - [`.github/workflows/client-release.yml`](../../../.github/workflows/client-release.yml) 中 `release` Job：开头增加 `actions/checkout@v7`（`fetch-depth: 1`），`幂等创建或更新 GitHub Release` 步骤注入 `GH_REPO: ${{ github.repository }}` 并为 `gh release view/upload/create` 显式传入 `--repo "${REPO}"`、`--verify-tag`（采用 `CREATE_ARGS` 数组参数化）。
 
 ## 2. 与原设计的差异说明
 

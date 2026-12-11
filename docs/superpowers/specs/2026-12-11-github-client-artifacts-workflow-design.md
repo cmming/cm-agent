@@ -2,7 +2,7 @@
 
 - 日期：2026-12-11
 - 主题：`github-client-artifacts-workflow`
-- 当前修订：`R1`（2026-12-11）
+- 当前修订：`R2`（2026-12-11）
 - 工作模式：`mode=default`
 - Git 基线：`e8b19eb`（分支 `master`）
 - 实时状态与证据唯一入口：[进度账本](../progress/2026-12-11-github-client-artifacts-workflow-ledger.md)
@@ -28,13 +28,15 @@
 | D6 | 最小权限模型：工作流顶层 `contents: read`，仅 `release` Job 声明 `contents: write`，且支持 `gh release view` 幂等判断 | 遵循最小权限；若同一 Tag 重跑 CI，可安全 `--clobber` 覆盖上传附件而不会因 Release 已存在报错 | 提高 Tag 发布重试鲁棒性 |
 | D7 | 为依赖 `ClientProjectRootStore#register` 的 Windows 专属测试补充 `@EnabledOnOs(OS.WINDOWS)`，并在 `ClientProjectRootStoreTest` 新增 `@DisabledOnOs(OS.WINDOWS)` 反向拒绝契约测试 | GitHub Actions Run `48726725699` 实测 `ubuntu-latest` 上 13 处失败均源于 `ClientProjectRootStore#register` 抛出的“首版只支持 Windows 本机项目目录”；不放松产品边界，只在测试层对齐平台契约 | Linux Runner 不再执行 Windows 专属目录测试，同时验证非 Windows 显式拒绝语义 |
 | D8 | 将工作流中的官方 Action 统一升级至原生 `node24` 主版本（`checkout@v7`、`setup-java@v6`、`setup-node@v7`、`cache@v6`、`upload-artifact@v7`、`download-artifact@v8`） | Run `48726725699` 触发 Node 20 与 `setup-java@v4` 弃用告警；已通过 `gh api` 核实上述主版本均使用 `node24` 且保持输入兼容 | 消除运行期弃用警告，提升工作流长期兼容性 |
+| D9 | 为 `release` Job 补充轻量仓库检出（`actions/checkout@v7`，`fetch-depth: 1`）并显式传递 `GH_REPO`、`--repo` 与 `--verify-tag` | Run `48730188449`（Tag `v0.1.0-rc.1`）实测 `gh release create` 因工作目录无 `.git` 且未指定 `--repo` 报 `fatal: not a git repository` | 确保无本地构建上下文的独立 `release` Job 稳定创建或更新 GitHub Release |
 
-## 3. R1 修订差异（2026-12-11）
+## 3. 修订差异（2026-12-11）
 
 | 差异编号 | 类别 | 调整前后 | 来源/依据 | 影响范围 |
 |---|---|---|---|---|
 | R1-1 | 新增 | 在 `R0` 仅含工作流与文档的基础上，补充修复 `cm-agent-local-client` 三个测试类的平台条件与非 Windows 拒绝测试 | GitHub Actions Run `48726725699` 实测失败日志（1 Failure + 12 Errors） | `T3`、3 个测试文件 |
 | R1-2 | 调整 | 将 `.github/workflows/client-release.yml` 中的 `@v4` Action 升级至原生 Node 24 最新主版本 | GitHub Actions Run `48726725699` Annotations 告警及 `gh api` 实测 | `T3`、工作流 YAML |
+| R2-1 | 修复 | 为 `release` Job 增加 `actions/checkout@v7`（`fetch-depth: 1`）并在 `gh release` 调用中显式传递 `--repo`、`GH_REPO` 与 `--verify-tag`（数组参数化） | GitHub Actions Run `48730188449` 失败日志（`failed to run git: fatal: not a git repository`） | `T4`、`.github/workflows/client-release.yml` |
 
 ## 3. 安全与配置边界
 
