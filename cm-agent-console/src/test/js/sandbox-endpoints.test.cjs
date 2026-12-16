@@ -120,3 +120,34 @@ test("认证写入是独立副本且不包含租户或内部文件路径", () =>
     assert.equal(Object.hasOwn(payload,"tenantId"),false);
     assert.equal(Object.hasOwn(payload,"privateKeyFile"),false);
 });
+test("技能管理双页签支持键盘左右方向键切换并更新 aria-selected", () => {
+    const {createSandboxPage} = require("../../main/resources/META-INF/resources/console/v2/assets/sandbox-endpoints.js");
+    class TabNode {
+        constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.listeners = {}; this.hidden = false; this.focused = false; }
+        append(...nodes) { this.children.push(...nodes); }
+        before(node) { this.prevSibling = node; }
+        after(node) { this.nextSibling = node; }
+        setAttribute(k, v) { this.attrs[k] = String(v); }
+        getAttribute(k) { return this.attrs[k] ?? null; }
+        addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn); }
+        click() { (this.listeners.click || []).forEach((fn) => fn()); }
+        focus() { this.focused = true; }
+        querySelector() { return grid; }
+    }
+    const grid = new TabNode("div");
+    const page = new TabNode("section");
+    const statusEl = new TabNode("p"); statusEl.dataset = {};
+    const document = {createElement: (tag) => new TabNode(tag), getElementById: (id) => (id === "skillsPage" ? page : id === "sandboxPageStatus" ? statusEl : null)};
+    const sandbox = createSandboxPage({api: {request: async () => ({items: []})}, document, getSessionEpoch: () => 1, getPermissions: () => []});
+    sandbox.mount();
+    const tabs = grid.prevSibling.children;
+    assert.equal(tabs[0].getAttribute("aria-selected"), "true");
+    assert.equal(tabs[1].getAttribute("aria-selected"), "false");
+    tabs[0].listeners.keydown.forEach((fn) => fn({key: "ArrowRight", preventDefault() {}}));
+    assert.equal(tabs[1].getAttribute("aria-selected"), "true");
+    assert.equal(tabs[1].focused, true);
+    assert.equal(grid.hidden, true);
+    tabs[1].listeners.keydown.forEach((fn) => fn({key: "ArrowLeft", preventDefault() {}}));
+    assert.equal(tabs[0].getAttribute("aria-selected"), "true");
+    assert.equal(grid.hidden, false);
+});

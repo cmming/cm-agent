@@ -26,6 +26,9 @@ cm-agent:
     enabled: false
     allow-http: false
   skills:
+    codex-import:
+      # 生产 Profile 严禁读取宿主机本地 Codex 目录。
+      enabled: false
     sandbox:
       # 生产 Profile 默认关闭脚本沙箱与文件产物，按需经外部部署配置显式开启。
       enabled: false

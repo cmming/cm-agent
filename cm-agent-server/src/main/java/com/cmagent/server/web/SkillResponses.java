@@ -186,15 +186,20 @@ public final class SkillResponses {
      * @param sandboxMaxInputBytes 脚本 stdin 字节上限
      * @param sandboxMaxOutputBytes 脚本原始输出字节上限
      * @param artifacts 文件收集的真实部署策略，不含根目录或密钥
+     * @param codexImport 本机 Codex 技能目录只读导入能力投影，不含宿主机绝对路径
      */
     public record Capabilities(boolean enabled, List<String> allowedExtensions, int maxZipBytes,
                                int maxExpandedBytes, int maxFiles, int maxInstructionBytes,
                                int maxResourceBytes, int maxPathLength, int maxBoundSkills,
                                boolean sandboxEnabled, List<String> scriptLanguages, long sandboxTimeoutSeconds,
-                               int sandboxMaxInputBytes, int sandboxMaxOutputBytes, ArtifactCapabilities artifacts) {
+                               int sandboxMaxInputBytes, int sandboxMaxOutputBytes, ArtifactCapabilities artifacts,
+                               CodexImportCapabilities codexImport) {
         public Capabilities {
             allowedExtensions = List.copyOf(allowedExtensions);
             scriptLanguages = List.copyOf(scriptLanguages);
+            codexImport = codexImport == null
+                    ? new CodexImportCapabilities(false, "当前服务端未开启从本机 Codex 目录读取技能", "~/.codex/skills")
+                    : codexImport;
         }
     }
 
@@ -399,6 +404,150 @@ public final class SkillResponses {
             return new ArtifactCapabilities(properties.isEnabled()&&properties.getSandbox().isEnabled()&&p.isEnabled(),
                 p.getAllowedTypes(),p.getMaxFilesPerCall(),p.maxFileBytes(),p.maxTotalBytesPerCall(),
                 p.maxTotalBytesPerRun(),p.maxStoredBytesPerTenant(),p.getMaxFilesPerRun(),p.getMaxFilesPerTenant(),p.getRetention().toSeconds());
+        }
+    }
+
+    /**
+     * 本机 Codex 技能源的公开能力投影，不暴露宿主机绝对路径。
+     *
+     * @param available 当前实例是否具备可读的本机 Codex 技能源
+     * @param reason 不可用时的脱敏中文原因；可用时为空字符串
+     * @param sourceLabel 逻辑来源标签（如 {@code ~/.codex/skills} 或 {@code $CODEX_HOME/skills}）
+     */
+    public record CodexImportCapabilities(boolean available, String reason, String sourceLabel) {
+        public CodexImportCapabilities {
+            reason = reason == null ? "" : reason;
+            sourceLabel = sourceLabel == null ? "~/.codex/skills" : sourceLabel;
+        }
+    }
+
+    /** 标识 Codex 技能的来源分组。 */
+    public enum CodexSkillGroup {
+        /** 用户直接安装或维护的顶层技能。 */
+        USER,
+        /** Codex {@code .system} 目录下的系统内置技能，默认折叠且不勾选。 */
+        SYSTEM
+    }
+
+    /** 标识单个 Codex 技能的导入预检结论。 */
+    public enum CodexImportStatus {
+        /** 全部文件符合白名单与限额，可直接导入为未启用候选。 */
+        IMPORTABLE,
+        /** {@code SKILL.md} 合法，但存在不受支持附属文件，需用户显式确认忽略后导入。 */
+        NEEDS_CONFIRMATION,
+        /** 存在结构非法、超限、符号链接或同名冲突等阻断项，不可导入。 */
+        BLOCKED
+    }
+
+    /** 标识将被忽略的 Codex 附属文件对技能完整性的潜在影响等级。 */
+    public enum CodexIgnoredImpact {
+        /** 低影响：图标、图片、许可证或点文件标记，忽略通常不影响指令语义。 */
+        LOW,
+        /** 高影响：脚本、源码、测试或无扩展名可执行文件，忽略可能导致指令引用的脚本缺失。 */
+        HIGH
+    }
+
+    /**
+     * 将在导入时被忽略的单个附属文件说明。
+     *
+     * @param path 技能目录内的规范相对路径
+     * @param byteLength 文件字节大小
+     * @param impact 忽略影响等级
+     * @param reason 忽略原因的中文说明
+     */
+    public record CodexIgnoredFile(String path, long byteLength, CodexIgnoredImpact impact, String reason) {
+    }
+
+    /**
+     * 单个 Codex 技能的预检结果条目，不含宿主机绝对路径与文件内容正文。
+     *
+     * @param sourceId 服务端生成的受限相对标识，供导入请求回传
+     * @param group 技能分组（用户或系统内置）
+     * @param directoryName 技能所在目录名
+     * @param name 解析出的技能名称；frontmatter 不可解析时退回目录名
+     * @param description 解析出的技能描述；不可解析时为空字符串
+     * @param status 导入预检分类
+     * @param alreadyExists 当前租户是否已存在同名技能
+     * @param includedFileCount 将纳入导入的文件数（含 {@code SKILL.md}）
+     * @param includedBytes 将纳入导入的文本总字节数
+     * @param ignoredFiles 将被忽略的不受支持附属文件清单
+     * @param blockReasons 不可导入时的阻断原因列表
+     * @param previewDigest 规范预览摘要，用于导入阶段防 TOCTOU 校验；不可导入时为空字符串
+     */
+    public record CodexSkillItem(
+            String sourceId,
+            CodexSkillGroup group,
+            String directoryName,
+            String name,
+            String description,
+            CodexImportStatus status,
+            boolean alreadyExists,
+            int includedFileCount,
+            long includedBytes,
+            List<CodexIgnoredFile> ignoredFiles,
+            List<String> blockReasons,
+            String previewDigest
+    ) {
+        public CodexSkillItem {
+            description = description == null ? "" : description;
+            ignoredFiles = List.copyOf(ignoredFiles);
+            blockReasons = List.copyOf(blockReasons);
+            previewDigest = previewDigest == null ? "" : previewDigest;
+        }
+    }
+
+    /**
+     * 本机 Codex 技能源扫描列表响应。
+     *
+     * @param sourceLabel 逻辑来源标签，不含绝对路径
+     * @param truncated 是否因达到 {@code maxListedSkills} 上限而截断
+     * @param maxListedSkills 本次扫描应用的技能数量上限
+     * @param items 按分组与标识排序的技能预检列表
+     */
+    public record CodexSkillList(String sourceLabel, boolean truncated, int maxListedSkills, List<CodexSkillItem> items) {
+        public CodexSkillList {
+            items = List.copyOf(items);
+        }
+    }
+
+    /**
+     * 批量导入中单条 Codex 技能的处理结果。
+     *
+     * @param sourceId 对应的相对技能标识
+     * @param status 单条结果状态：{@code CREATED} 或 {@code FAILED}
+     * @param skillId 导入成功时生成的技能标识；失败时为空
+     * @param skillName 技能名称；失败无法解析时为空
+     * @param versionNo 创建的候选版本号；失败时为空
+     * @param ignoredCount 本次导入忽略的附属文件数量
+     * @param errorCode 失败时的稳定错误码；成功时为空
+     * @param errorId 失败时与后台诊断日志关联的错误编号；成功时为空
+     * @param message 面向前端展示的脱敏中文结果说明
+     */
+    public record CodexImportItemResult(
+            String sourceId,
+            String status,
+            UUID skillId,
+            String skillName,
+            Integer versionNo,
+            int ignoredCount,
+            ApiErrorCode errorCode,
+            String errorId,
+            String message
+    ) {
+    }
+
+    /**
+     * 批量从 Codex 目录导入候选技能的汇总结果；单条失败不回滚已成功条目。
+     *
+     * @param totalCount 请求导入的总条数
+     * @param createdCount 成功创建为停用候选的条数
+     * @param failedCount 失败条数
+     * @param items 逐条详细结果
+     */
+    public record CodexImportBatchResult(int totalCount, int createdCount, int failedCount,
+                                         List<CodexImportItemResult> items) {
+        public CodexImportBatchResult {
+            items = List.copyOf(items);
         }
     }
 }

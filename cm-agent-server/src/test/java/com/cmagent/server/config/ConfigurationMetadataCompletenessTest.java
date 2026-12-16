@@ -117,6 +117,16 @@ class ConfigurationMetadataCompletenessTest {
         assertThat(propertiesByName.get("cm-agent.skills.sandbox.artifacts.collection-timeout").path("defaultValue").asText()).isEqualTo("5s");
         assertThat(propertiesByName).doesNotContainKey("cm-agent.skills.configured-allowed-resource-types");
         assertThat(ignoredNames).contains("cm-agent.skills.configured-allowed-resource-types");
+        assertThat(groupsByName).containsKey("cm-agent.skills.codex-import");
+        assertThat(propertiesByName.keySet()).contains(
+                "cm-agent.skills.codex-import.enabled",
+                "cm-agent.skills.codex-import.roots",
+                "cm-agent.skills.codex-import.max-listed-skills"
+        );
+        assertThat(propertiesByName.get("cm-agent.skills.codex-import.enabled").path("defaultValue").asBoolean())
+                .isFalse();
+        assertThat(propertiesByName.get("cm-agent.skills.codex-import.max-listed-skills").path("defaultValue").asInt())
+                .isEqualTo(100);
 
         // 5. 全部服务端配置属性都应带有非空中文说明，便于 IDE 悬停提示。
         assertThat(propertiesByName.values()).allSatisfy(node ->

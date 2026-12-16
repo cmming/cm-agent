@@ -71,6 +71,10 @@ public enum ApiErrorCode {
     SKILL_RELEASE_FAILED,
     /** 技能功能关闭，当前写操作不可执行。 */
     SKILL_FEATURE_DISABLED,
+    /** 本机 Codex 技能源未开启、目录不存在或不可读取。 */
+    SKILL_CODEX_SOURCE_UNAVAILABLE,
+    /** 预览与导入之间 Codex 源技能内容已变化，需刷新列表后重新确认。 */
+    SKILL_CODEX_SOURCE_CHANGED,
     /** 技能、版本或资源不存在，或不属于可信租户边界。 */
     SKILL_NOT_FOUND,
     /** 运行快照引用的技能已停用、解绑或纪元失效。 */

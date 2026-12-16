@@ -380,6 +380,21 @@ cm-agent:
     # 允许范围：1 ～ 20；默认值：20
     max-bound-skills: 20
 
+    # 从宿主机本机 Codex 技能目录只读导入（SkillCodexImportProperties，仅启动期只读，禁止热生效）
+    codex-import:
+      # [部署期只读 / 生产门禁锁定关闭] 是否允许从宿主机本机 Codex 技能目录受控只读扫描并导入候选技能。
+      # 含义：仅适用于服务端与 Codex 同机运行的本地/桌面环境；生产 Profile（production/prod/supabase）启用即拒绝启动。
+      # 默认值：false（local Profile 默认 true）
+      enabled: false
+
+      # [部署期只读] 可选显式技能根目录列表；留空时按 $CODEX_HOME/skills → ${user.home}/.codex/skills 解析。
+      # 默认值：[]
+      roots: []
+
+      # [部署期只读] 单次扫描允许返回的最大技能条目数。
+      # 允许范围：1 ～ 500；默认值：100
+      max-listed-skills: 100
+
     # [热生效] 单次 Run 固定技能快照准备的文本总大小上限。
     # 允许范围：1B ～ 8MB（8388608 字节）；默认值：8MB
     max-run-bytes: 8MB

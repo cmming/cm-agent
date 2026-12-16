@@ -107,6 +107,57 @@ public final class SkillPackageParser {
         }
     }
 
+    /**
+     * 直接校验并解析已读入内存的“相对路径 → 字节内容”技能文件映射。
+     *
+     * <p>供非 ZIP 来源（例如从宿主机 Codex 技能目录受控读取）复用与 ZIP 导入完全一致的
+     * 路径安全、大小写冲突、文件数/解压总量限额、扩展名白名单、UTF-8 编码、frontmatter
+     * 与规范摘要逻辑，避免并行维护两套校验规则。</p>
+     *
+     * @param rawFiles 技能包内相对路径与原始字节内容映射，不能为 {@code null}
+     * @param limits 当前服务端公开限制，不能为 {@code null}
+     * @return 已冻结且可进入事务保存阶段的技能包
+     * @throws SkillAccessException 路径不安全、结构非法、类型不受支持或资源超限时抛出
+     */
+    public ParsedSkillPackage parseEntries(Map<String, byte[]> rawFiles, SkillPackageLimits limits) {
+        Objects.requireNonNull(rawFiles, "rawFiles 不能为空");
+        Objects.requireNonNull(limits, "limits 不能为空");
+        if (rawFiles.isEmpty()) {
+            throw invalid("技能包不能为空");
+        }
+        if (rawFiles.size() > limits.fileCount()) {
+            throw tooLarge("技能包普通文件数量超过上限");
+        }
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        Set<String> caseInsensitivePaths = new HashSet<>();
+        int expandedBytes = 0;
+        int perFileLimit = Math.max(limits.instructionBytes(), limits.resourceBytes());
+        List<String> sortedKeys = new ArrayList<>(rawFiles.keySet());
+        Collections.sort(sortedKeys);
+        for (String rawKey : sortedKeys) {
+            String path = validateArchivePath(rawKey);
+            if (path.endsWith("/")) {
+                throw invalid("技能包条目路径不能以斜杠结尾");
+            }
+            if (!caseInsensitivePaths.add(path.toLowerCase(Locale.ROOT))) {
+                throw invalid("技能包包含重复或大小写冲突路径");
+            }
+            byte[] content = rawFiles.get(rawKey);
+            if (content == null) {
+                throw invalid("技能包文件内容不能为空");
+            }
+            if (content.length > perFileLimit) {
+                throw tooLarge("技能资源超过单文件大小上限");
+            }
+            expandedBytes = Math.addExact(expandedBytes, content.length);
+            if (expandedBytes > limits.expandedBytes()) {
+                throw tooLarge("技能包解压后文本总量超过上限");
+            }
+            files.put(path, content);
+        }
+        return buildPackage(files, limits);
+    }
+
     private ParsedSkillPackage parseArchive(byte[] archive, SkillPackageLimits limits) throws IOException {
         Map<String, byte[]> files = new LinkedHashMap<>();
         Set<String> caseInsensitivePaths = new HashSet<>();

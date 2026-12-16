@@ -169,6 +169,18 @@ Skill 只接受 ZIP 中的 `SKILL.md` 和文本资源；不支持二进制、网
 
 技能 `description` 最多包含 1024 个 Unicode 字符。JDBC 环境需应用 V18，将 `skill_versions.description` 从历史的 `VARCHAR(500)` 扩为 `VARCHAR(1024)`；否则长描述包可能解析成功后在落库时失败。该迁移保留既有内容、摘要和版本指针，不授予资源执行权限；原版文档技能仍须满足资源白名单、容量和运行依赖要求。
 
+### 从本机 Codex 目录只读导入技能
+
+当服务端与 Codex 运行在同一台机器与操作系统用户下（例如 `local` Profile 或 Windows 离线桌面版）时，可在启动期启用从本机 Codex 技能目录受控只读扫描并导入为**默认停用的候选技能**。读取根目录属于宿主机文件系统信任边界，因此本组配置**仅支持启动期绑定、不进入 V3 系统配置热生效**；在生产类 Profile（`production`/`prod`/`supabase`）启用时，`ProfileSafetyValidator` 直接拒绝启动。
+
+| 配置项 | 默认值 | 环境变量占位符 | 用途与约束 |
+| --- | --- | --- | --- |
+| `cm-agent.skills.codex-import.enabled` | `false`（`local` 为 `true`） | `CM_AGENT_SKILL_CODEX_IMPORT_ENABLED` | 开关；生产类 Profile 强制禁止启用 |
+| `cm-agent.skills.codex-import.roots` | 空列表 | — | 可选显式技能根目录；留空时优先 `$CODEX_HOME/skills`，否则回退 `${user.home}/.codex/skills` |
+| `cm-agent.skills.codex-import.max-listed-skills` | `100` | — | 单次扫描最多返回的技能条目数，硬上限 `500` |
+
+安全与治理约束：列表与导入接口（`GET /api/skills/codex-source/skills`、`POST /api/skills/codex-source/imports`）统一要求 `skill:write` 权限并记录拒绝审计；请求不接受任意路径，只接收服务端列表返回的相对 `sourceId`；扫描与读取全过程不跟随符号链接与 Windows 目录联接点/重解析点；对含不受支持附属文件的技能要求用户核对影响等级（`HIGH`/`LOW`）并显式勾选确认忽略，导入瞬间校验 `previewDigest` 防 TOCTOU 变更；被忽略文件永不落库，响应、日志与 `SKILL_CODEX_IMPORT` 审计均不含宿主机绝对路径。远程或容器部署无法访问用户本机目录时，能力接口返回不可用原因，ZIP 上传不受影响。
+
 ## 技能脚本沙箱与远程 Docker
 
 ### 技能容量与运行预算

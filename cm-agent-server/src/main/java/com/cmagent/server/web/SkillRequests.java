@@ -1,7 +1,10 @@
 package com.cmagent.server.web;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 
 import com.cmagent.core.domain.SkillBindingMode;
 import com.cmagent.core.domain.ToolApprovalDecision;
@@ -106,5 +109,37 @@ public final class SkillRequests {
             @NotNull(message = "itemId 不能为空") UUID itemId,
             @NotNull(message = "decision 不能为空") ToolApprovalDecision decision
     ) {
+    }
+
+    /**
+     * 单条待导入的本机 Codex 技能选择项。
+     *
+     * <p>客户端不能传入任何文件系统路径；{@code sourceId} 必须来自服务端列表返回的受限相对标识，
+     * 服务端导入时会重新解析并校验归属，且以 {@code previewDigest} 防止预览与导入之间发生内容篡改。</p>
+     *
+     * @param sourceId 服务端列表返回的相对技能标识
+     * @param previewDigest 预览阶段返回的规范摘要，用于防止 TOCTOU 变更
+     * @param confirmIgnoreUnsupported 当技能包含不受支持附属文件时，用户是否已显式确认忽略
+     */
+    public record CodexImportItem(
+            @NotBlank(message = "sourceId 不能为空") String sourceId,
+            @NotBlank(message = "previewDigest 不能为空") String previewDigest,
+            boolean confirmIgnoreUnsupported
+    ) {
+    }
+
+    /**
+     * 批量从本机 Codex 目录导入候选技能的请求，单次最多提交 20 条。
+     *
+     * @param items 待导入的技能条目列表，1 至 20 条
+     */
+    public record CodexImportRequest(
+            @NotEmpty(message = "请至少选择一个 Codex 技能")
+            @Size(max = 20, message = "单次最多导入 20 个 Codex 技能")
+            List<@Valid CodexImportItem> items
+    ) {
+        public CodexImportRequest {
+            items = items == null ? null : List.copyOf(items);
+        }
     }
 }

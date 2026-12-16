@@ -734,6 +734,36 @@ class ApplicationProfileConfigurationTest {
                         .getProperty("cm-agent.local-projects.expose-tool-trace-payload", Boolean.class)).isFalse());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"production", "prod", "supabase"})
+    /** 验证严格生产 Profile 启用从本机 Codex 目录读取技能时直接拒绝启动。 */
+    void strictProfileRejectsSkillCodexImport(String profile) {
+        productionGuardContextRunner
+                .withPropertyValues(externalConfigProperties("spring.profiles.active=" + profile))
+                .withPropertyValues("cm-agent.skills.codex-import.enabled=true")
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
+                            .hasMessageContaining("production/prod/supabase profile 禁止启用从本机 Codex 目录读取技能");
+                });
+    }
+
+    @Test
+    /** 验证 local Profile 默认开启本机 Codex 技能读取并支持环境变量关闭。 */
+    void localProfileEnablesSkillCodexImportByDefault() {
+        contextRunner
+                .withPropertyValues("spring.profiles.active=local")
+                .run(context -> assertThat(context.getEnvironment()
+                        .getProperty("cm-agent.skills.codex-import.enabled", Boolean.class)).isTrue());
+
+        contextRunner
+                .withPropertyValues(
+                        "spring.profiles.active=local",
+                        "CM_AGENT_SKILL_CODEX_IMPORT_ENABLED=false")
+                .run(context -> assertThat(context.getEnvironment()
+                        .getProperty("cm-agent.skills.codex-import.enabled", Boolean.class)).isFalse());
+    }
+
     @Configuration(proxyBeanMethods = false)
     static class TestAgentRuntimeConfiguration {
         @Bean

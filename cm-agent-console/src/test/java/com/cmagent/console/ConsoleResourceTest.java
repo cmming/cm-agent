@@ -57,7 +57,7 @@ class ConsoleResourceTest {
         String app = resource("META-INF/resources/assets/app.js");
 
         assertThat(login)
-                .contains("data-console-version=\"v2\"", "id=\"loginForm\"", "/console/v1/", "skills.js?v=2.1.2")
+                .contains("data-console-version=\"v2\"", "id=\"loginForm\"", "/console/v1/", "skills.js?v=2.2.0")
                 .doesNotContain("id=\"overviewPage\"", "id=\"agentsPage\"");
         assertThat(overview)
                 .contains("data-page=\"overviewPage\"", "id=\"overviewPage\"", "id=\"overviewPrimaryAction\"", "配置首个模型", "完成首个 Agent")
@@ -82,7 +82,7 @@ class ConsoleResourceTest {
                 .contains(
                         "data-page=\"skillsPage\"", "id=\"skillsPage\"", "id=\"skillList\"", "id=\"skillDetail\"",
                         "class=\"management-detail-stack skills-detail-stack\"", "id=\"skillUploadForm\"",
-                        "skills.js?v=2.1.2", "选择一个技能"
+                        "skills.js?v=2.2.0", "选择一个技能"
                 )
                 .doesNotContain("id=\"agentsPage\"", "id=\"toolsPage\"", "id=\"runsPage\"", "id=\"auditPage\"");
         assertThat(skillsScript).contains(
@@ -163,7 +163,7 @@ class ConsoleResourceTest {
             assertThat(resource("META-INF/resources/console/v2/" + page))
                     .contains("/assets/app.js?v=2.0.46", "/assets/console-core.js?v=2.0.19", "/assets/styles.css?v=2.0.17", "skill-artifacts.js?v=1.0.2", "skill-artifacts.css?v=1.0.0")
                     .contains("<link rel=\"icon\" href=\"/assets/icons/square.svg\" type=\"image/svg+xml\">")
-                    .contains("/console/v2/assets/sandbox-endpoints.js?v=1.1.1", "/console/v2/assets/sandbox-endpoints.css?v=1.0.0")
+                    .contains("/console/v2/assets/sandbox-endpoints.js?v=1.2.0", "/console/v2/assets/sandbox-endpoints.css?v=1.0.0")
                     .contains("/console/v2/assets/workbench.css?v=1.0.3")
                     .doesNotContain("session.js", "sessionStorage", "localStorage");
         }
@@ -421,12 +421,13 @@ class ConsoleResourceTest {
                 "newChatConversationBtn", "chatConversationSearch", "chatConversationSearchHint");
         var replacedRunsBindings = java.util.Set.of("runsHeroTitle", "runConversationSelect",
                 "newConversationBtn", "runForm", "runInput", "runBtn");
+        var replacedSkillsBindings = java.util.Set.of("skillImport");
         Pattern identifiers = Pattern.compile("\\bid=\"([^\"]+)\"");
         for (String page : pages) {
             String workspace = resource("META-INF/resources/console/v3/" + page + ".html");
             assertThat(workspace).as("V3 页面 %s", page)
                     .contains("data-console-version=\"v3\"", "/assets/console-core.js?v=2.0.25",
-                            "/assets/app.js?v=2.0.61", "/console/v2/assets/skills.js?v=2.1.2",
+                            "/assets/app.js?v=2.0.61", "/console/v2/assets/skills.js?v=2.2.0",
                             "/console/v2/assets/project-development.js?v=1.3.1",
                             "/console/v2/assets/local-projects.js?v=1.4.2",
                             "/console/v2/assets/client-projects.js?v=1.3.2",
@@ -467,6 +468,11 @@ class ConsoleResourceTest {
                 assertThat(workspace).contains("id=\"projectToolCatalogSection\"", "id=\"installProjectToolsBtn\"",
                         "id=\"projectToolCatalogStatus\"");
             }
+            if ("skills".equals(page)) {
+                assertThat(workspace).contains("id=\"openSkillImportBtn\"", "id=\"skillImportDialog\"",
+                        "id=\"importTabZip\"", "id=\"importTabCodex\"", "id=\"codexSkillList\"",
+                        "id=\"skillSearchInput\"", "id=\"skillEnabledFilter\"", "id=\"skillConfirmDialog\"");
+            }
             if ("runs".equals(page)) {
                 assertThat(workspace)
                         .contains("id=\"runAgentSelect\"", "id=\"runFilterForm\"", "id=\"runList\"",
@@ -488,6 +494,9 @@ class ConsoleResourceTest {
                     continue;
                 }
                 if ("runs".equals(page) && replacedRunsBindings.contains(identifier.group(1))) {
+                    continue;
+                }
+                if ("skills".equals(page) && replacedSkillsBindings.contains(identifier.group(1))) {
                     continue;
                 }
                 assertThat(workspace).as("%s 保留共享业务绑定 %s", page, identifier.group(1))

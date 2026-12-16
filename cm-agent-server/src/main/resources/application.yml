@@ -343,6 +343,21 @@ cm-agent:
       - .xsd
       - .xml
 
+    # 从本机 Codex 技能目录受控读取（SkillCodexImportProperties，仅启动期只读配置，禁止纳入热生效）
+    codex-import:
+      # [部署期只读] 是否允许服务端扫描宿主机本地 Codex 技能目录并导入未启用候选技能。
+      # 含义：仅适用于服务端与 Codex 同机运行的本地/桌面环境；生产 Profile 启用时拒绝启动。
+      # 默认值：false（local Profile 默认开启）
+      enabled: ${CM_AGENT_SKILL_CODEX_IMPORT_ENABLED:false}
+
+      # [部署期只读] 可选的显式 Codex 技能根目录列表；留空时按 $CODEX_HOME/skills → ${user.home}/.codex/skills 解析。
+      # 默认值：[]
+      roots: []
+
+      # [部署期只读] 单次扫描返回的最大技能条目数上限。
+      # 允许范围：1 ～ 500；默认值：100
+      max-listed-skills: 100
+
     # 技能 Python 脚本隔离执行沙箱（SkillSandboxProperties，原 application-skill-sandbox.yml 已并入此处）
     sandbox:
       # [部署期只读] 是否启用技能脚本沙箱执行（`run_skill_script`）。

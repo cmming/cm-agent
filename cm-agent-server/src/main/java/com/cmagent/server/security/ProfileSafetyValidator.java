@@ -26,6 +26,7 @@ public class ProfileSafetyValidator implements InitializingBean {
     private final boolean agentScopeRuntimeEnabled;
     private final boolean agentScopeStudioEnabled;
     private final boolean httpAllowed;
+    private final boolean skillCodexImportEnabled;
     private final ObjectProvider<AgentRuntime> agentRuntimeProvider;
     /**
      * 创建 {@code ProfileSafetyValidator} 实例并保存其运行所需依赖。
@@ -38,6 +39,7 @@ public class ProfileSafetyValidator implements InitializingBean {
      * @param agentScopeRuntimeEnabled AgentScope 真实运行时是否启用
      * @param agentScopeStudioEnabled AgentScope Studio 调试集成是否启用
      * @param httpAllowed 当前配置是否允许调用外部 HTTP 工具
+     * @param skillCodexImportEnabled 是否启用从宿主机本机 Codex 目录读取技能
      * @param agentRuntimeProvider 为当前流程提供外部数据的组件。
      */
     public ProfileSafetyValidator(
@@ -49,6 +51,7 @@ public class ProfileSafetyValidator implements InitializingBean {
             @Value("${cm-agent.agentscope.enabled:false}") boolean agentScopeRuntimeEnabled,
             @Value("${cm-agent.agentscope.studio.enabled:false}") boolean agentScopeStudioEnabled,
             @Value("${cm-agent.http-tools.allow-http:false}") boolean httpAllowed,
+            @Value("${cm-agent.skills.codex-import.enabled:false}") boolean skillCodexImportEnabled,
             ObjectProvider<AgentRuntime> agentRuntimeProvider
     ) {
         this.environment = environment;
@@ -59,6 +62,7 @@ public class ProfileSafetyValidator implements InitializingBean {
         this.agentScopeRuntimeEnabled = agentScopeRuntimeEnabled;
         this.agentScopeStudioEnabled = agentScopeStudioEnabled;
         this.httpAllowed = httpAllowed;
+        this.skillCodexImportEnabled = skillCodexImportEnabled;
         this.agentRuntimeProvider = agentRuntimeProvider;
     }
 
@@ -100,6 +104,9 @@ public class ProfileSafetyValidator implements InitializingBean {
         }
         if (agentScopeStudioEnabled) {
             throw new IllegalStateException("production/prod/supabase profile 禁止启用 AgentScope Studio 调试集成");
+        }
+        if (skillCodexImportEnabled) {
+            throw new IllegalStateException("production/prod/supabase profile 禁止启用从本机 Codex 目录读取技能");
         }
         AgentRuntime agentRuntime = agentRuntimeProvider.getIfAvailable();
         if (agentRuntime == null || agentRuntime instanceof FakeAgentRuntime) {

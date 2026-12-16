@@ -6,6 +6,8 @@
 
 ## 2026-11-13 之后的工作包
 
+- [2026-12-15 V3 技能管理页优化点分析](progress/2026-12-15-v3-skills-page-optimization-ledger.md)：完成 `/console/v3/skills.html` 13 项优化点（O1–O13）分析并落地 O1–O11（预检明细与中文枚举、`/api/skills/capabilities` 与宽敞导入弹窗、列表搜索/筛选/分页、多资源分栏过滤预览与竞态保护、窄屏滚动与返回列表、ARIA 与双页签方向键、详情并行加载与状态保留、版本差异对比与统一确认弹窗），零后端额外改动与零迁移，保持 V2 兼容（R1 已归档）。
+- [2026-12-15 技能管理支持从 Codex 读取](progress/2026-12-15-skill-codex-import-ledger.md)：完成服务端只读读取本机 Codex 技能目录（配置 `roots` → `$CODEX_HOME/skills` → `~/.codex/skills`）、三态预检（可导入 / 需确认忽略 / 不可导入）、`previewDigest` 防 TOCTOU、符号链接/Windows 联接点阻断与显式确认导入为默认停用候选；仅启动期配置、严格生产 Profile 禁用、零迁移，并与优化包 T2 合并落地 V3 宽敞导入弹窗（R1 已归档）。
 - [2026-12-11 项目工具调用轨迹载荷显式开关](progress/2026-12-11-project-tool-trace-payload-switch-ledger.md)：新增可热生效开关 `cm-agent.local-projects.expose-tool-trace-payload` 与 `cm-agent.client-projects.expose-tool-trace-payload`（均默认 `true` 不隐藏，`local` Profile 支持环境变量 `CM_AGENT_LOCAL_PROJECTS_EXPOSE_TOOL_TRACE_PAYLOAD`，V3「系统配置」在任意 Profile 下均可随时热切换关闭或开启），展示时保留基础脱敏与 12,000 字截断。
 - [2026-12-11 GitHub Actions 双端客户端产物构建与 Release](progress/2026-12-11-github-client-artifacts-workflow-ledger.md)：新增 `.github/workflows/client-release.yml` 同时构建 `cm-agent-local-client` 可执行 Fat JAR 与默认内嵌 PostgreSQL `16.16-3` 的 `cm-agent-desktop` Windows x64 桌面包，支持 `workflow_dispatch` 手动触发与 `v*` 标签自动发布 GitHub Release（含 `SHA256SUMS.txt`），并同步更新运维说明与发布说明。
 - [2026-12-11 全项目活跃文档分析与整体优化](progress/2026-12-11-project-docs-optimization-ledger.md)：对全仓 19 份活跃文档、`mkdocs.yml`、`docs/application-custom-reference.yml` 与 V3 `design.json` 执行系统审计与重构，修复 HTTP Secret 复合键、环境变量拼写、`spring-boot:repackage`、`PRODUCT.md` 坏锚点与 Flyway 数量等 P0 缺陷，消除 V2/V3 定位分裂与模块 README 硬编码计数腐化，并同步 `1a7fee7` 配置分层、V37 上限、DataSize 与 Windows 离线桌面版最新事实。

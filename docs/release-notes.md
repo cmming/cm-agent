@@ -2,6 +2,16 @@
 
 > 本文件按时间倒序记录尚未正式发版的变更（顶部）与历史基线版本（中部 `0.1.0-SNAPSHOT` 阶段 3 里程碑及底部早期增量归档）。各条目保留形成时范围与验证边界，不能替代实时配置核查或生产验收。
 
+## 2026-12-15（未发布）：V3 技能管理支持从本机 Codex 读取与体验全面优化
+
+- **支持从本机 Codex 目录受控读取并导入候选技能**：新增启动期只读配置 `cm-agent.skills.codex-import.{enabled,roots,max-listed-skills}`（Java 默认关闭、`local` Profile 默认开启，严格生产 Profile 启用即拒绝启动，不纳入热生效）；解析顺序为显式 `roots` → `$CODEX_HOME/skills` → `${user.home}/.codex/skills`。新增 `GET /api/skills/codex-source/skills` 与 `POST /api/skills/codex-source/imports`（统一要求 `skill:write` 权限与拒绝审计），复用 `SkillPackageParser#parseEntries` 保持与 ZIP 导入同源校验，阻断符号链接与 Windows 重解析点/联接点，对含不支持附属文件的技能执行三态预检（`IMPORTABLE`/`NEEDS_CONFIRMATION`/`BLOCKED`）与 `HIGH/LOW` 影响提示，导入时校验 `previewDigest` 防 TOCTOU 并写入无绝对路径的 `SKILL_CODEX_IMPORT` 来源审计。详见[实施账本](superpowers/progress/2026-12-15-skill-codex-import-ledger.md)。
+- **V3 技能管理页（`/console/v3/skills.html`）体验与治理增强（零后端额外接口改动、零数据库迁移，保持 V2 兼容）**：
+  - 将「导入技能」提升至首屏显眼主按钮与宽敞原生 `<dialog>` 弹窗（双页签承载“上传 ZIP 包”与“从 Codex 读取”），接入 `GET /api/skills/capabilities` 展示真实扩展名与大小上限、客户端拦截超限 ZIP 并在写入关闭时降级；
+  - 技能列表支持搜索、启用状态筛选与分页（透传 `q`/`enabled`/`page`/`size`）；
+  - 详情页改为并行拉取依赖与版本历史、操作后保留试运行输入/折叠/预览态并增加就近反馈；渲染完整结构预检明细并统一中文状态映射（消除 `NOT_TRIGGERED`/`FAILED` 等枚举原文）；
+  - 接入 `GET /api/skills/{id}/versions/diff` 提供纯文本安全版本差异对比视图；以 V3 统一确认弹窗替代原生 `window.confirm` 并展示 `boundAgentCount` 影响提示；
+  - 受控资源区重构为可筛选、限高滚动目录 + 分栏预览，默认直接渲染 `SKILL.md` 并显示文件大小与复制按钮，增加点击预览竞态保护与候选/正式版本资源切换；补充窄屏选中自动滚入详情与返回列表入口、资源按钮 `aria-pressed` 及双页签键盘方向键切换。详见[实施账本](superpowers/progress/2026-12-15-v3-skills-page-optimization-ledger.md)。
+
 ## 2026-12-11（未发布）：GitHub Actions 双端客户端产物构建与自动 Release
 
 - **新增项目工具调用轨迹载荷显式开关**：新增可热生效配置 `cm-agent.local-projects.expose-tool-trace-payload` 与 `cm-agent.client-projects.expose-tool-trace-payload`（均默认 **`true`**，即默认不隐藏项目工具入参与返回 JSON；`local` Profile 支持环境变量 `CM_AGENT_LOCAL_PROJECTS_EXPOSE_TOOL_TRACE_PAYLOAD`；V3「系统配置 → 本机客户端与项目」在任意 Profile 下均支持随时在线热切换关闭或开启）。展示时仍经 `SensitiveDataRedactor` 基础脱敏与 12,000 字符截断，HIGH 审批摘要维持原有定位字段边界。实施与验证详情见[实施账本](superpowers/progress/2026-12-11-project-tool-trace-payload-switch-ledger.md)。

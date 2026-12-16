@@ -12,6 +12,7 @@ import com.cmagent.core.security.PermissionEvaluator;
 import com.cmagent.server.audit.AuditAppender;
 import com.cmagent.server.config.SkillProperties;
 import com.cmagent.server.security.JwtService;
+import com.cmagent.server.service.CodexSkillSourceService;
 import com.cmagent.server.service.ParsedSkillPackage;
 import com.cmagent.server.service.SkillCandidateService;
 import com.cmagent.server.service.SkillManagementService;
@@ -48,19 +49,21 @@ public class SkillController {
     private final SkillManagementService management;
     private final SkillCandidateService candidates;
     private final SkillQueryService queries;
+    private final CodexSkillSourceService codexSource;
     private final PermissionEvaluator permissions;
     private final AuditAppender audit;
 
     /** 创建技能控制器并保存解析、服务、权限和审计依赖。 */
     public SkillController(SkillPackageParser parser, SkillProperties properties,
                            SkillManagementService management, SkillCandidateService candidates,
-                           SkillQueryService queries,
+                           SkillQueryService queries, CodexSkillSourceService codexSource,
                            PermissionEvaluator permissions, AuditAppender audit) {
         this.parser = parser;
         this.properties = properties;
         this.management = management;
         this.candidates = candidates;
         this.queries = queries;
+        this.codexSource = codexSource;
         this.permissions = permissions;
         this.audit = audit;
     }
@@ -78,7 +81,8 @@ public class SkillController {
                 properties.isEnabled() && properties.getSandbox().isEnabled(),
                 properties.isEnabled() && properties.getSandbox().isEnabled() ? List.of("python") : List.of(),
                 properties.getSandbox().getTimeout().toSeconds(), properties.getSandbox().maxInputBytes(),
-                properties.getSandbox().maxOutputBytes(),SkillResponses.ArtifactCapabilities.from(properties));
+                properties.getSandbox().maxOutputBytes(), SkillResponses.ArtifactCapabilities.from(properties),
+                codexSource.capabilities());
     }
 
     /** 分页查询当前租户技能。 */

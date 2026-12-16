@@ -41,6 +41,8 @@ cm-agent:
     enabled: true
   skills:
     enabled: true
+    codex-import:
+      enabled: ${CM_AGENT_SKILL_CODEX_IMPORT_ENABLED:true}
     sandbox:
       enabled: ${CM_AGENT_SKILL_SANDBOX_ENABLED:true}
   workspace-context:

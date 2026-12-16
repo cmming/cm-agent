@@ -397,7 +397,7 @@ test("V3 二轮样式收敛已清除 V2 蓝色硬编码、统一焦点与运行�
     const allPages = ["login", "overview", "agents", "model-configs", "tools", "skills", "local-client", "chat", "runs", "audit", "settings"];
     for (const page of allPages) {
         const html = fs.readFileSync(path.join(v3Dir, `${page}.html`), "utf8");
-        assert.match(html, /compatibility\.css\?v=3\.2\.0/, `${page}.html 应引用 compatibility.css?v=3.2.0`);
+        assert.match(html, /compatibility\.css\?v=3\.3\.0/, `${page}.html 应引用 compatibility.css?v=3.3.0`);
         assert.match(html, /workspace\.css\?v=3\.8\.0/, `${page}.html 应引用 workspace.css?v=3.8.0`);
         assert.match(html, /chat-workspace\.css\?v=3\.14\.0/, `${page}.html 应引用 chat-workspace.css?v=3.14.0`);
         assert.match(html, /project-file-preview\.css\?v=3\.10\.0/, `${page}.html 应引用 project-file-preview.css?v=3.10.0`);

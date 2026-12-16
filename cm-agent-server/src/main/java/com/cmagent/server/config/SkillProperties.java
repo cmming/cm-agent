@@ -55,6 +55,9 @@ public class SkillProperties {
     /** 独立的执行策略；默认关闭，不由技能包修改。嵌套注解让元数据处理器展开独立类，不改变JVM配置绑定。 */
     @NestedConfigurationProperty
     private final SkillSandboxProperties sandbox = new SkillSandboxProperties();
+    /** 从宿主机本地 Codex 技能目录只读导入的启动期配置；不纳入热生效。 */
+    @NestedConfigurationProperty
+    private final SkillCodexImportProperties codexImport = new SkillCodexImportProperties();
 
     /** @return 是否允许新增、更新、启用和绑定技能 */
     public boolean isEnabled() { return enabled; }
@@ -73,6 +76,8 @@ public class SkillProperties {
     }
     /** @return 仅由部署环境绑定的沙箱配置 */
     public SkillSandboxProperties getSandbox() { return sandbox; }
+    /** @return 仅在启动期绑定的本机 Codex 技能导入配置 */
+    public SkillCodexImportProperties getCodexImport() { return codexImport; }
     /** @param allowedResourceTypes 部署环境显式允许的文本资源扩展名 */
     public void setAllowedResourceTypes(List<String> allowedResourceTypes) {
         this.allowedResourceTypes = List.copyOf(allowedResourceTypes);
@@ -137,6 +142,7 @@ public class SkillProperties {
      */
     public void validate() {
         sandbox.validate();
+        codexImport.validate();
         if (allowedResourceTypes.isEmpty()) {
             throw new IllegalStateException("cm-agent.skills.allowed-resource-types 不能为空");
         }

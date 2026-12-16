@@ -239,6 +239,29 @@ class SkillPackageParserTest {
     }
 
     @Test
+    void parseEntries与ZIP解析生成完全一致的摘要并复用安全校验() throws Exception {
+        Map<String, byte[]> files = Map.of(
+                "SKILL.md", SKILL.getBytes(StandardCharsets.UTF_8),
+                "references/guide.md", "# 操作指南".getBytes(StandardCharsets.UTF_8));
+        ParsedSkillPackage fromZip = parser.parse(
+                new ByteArrayInputStream(zip(files, LocalDateTime.now())), SkillPackageLimits.defaults());
+        ParsedSkillPackage fromEntries = parser.parseEntries(files, SkillPackageLimits.defaults());
+
+        assertThat(fromEntries.name()).isEqualTo(fromZip.name());
+        assertThat(fromEntries.description()).isEqualTo(fromZip.description());
+        assertThat(fromEntries.resources()).isEqualTo(fromZip.resources());
+        assertThat(fromEntries.sha256()).isEqualTo(fromZip.sha256());
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> parser.parseEntries(
+                Map.of("SKILL.md", SKILL.getBytes(StandardCharsets.UTF_8),
+                        "../escape.md", "bad".getBytes(StandardCharsets.UTF_8)),
+                SkillPackageLimits.defaults()))
+                .isInstanceOf(com.cmagent.core.runtime.SkillAccessException.class)
+                .extracting(ex -> ((com.cmagent.core.runtime.SkillAccessException) ex).code())
+                .isEqualTo(ApiErrorCode.SKILL_PACKAGE_INVALID);
+    }
+
+    @Test
     void 拒绝压缩包和解压总量超限() throws Exception {
         byte[] bytes = zip(Map.of("SKILL.md", SKILL.getBytes(StandardCharsets.UTF_8)), LocalDateTime.now());
 

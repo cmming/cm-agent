@@ -232,17 +232,34 @@
             workspace.append(listPanel, detail, messages);
             const tabButtons = [];
             [["技能与发布", skills], ["沙箱端点", workspace]].forEach(([title, panel], index) => {
-                const tab = button(title, () => {
+                const activate = () => {
                     if (busy || disposed) return;
                     clearSecrets();
-                    tabButtons.forEach((entry, position) => entry.setAttribute("aria-selected", String(position === index)));
+                    tabButtons.forEach((entry, position) => {
+                        entry.setAttribute("aria-selected", String(position === index));
+                        entry.tabIndex = position === index ? 0 : -1;
+                    });
                     skills.hidden = index !== 0; workspace.hidden = index !== 1;
                     if (index === 1) {
                         if (!allowed("read")) { status("当前账号缺少沙箱端点读取权限。", "error"); create.disabled = true; return; }
                         reload();
                     }
-                });
+                };
+                const tab = button(title, activate);
                 tab.id = "sandboxTab" + index; tab.setAttribute("role", "tab"); tab.setAttribute("aria-selected", String(index === 0));
+                tab.tabIndex = index === 0 ? 0 : -1;
+                tab.addEventListener("keydown", (event) => {
+                    let nextIndex = -1;
+                    if (event.key === "ArrowRight") nextIndex = (index + 1) % tabButtons.length;
+                    else if (event.key === "ArrowLeft") nextIndex = (index - 1 + tabButtons.length) % tabButtons.length;
+                    else if (event.key === "Home") nextIndex = 0;
+                    else if (event.key === "End") nextIndex = tabButtons.length - 1;
+                    if (nextIndex >= 0 && tabButtons[nextIndex]) {
+                        event.preventDefault();
+                        tabButtons[nextIndex].click();
+                        if (typeof tabButtons[nextIndex].focus === "function") tabButtons[nextIndex].focus();
+                    }
+                });
                 tab.setAttribute("aria-controls", panel.id); panel.setAttribute("aria-labelledby", tab.id); tabButtons.push(tab); tabs.append(tab);
             });
             skills.before(tabs); skills.after(workspace);
