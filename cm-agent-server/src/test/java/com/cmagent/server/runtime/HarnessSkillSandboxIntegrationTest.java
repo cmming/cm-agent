@@ -29,6 +29,7 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
@@ -53,7 +54,9 @@ import java.util.function.Function;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 /**
@@ -403,6 +406,48 @@ class HarnessSkillSandboxIntegrationTest {
         script(unsafe, "symlink");
         assertFailureCleaned(failedSend(ApiErrorCode.SKILL_ARTIFACT_INVALID), output);
         assertThat(requests).hasSize(1);
+    }
+
+    @Test
+    void 脚本失败的SSE提示与审计日志使用同一错误编号(CapturedOutput output) throws Exception {
+        UUID failing = replaceScript("""
+                import json, os, pathlib, sys
+                pathlib.Path(os.environ['CM_AGENT_ARTIFACT_DIR'], '未完成.txt').write_text('部分内容')
+                print(json.dumps({'status': 'error', 'errorCode': 'DOCX_INPUT_INVALID',
+                    'errorId': 'fixture-child-id',
+                    'message': 'fixture-private-value https://internal.example.invalid/fixture Traceback'}))
+                sys.exit(2)
+                """);
+        script(failing, "docx-failure");
+        var pending = mvc.perform(post("/api/agents/{agentId}/conversations/{conversationId}/messages/stream",
+                        agent, conversation)
+                .header("Authorization", token(owner))
+                .contentType(MediaType.APPLICATION_JSON).accept(MediaType.TEXT_EVENT_STREAM)
+                .content(json(Map.of("input", "验证 DOCX 失败提示"))))
+                .andExpect(request().asyncStarted()).andReturn();
+        // 生产 SSE 禁用 Servlet 超时，MockMvc 因此默认等待零毫秒。这里显式等待实际容器退出。
+        pending.getAsyncResult(Duration.ofSeconds(30).toMillis());
+        String body = mvc.perform(asyncDispatch(pending)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(body).contains("event:error")
+                .doesNotContain("event:completed", "fixture-private-value", "internal.example.invalid",
+                        "Traceback", "fixture-child-id");
+        String data = body.lines().filter(line -> line.startsWith("data:") && line.contains("SKILL_SANDBOX_FAILED"))
+                .findFirst().orElseThrow().substring("data:".length());
+        var failure = mapper.readTree(data);
+        assertThat(failure.path("code").asText()).isEqualTo("SKILL_SANDBOX_FAILED");
+        assertThat(failure.path("message").asText()).contains("UTF-8 JSON");
+        String errorId = failure.path("errorId").asText();
+        assertThat(UUID.fromString(errorId)).isNotNull();
+        var run = currentRun();
+        assertThat(run.status()).isEqualTo(RunStatus.FAILED);
+        assertThat(artifactRows.list(owner.tenantId(), run.id())).isEmpty();
+        assertThat(output).contains("errorId=" + errorId, "errorCode=SKILL_SANDBOX_FAILED",
+                        "runId=" + run.id(), "reason=" + failure.path("message").asText())
+                .doesNotContain("fixture-private-value", "internal.example.invalid", "Traceback",
+                        "fixture-child-id", "java.io.IOException: null");
+        verify(audit).append(eq(owner.tenantId()), eq(owner.principalId()), eq("SKILL_EXECUTE"),
+                eq("RUN"), eq(run.id().toString()), eq("FAILED"), contains("errorId=" + errorId));
     }
 
     @Test

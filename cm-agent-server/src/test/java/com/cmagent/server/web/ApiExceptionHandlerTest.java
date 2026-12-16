@@ -59,7 +59,11 @@ class ApiExceptionHandlerTest {
         mockMvc.perform(get("/test/sandbox/SKILL_SANDBOX_INVALID")).andExpect(status().isBadRequest());
         mockMvc.perform(get("/test/sandbox/SKILL_SANDBOX_DUPLICATE")).andExpect(status().isConflict());
         mockMvc.perform(get("/test/sandbox/SKILL_SANDBOX_LIMIT_EXCEEDED")).andExpect(status().isTooManyRequests());
-        mockMvc.perform(get("/test/sandbox/SKILL_SANDBOX_FAILED")).andExpect(status().isUnprocessableEntity());
+        mockMvc.perform(get("/test/sandbox/SKILL_SANDBOX_FAILED"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("SKILL_SANDBOX_FAILED"))
+                .andExpect(jsonPath("$.message").value("技能沙箱受控失败"))
+                .andExpect(jsonPath("$.errorId").value("sandbox-error-id"));
     }
 
     @BeforeEach

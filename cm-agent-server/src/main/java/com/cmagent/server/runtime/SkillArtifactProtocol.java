@@ -4,7 +4,6 @@ import com.cmagent.api.ApiErrorCode;
 import com.cmagent.core.runtime.*;
 import com.cmagent.server.config.SkillArtifactProperties;
 import com.fasterxml.jackson.databind.*;
-import lombok.extern.slf4j.Slf4j;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -13,8 +12,21 @@ import java.util.*;
 /**
  * 不可信容器帧的有界解码器；关联身份只从 SkillReadRequest 取得。
  */
-@Slf4j
 final class SkillArtifactProtocol {
+    /**
+     * 技能脚本的错误码只作为提示线索。展示文案由服务端定义，避免把脚本输出中的正文、
+     * 路径或秘密带入错误响应和日志。
+     */
+    static final Map<String, String> SCRIPT_ERROR_MESSAGES = Map.of(
+            "DOCX_INPUT_INVALID", "DOCX 技能输入不合法，请提供有效的 UTF-8 JSON 对象并核对技能要求的字段",
+            "DOCX_OUTPUT_NOT_READY", "DOCX 文件产物目录未就绪，请联系管理员检查沙箱配置",
+            "DOCX_FILE_EXISTS", "DOCX 文件已存在，请更换输出文件名",
+            "DOCX_WRITE_FAILED", "DOCX 文件写入失败，请联系管理员检查产物目录和可用空间",
+            "DOCX_INTERNAL_ERROR", "DOCX 文档生成失败，请凭错误编号联系管理员");
+
+    /** 未识别到安全错误码时使用通用执行失败提示。 */
+    static final String SCRIPT_FAILED_MESSAGE = "技能脚本执行失败，请检查脚本逻辑";
+
     /**
      * 固定引导代码，与脚本输出分离；文件在 tmpfs 生命周期结束前传输。
      */
@@ -61,7 +73,27 @@ final class SkillArtifactProtocol {
                 os.killpg(child.pid,signal.SIGKILL)
             except ProcessLookupError:
                 pass
+            stream=sys.stdout.buffer
+            def header(value):
+                data=json.dumps(value,separators=(',',':')).encode('utf-8')+b'\\n'
+                if len(data)>8192:
+                    raise ValueError()
+                stream.write(data)
             if exit_code:
+                # 脚本输出可能含正文或堆栈，仅从有界 JSON 提取服务端许可的提示码。
+                code=''
+                try:
+                    report=json.loads(text)
+                    if isinstance(report,dict) and report.get('status')=='error':
+                        hint=report.get('errorCode')
+                        if isinstance(hint,str) and hint in policy['scriptErrorCodes']:
+                            code=hint
+                except (ValueError,RecursionError):
+                    pass
+                # 失败帧独立结束，不扫描产物目录，避免收集脚本异常退出前留下的文件。
+                stream.write(b'CMA1\\n')
+                header({'kind':'error','code':code})
+                stream.flush()
                 sys.exit(2)
             # PID 命名空间内停止脚本遗留子进程，不允许其在文件校验期间继续写入。
             for entry in os.scandir('/proc'):
@@ -70,15 +102,9 @@ final class SkillArtifactProtocol {
                         os.kill(int(entry.name),signal.SIGKILL)
                     except ProcessLookupError:
                         pass
-            stream=sys.stdout.buffer
             collection_timer=threading.Timer(policy['collectionTimeout'],timeout)
             collection_timer.daemon=True
             collection_timer.start()
-            def header(value):
-                data=json.dumps(value,separators=(',',':')).encode('utf-8')+b'\\n'
-                if len(data)>8192:
-                    raise ValueError()
-                stream.write(data)
             stream.write(b'CMA1\\n')
             header({'kind':'text','size':len(text)})
             stream.write(text)
@@ -151,6 +177,15 @@ final class SkillArtifactProtocol {
                 JsonNode header = mapper.readTree(line(input));
                 if (header == null || !header.isObject() || !header.path("kind").isTextual()) throw new IOException();
                 String kind = header.path("kind").asText();
+                if (kind.equals("error")) {
+                    // 失败帧只允许出现在文本与附件之前，并必须是唯一的一帧。
+                    JsonNode code = header.path("code");
+                    if (text != null || header.size() != 2 || !code.isTextual() || input.read() != -1)
+                        throw new IOException();
+                    throw new SkillAccessException(ApiErrorCode.SKILL_SANDBOX_FAILED,
+                            SCRIPT_ERROR_MESSAGES.getOrDefault(code.asText(), SCRIPT_FAILED_MESSAGE),
+                            request.attemptId().toString(), true);
+                }
                 if (kind.equals("end")) {
                     if (header.size() != 1 || text == null || input.read() != -1) throw new IOException();
                     return text;
@@ -182,9 +217,7 @@ final class SkillArtifactProtocol {
         } catch (SkillAccessException controlled) {
             throw controlled;
         } catch (IOException | IllegalArgumentException invalid) {
-            //添加错误堆栈日志
-            log.error("文件产物协议、名称或传输不完整", invalid);
-            // 非法帧不将字节或底层异常原文交给模型/日志，使用本次调用关联编号。
+            // 解析异常可能附带原始帧，交由执行治理层使用可信上下文和关联编号记录安全原因。
             throw new SkillAccessException(ApiErrorCode.SKILL_ARTIFACT_INVALID, "文件产物协议、名称或传输不完整", request.attemptId().toString(), true);
         }
     }

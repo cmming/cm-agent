@@ -2,6 +2,10 @@
 
 > 本文件按时间倒序记录尚未正式发版的变更（顶部）与历史基线版本（中部 `0.1.0-SNAPSHOT` 阶段 3 里程碑及底部早期增量归档）。各条目保留形成时范围与验证边界，不能替代实时配置核查或生产验收。
 
+## 2026-12-16（未发布）：保留技能沙箱的安全失败提示
+
+- 文件产物模式区分脚本失败与回传协议损坏。DOCX 输入校验、产物目录和写入失败使用对应的中文提示，对外沿用 `SKILL_SANDBOX_FAILED` 和同一错误编号。执行日志提供可检索的安全原因，脚本原始输出不进入诊断日志。详见[实施账本](superpowers/progress/2026-12-16-skill-sandbox-error-diagnostics-ledger.md)。
+
 ## 2026-12-15（未发布）：V3 技能管理支持从本机 Codex 读取与体验全面优化
 
 - **支持从本机 Codex 目录受控读取并导入候选技能**：新增启动期只读配置 `cm-agent.skills.codex-import.{enabled,roots,max-listed-skills}`（Java 默认关闭、`local` Profile 默认开启，严格生产 Profile 启用即拒绝启动，不纳入热生效）；解析顺序为显式 `roots` → `$CODEX_HOME/skills` → `${user.home}/.codex/skills`。新增 `GET /api/skills/codex-source/skills` 与 `POST /api/skills/codex-source/imports`（统一要求 `skill:write` 权限与拒绝审计），复用 `SkillPackageParser#parseEntries` 保持与 ZIP 导入同源校验，阻断符号链接与 Windows 重解析点/联接点，对含不支持附属文件的技能执行三态预检（`IMPORTABLE`/`NEEDS_CONFIRMATION`/`BLOCKED`）与 `HIGH/LOW` 影响提示，导入时校验 `previewDigest` 防 TOCTOU 并写入无绝对路径的 `SKILL_CODEX_IMPORT` 来源审计。详见[实施账本](superpowers/progress/2026-12-15-skill-codex-import-ledger.md)。

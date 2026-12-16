@@ -25,6 +25,6 @@ python -X utf8 skill-packages/package_docx_stdlib.py --output dist/skills/docx-s
 
 旧版直接读取 `sys.stdin.buffer`，与 CM Agent 文本沙箱注入的 `StringIO` 不兼容。1.0.1 同时支持文本流和二进制管道，均按 UTF-8 字节计量；stdout 编码配置也兼容没有 `reconfigure` 的文本流。新增四项回归，使用当前服务端原始引导程序验证文本与文件产物两种模式。
 
-已有技能请选中 `docx-stdlib`，使用“上传新版本”导入 `docx-stdlib-1.0.1.zip`，再对新候选 TEST；旧版本的 TEST 不算新候选验证。当前平台对非零脚本退出统一返回 `SKILL_SANDBOX_FAILED`，可能隐藏脚本的具体 JSON 原因。若升级后仍出现此错误，先查已认证 `GET /api/skills/capabilities` 的 `sandboxEnabled` 与 `artifacts.enabled`。后者必须为 true；仅开启脚本沙箱不能提供文件收集目录。
+升级包时请选择 `docx-stdlib`，使用“上传新版本”导入 `docx-stdlib-1.0.1.zip`，再对新候选 TEST。文件产物模式下，`SKILL_SANDBOX_FAILED` 可显示服务端定义的安全原因。出现 JSON 输入提示时，核对传给 `scripts/main.py` 的标准输入是否为符合契约的原始 JSON。出现产物目录提示时，查看已认证 `GET /api/skills/capabilities` 返回的 `sandboxEnabled` 与 `artifacts.enabled`，两者都需启用。通用失败可凭页面的 `errorId` 排查。
 
 1.0.1 在文件产物关闭时仍拒绝执行并返回非零退出码，不伪造成功、不使用任意宿主目录或 Base64 绕过交付。管理员需按生产配置启用独立文件产物、私有持久卷与密钥；本包不修改部署配置。

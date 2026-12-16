@@ -265,9 +265,10 @@ public class GovernedSkillAccessService implements SkillAccessGateway {
     private static void logExecutionFailure(SkillReadRequest request, SkillAccessException failure) {
         // 文件存储/下载服务已记录同一异常时只补严格失败审计，不重复技术诊断。
         if(!failure.claimDiagnostic())return;
-        String template = "技能沙箱失败。errorId={}, operation=SKILL_EXECUTE, errorCode={}, tenantId={}, principalId={}, resourceType=SKILL, resourceId={}, versionId={}, runId={}, toolCallId={}";
+        String template = "技能沙箱失败。errorId={}, operation=SKILL_EXECUTE, errorCode={}, tenantId={}, principalId={}, resourceType=SKILL, resourceId={}, versionId={}, runId={}, toolCallId={}, reason={}";
         Object[] context = {failure.errorId(), failure.code(), request.principal().tenantId(),
-                request.principal().principalId(), request.skillId(), request.versionId(), request.runId(), request.modelCallId()};
+                request.principal().principalId(), request.skillId(), request.versionId(), request.runId(), request.modelCallId(),
+                failure.safeMessage()};
         if (failure.code() == ApiErrorCode.SKILL_SANDBOX_UNAVAILABLE
                 || failure.code() == ApiErrorCode.AUDIT_UNAVAILABLE || failure.code() == ApiErrorCode.PERSISTENCE_UNAVAILABLE) {
             RuntimeException safe = new RuntimeException(failure.safeMessage());

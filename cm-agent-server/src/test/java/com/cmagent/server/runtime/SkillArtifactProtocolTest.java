@@ -23,4 +23,31 @@ class SkillArtifactProtocolTest {
         assertThatThrownBy(()->read("CMA1\n{\"kind\":\"text\",\"size\":0}\n{\"kind\":\"file\",\"name\":\"x.txt\",\"size\":9223372036854775807}\n"))
             .isInstanceOfSatisfying(SkillAccessException.class,e->assertThat(e.code()).isEqualTo(ApiErrorCode.SKILL_ARTIFACT_LIMIT_EXCEEDED));
     }
+
+    @Test
+    void 脚本失败帧只使用服务端定义的提示() {
+        assertThatThrownBy(() -> read("CMA1\n{\"kind\":\"error\",\"code\":\"DOCX_WRITE_FAILED\"}\n"))
+                .isInstanceOfSatisfying(SkillAccessException.class, failure -> {
+                    assertThat(failure.code()).isEqualTo(ApiErrorCode.SKILL_SANDBOX_FAILED);
+                    assertThat(failure.safeMessage()).contains("DOCX 文件写入失败");
+                });
+        assertThatThrownBy(() -> read("CMA1\n{\"kind\":\"error\",\"code\":\"private-secret-attempt\"}\n"))
+                .isInstanceOfSatisfying(SkillAccessException.class, failure -> {
+                    assertThat(failure.code()).isEqualTo(ApiErrorCode.SKILL_SANDBOX_FAILED);
+                    assertThat(failure.safeMessage()).isEqualTo(SkillArtifactProtocol.SCRIPT_FAILED_MESSAGE);
+                });
+    }
+
+    @Test
+    void 失败帧不接受原始消息或和成功帧混用() {
+        String error = "{\"kind\":\"error\",\"code\":\"DOCX_INPUT_INVALID\"}\n";
+        for (String frames : new String[]{
+                "{\"kind\":\"error\",\"code\":\"DOCX_INPUT_INVALID\",\"message\":\"原始输出\"}\n",
+                "{\"kind\":\"text\",\"size\":0}\n" + error,
+                error + "{\"kind\":\"end\"}\n"}) {
+            assertThatThrownBy(() -> read("CMA1\n" + frames))
+                    .isInstanceOfSatisfying(SkillAccessException.class, failure ->
+                            assertThat(failure.code()).isEqualTo(ApiErrorCode.SKILL_ARTIFACT_INVALID));
+        }
+    }
 }

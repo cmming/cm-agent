@@ -6,6 +6,7 @@
 
 ## 2026-11-13 之后的工作包
 
+- [2026-12-16 技能沙箱失败诊断修复](progress/2026-12-16-skill-sandbox-error-diagnostics-ledger.md)：文件产物模式的脚本失败提示与日志、审计关联。
 - [2026-12-15 V3 技能管理页优化点分析](progress/2026-12-15-v3-skills-page-optimization-ledger.md)：完成 `/console/v3/skills.html` 13 项优化点（O1–O13）分析并落地 O1–O11（预检明细与中文枚举、`/api/skills/capabilities` 与宽敞导入弹窗、列表搜索/筛选/分页、多资源分栏过滤预览与竞态保护、窄屏滚动与返回列表、ARIA 与双页签方向键、详情并行加载与状态保留、版本差异对比与统一确认弹窗），零后端额外改动与零迁移，保持 V2 兼容（R1 已归档）。
 - [2026-12-15 技能管理支持从 Codex 读取](progress/2026-12-15-skill-codex-import-ledger.md)：完成服务端只读读取本机 Codex 技能目录（配置 `roots` → `$CODEX_HOME/skills` → `~/.codex/skills`）、三态预检（可导入 / 需确认忽略 / 不可导入）、`previewDigest` 防 TOCTOU、符号链接/Windows 联接点阻断与显式确认导入为默认停用候选；仅启动期配置、严格生产 Profile 禁用、零迁移，并与优化包 T2 合并落地 V3 宽敞导入弹窗（R1 已归档）。
 - [2026-12-11 项目工具调用轨迹载荷显式开关](progress/2026-12-11-project-tool-trace-payload-switch-ledger.md)：新增可热生效开关 `cm-agent.local-projects.expose-tool-trace-payload` 与 `cm-agent.client-projects.expose-tool-trace-payload`（均默认 `true` 不隐藏，`local` Profile 支持环境变量 `CM_AGENT_LOCAL_PROJECTS_EXPOSE_TOOL_TRACE_PAYLOAD`，V3「系统配置」在任意 Profile 下均可随时热切换关闭或开启），展示时保留基础脱敏与 12,000 字截断。

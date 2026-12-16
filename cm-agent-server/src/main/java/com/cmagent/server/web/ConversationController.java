@@ -755,6 +755,10 @@ public class ConversationController {
                     principal.principalId(), java.util.Objects.toString(agentId, "-"), workspaceFailure.errorId(), "-", "-", "CONVERSATION:" + conversationId), failure);
             return new ConversationStreamError(workspaceFailure.code(), workspaceFailure.getMessage(), workspaceFailure.errorId(), conversationId);
         } else if (failure instanceof SkillAccessException skillFailure) {
+            // 执行治理层已用可信 Run 上下文记录诊断时，SSE 使用同一错误编号交付安全提示。
+            if (!skillFailure.claimDiagnostic()) {
+                return new ConversationStreamError(skillFailure.code(), skillFailure.safeMessage(), skillFailure.errorId(), conversationId);
+            }
             code = skillFailure.code();
             message = skillFailure.safeMessage();
             errorId = skillFailure.errorId();

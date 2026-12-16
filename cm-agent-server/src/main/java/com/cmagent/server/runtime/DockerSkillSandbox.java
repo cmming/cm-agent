@@ -166,6 +166,7 @@ public class DockerSkillSandbox implements com.cmagent.core.runtime.SkillSandbox
             if(collect)inputPayload.put("artifactPolicy",Map.of("text",properties.maxOutputBytes(),
                 "types",artifactPolicy.getAllowedTypes(),"file",artifactPolicy.maxFileBytes(),
                 "count",artifactPolicy.getMaxFilesPerCall(),"total",artifactPolicy.maxTotalBytesPerCall(),
+                "scriptErrorCodes",SkillArtifactProtocol.SCRIPT_ERROR_MESSAGES.keySet(),
                 "scriptTimeout",properties.getTimeout().toMillis()/1000.0,"collectionTimeout",artifactPolicy.getCollectionTimeout().toMillis()/1000.0));
             byte[] payload = mapper.writeValueAsBytes(inputPayload);
             long deadline = daemon.deadline(properties.getTimeout().plus(collect?artifactPolicy.getCollectionTimeout():java.time.Duration.ZERO));
@@ -198,7 +199,7 @@ public class DockerSkillSandbox implements com.cmagent.core.runtime.SkillSandbox
             if (exit >= 125 && exit <= 127) throw failure(request,
                     daemon.authenticationFailed() ? ApiErrorCode.SKILL_SANDBOX_AUTH_FAILED : ApiErrorCode.SKILL_SANDBOX_UNAVAILABLE,
                     daemon.authenticationFailed() ? "沙箱远程身份校验失败" : "技能沙箱或解释器不可用");
-            if (exit != 0) throw failure(request, ApiErrorCode.SKILL_SANDBOX_FAILED, "技能脚本执行失败，请检查脚本逻辑");
+            if (exit != 0) throw failure(request, ApiErrorCode.SKILL_SANDBOX_FAILED, SkillArtifactProtocol.SCRIPT_FAILED_MESSAGE);
             writer.get(remaining(deadline), TimeUnit.NANOSECONDS);
             return sanitizer.sanitize(output, List.of());
         } catch (TimeoutException failure) {
@@ -208,14 +209,20 @@ public class DockerSkillSandbox implements com.cmagent.core.runtime.SkillSandbox
             throw failure(request, ApiErrorCode.SKILL_SANDBOX_TIMEOUT, "技能沙箱执行已中断");
         } catch (java.util.concurrent.ExecutionException failure) {
             // 文件帧缺失可能是解释器先失败；优先保留原沙箱超时、输出预算与连接错误语义。
+            Throwable cause = failure.getCause();
             if(collect && exited(process)){
                 int exit=process.exitValue();
                 if(exit==4)throw failure(request,ApiErrorCode.SKILL_SANDBOX_TIMEOUT,"技能沙箱执行超时");
                 if(exit==3)throw failure(request,ApiErrorCode.SKILL_SANDBOX_LIMIT_EXCEEDED,"技能沙箱输出超过上限");
-                if(exit==2)throw failure(request,ApiErrorCode.SKILL_SANDBOX_FAILED,"技能脚本执行失败，请检查脚本逻辑");
+                if (exit == 2) {
+                    // 失败帧已经给出安全提示时保留它，否则用退出码识别提前结束的脚本。
+                    if (cause instanceof SkillAccessException controlled && controlled.code() == ApiErrorCode.SKILL_SANDBOX_FAILED)
+                        throw controlled;
+                    throw failure(request, ApiErrorCode.SKILL_SANDBOX_FAILED, SkillArtifactProtocol.SCRIPT_FAILED_MESSAGE);
+                }
                 if(exit>=125&&exit<=127)throw failure(request,daemon.authenticationFailed()?ApiErrorCode.SKILL_SANDBOX_AUTH_FAILED:ApiErrorCode.SKILL_SANDBOX_UNAVAILABLE,"技能沙箱或远程连接不可用");
             }
-            if (failure.getCause() instanceof SkillAccessException controlled) throw controlled;
+            if (cause instanceof SkillAccessException controlled) throw controlled;
             throw unavailable(request, failure);
         } catch (IOException failure) {
             throw unavailable(request, failure);
